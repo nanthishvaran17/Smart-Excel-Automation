@@ -9,11 +9,11 @@
 [![Flutter](https://img.shields.io/badge/Flutter-%3E%3D3.38.0-02569B?style=for-the-badge&logo=flutter&logoColor=white)](https://flutter.dev)
 [![Dart](https://img.shields.io/badge/Dart-%5E3.10.0-0175C2?style=for-the-badge&logo=dart&logoColor=white)](https://dart.dev)
 [![Android](https://img.shields.io/badge/Android-API%2024%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com)
-[![SQLite](https://img.shields.io/badge/Offline%20DB-SQLite%20(13%20Tables)-003B57?style=for-the-badge&logo=sqlite&logoColor=white)](https://www.sqlite.org)
+[![SQLite](https://img.shields.io/badge/Offline%20DB-SQLite%2013%20Tables-003B57?style=for-the-badge&logo=sqlite&logoColor=white)](https://www.sqlite.org)
 [![Security](https://img.shields.io/badge/Vault-AES--256--CBC%20%2B%20Biometric-6A1B9A?style=for-the-badge)](#security-encryption--rbac-governance)
-[![Bilingual](https://img.shields.io/badge/UI%20%26%20Voice-English%20%7C%20%E0%AE%A4%E0%AE%AE%E0%AE%BF%E0%AE%B4%E0%AF%8D-FF6F00?style=for-the-badge)](#bilingual-ui-localization--voice-confirmation)
+[![Bilingual](https://img.shields.io/badge/UI%20%26%20Voice-English%20%7C%20Tamil-FF6F00?style=for-the-badge)](#bilingual-ui-localization--voice-confirmation)
 
-[Overview](#overview) • [Visual Workflows](#visual-end-to-end-workflows) • [Architecture](#system-architecture) • [OCR Pipeline](#booklet--table-ocr-pipeline) • [CBCS Engine](#cbcs-grading-moderation--grace-engine) • [Database Schema](#offline-sqlite-database-schema) • [Project Structure](#project-structure) • [Setup & Tests](#getting-started)
+[Overview](#overview) • [Visual Workflows](#visual-end-to-end-workflows) • [User Flow](#user-journey--screen-navigation-flow) • [Architecture](#system-architecture) • [OCR Pipeline](#booklet--table-ocr-pipeline) • [Security & Excel](#security-encryption--rbac-governance) • [CBCS Engine](#cbcs-grading-moderation--grace-engine) • [Database](#offline-sqlite-database-schema) • [Getting Started](#getting-started)
 
 </div>
 
@@ -28,10 +28,10 @@
 | Examination Hall Challenge | Smart Mark Scan Solution |
 | :--- | :--- |
 | **Manual Excel transcription errors** | Scans marks from booklets, tables, or single cells and writes directly into the matched **Register Number** row in `.xlsx` with a full **Undo / Redo** stack. |
-| **Ambiguous handwritten digits** | Flags low-confidence characters (`< 0.78`) such as `7`/`1`, `5`/`S`, `8`/`B`, `0`/`O`, `2`/`Z` in red and learns per-staff corrections in SQLite (`handwriting_corrections`). |
+| **Ambiguous handwritten digits** | Scores per-character confidence, highlights digits `< 0.78` (`7`/`1`, `5`/`S`, `8`/`B`, `0`/`O`, `2`/`Z`) in red, and learns staff-specific corrections in SQLite. |
 | **Booklet totaling & high-risk mistakes** | Cross-checks question-wise mark sums against written totals and supports **two-pass Dual-Entry verification** for high-risk subjects. |
 | **Dark halls, glare & tilted camera shots** | Runs a background `Isolate.run` CV pipeline (`ImageProcessingService`) for auto-deskew (`±15°`), low-light/gamma correction, `3x3` blur sharpening, and ROI cropping. |
-| **Zero connectivity in exam halls** | Pre-bundles ML Kit OCR & Barcode models offline (`AndroidManifest.xml`), disables runtime font fetching, and stores everything locally in `smart_mark_scan.db`. |
+| **Zero connectivity in exam halls** | Pre-bundles ML Kit OCR & Barcode models offline (`AndroidManifest.xml`), disables runtime font fetching (`main.dart`), and stores all data in `smart_mark_scan.db`. |
 | **Institutional accountability & privacy** | Enforces Role-Based Access Control (`Staff`, `HOD`, `Exam Cell`), Biometric + SHA-256 PIN lock, **AES-256-CBC** `.jpg.enc` proof archiving, and full edit audit trails. |
 
 ---
@@ -50,26 +50,26 @@
 
 ## User Journey & Screen Navigation Flow
 
-The app launches offline (`GoogleFonts.config.allowRuntimeFetching = false` in [main.dart](lib/main.dart)), initializes Material 3 light/dark themes ([app_theme.dart](lib/core/theme/app_theme.dart)), and routes users through the following flow:
+The app starts offline (`GoogleFonts.config.allowRuntimeFetching = false` in [main.dart](lib/main.dart)), loads Material 3 light/dark themes ([app_theme.dart](lib/core/theme/app_theme.dart)), and guides staff through every stage:
 
 ```mermaid
 flowchart LR
-    Splash["SplashOnboardingScreen\nLanguage Picker (EN / தமிழ்)\n3-Slide Walkthrough"] --> Login["LoginScreen\nRole: Staff / HOD / Exam Cell\nBiometric or SHA-256 PIN"]
-    Login --> Shell["MainShell\n5-Tab NavigationBar"]
+    Splash["SplashOnboardingScreen: EN / Tamil Picker + 3-Slide Guide"] --> Login["LoginScreen: Staff / HOD / Exam Cell + Biometric or PIN"]
+    Login --> Shell["MainShell: 5-Tab NavigationBar"]
 
-    Shell --> Home["Tab 1: HomeScreen\nStart Scan CTA, Quick Modes\nPending Rings & Notifications"]
-    Shell --> Scan["Tab 2: ScanScreen\nCameraX, Flash, Dark Hall\nAuto-Capture, Gallery, Sample"]
-    Shell --> Files["Tab 3: FilesScreen\nSmart Search, Decrypted Proofs\nSessions & Excel Inspector"]
-    Shell --> Reports["Tab 4: ReportsScreen\nKPI Grid, Charts, SGPA/CGPA\nPDF / CSV / Excel Share"]
-    Shell --> Profile["Tab 5: ProfileSettingsScreen\nEN/TA Toggle, Theme, AES Lock\nAudit Log, Grace Rules, Sync"]
+    Shell --> Home["Tab 1: HomeScreen - Start Scan CTA, Quick Modes, Pending Rings"]
+    Shell --> Scan["Tab 2: ScanScreen - CameraX, Flash, Dark Hall, Auto-Capture"]
+    Shell --> Files["Tab 3: FilesScreen - Search, Decrypted Proofs, Excel Inspector"]
+    Shell --> Reports["Tab 4: ReportsScreen - KPI Grid, Charts, SGPA/CGPA, Exports"]
+    Shell --> Profile["Tab 5: ProfileSettingsScreen - Language, Theme, AES Lock, Sync"]
 
-    Home -->|"Quick Mode / Setup"| Setup["SetupScreen\nPick .xlsx or Sample Sheet\nColumn Mapping & Templates"]
-    Setup -->|"Launch Scanner"| Scan
+    Home -->|"Select Mode / Sheet"| Setup["SetupScreen: Pick .xlsx or Sample, Map Columns & Templates"]
+    Setup -->|"Open Camera"| Scan
 
-    Scan -->|"Booklet / Single Mode"| Sheet["ResultBottomSheet\nRed Low-Conf Digit Highlights\nAB/MP/WH, EN/TA Voice, Save"]
-    Scan -->|"Table Mode"| TableEd["TableEditorScreen\nDraggable Row/Col Dividers\nMulti-Page Append & Batch Save"]
+    Scan -->|"Booklet / Single Value"| Sheet["ResultBottomSheet: Red Low-Conf Digits, AB/MP/WH, EN/TA Voice"]
+    Scan -->|"Table Mode"| TableEd["TableEditorScreen: Draggable Dividers, Multi-Page, Batch Save"]
 
-    Sheet -->|"Persist & Write"| Files
+    Sheet -->|"Encrypt & Write"| Files
     TableEd -->|"Batch Write .xlsx"| Files
 ```
 
@@ -77,34 +77,34 @@ flowchart LR
 
 ## System Architecture
 
-Smart Mark Scan separates **Core UI Tokens**, **Domain Business Logic**, **Data Persistence / Platform Services**, and **Riverpod Presentation State**:
+Smart Mark Scan follows a clean layered architecture separating **Core UI Tokens**, **Domain Business Rules**, **Data & Platform Services**, and **Riverpod State Management**:
 
 ```mermaid
 flowchart TB
-    subgraph Presentation["Presentation Layer (lib/presentation & lib/core)"]
-        Screens["10 Screens & Sheets\n(Splash, Login, Home, Setup, Scan,\nResultSheet, TableEditor, Files, Reports, Profile)"]
-        Providers["Riverpod Providers & Notifiers\n(authProvider, workspaceProvider, localeProvider, themeModeProvider)"]
-        CoreUI["Material 3 Theme & Reusable Widgets\n(AppTheme, SmartCard, ProgressRing, StatusPill, ShimmerLoader)"]
-        L10n["Bilingual Localization\n(English 'en' & Tamil 'ta')"]
+    subgraph Presentation["Presentation & Core UI (lib/presentation & lib/core)"]
+        Screens["10 Screens & Sheets: Splash, Login, Home, Setup, Scan, ResultSheet, TableEditor, Files, Reports, Profile"]
+        Providers["Riverpod Notifiers: authProvider, workspaceProvider, localeProvider, themeModeProvider"]
+        CoreUI["Material 3 Theme & Widgets: AppTheme, SmartCard, ProgressRing, StatusPill, ShimmerLoader"]
+        L10n["AppLocalizations: Live English 'en' & Tamil 'ta' Dictionary"]
     end
 
-    subgraph Domain["Domain Layer (Pure Dart — lib/domain)"]
-        Entities["Entities\n(Academic, Scanning, Templates,\nGovernance, Reports, User/RBAC)"]
-        Contracts["Repository Contracts\n(LocalStorageRepository, AuthRepository)"]
-        ValEngine["ValidationEngine\n(OCR Cleanup, Bounds, Duplicate,\nTotal Sum & Dual-Entry Checks)"]
-        ResEngine["ResultEngine\n(Moderation, Grace Marks, CBCS Grade,\nSGPA/CGPA, Class Analytics)"]
-        Hooks["Future Scope Hooks\n(ObjectiveAutoGraderHook, PerformancePredictorHook,\nMultiInstitutionAdapter)"]
+    subgraph Domain["Domain Layer - Pure Dart (lib/domain)"]
+        Entities["Entities: Academic, Scanning, Templates, Governance, Reports, User & RBAC"]
+        Contracts["Contracts: LocalStorageRepository & AuthRepository"]
+        ValEngine["ValidationEngine: OCR Cleanup, Bounds, Duplicate, Total Sum & Dual-Entry Checks"]
+        ResEngine["ResultEngine: Moderation, Grace Rules, 10-Point CBCS Grade, SGPA/CGPA, Analytics"]
+        Hooks["Future Scope Hooks: ObjectiveAutoGraderHook, PerformancePredictorHook, MultiInstitutionAdapter"]
     end
 
-    subgraph Data["Data Layer (lib/data)"]
-        SQLite["LocalDatabase & SqliteStorageRepository\n(smart_mark_scan.db — 13 Tables + Demo Seed)"]
-        CV["ImageProcessingService & TableDetectorService\n(Isolate.run Deskew, Enhance, Grid Projection)"]
-        OCR["OcrService\n(ML Kit TextRecognizer, DocumentScanner, BarcodeScanner)"]
-        Excel["ExcelService\n(.xlsx Auto-Map, Row Match, Undo/Redo, CSV Export)"]
-        PDF["PdfReportService\n(Official A4 Mark Statements & Print Layout)"]
-        Sec["AuthSecurityService\n(AES-256-CBC, FlutterSecureStorage, Biometrics, PIN)"]
-        TTS["TtsVoiceService & PermissionService\n(en-IN / ta-IN Voice & Runtime Permissions)"]
-        Sync["SyncBackupRepository\n(AES-256 .smsbackup.enc Staging Queue)"]
+    subgraph Data["Data & Platform Services (lib/data)"]
+        SQLite["LocalDatabase & SqliteStorageRepository: 13 Tables + Demo Seed"]
+        CV["ImageProcessingService & TableDetectorService: Isolate.run CV & Grid Projection"]
+        OCR["OcrService: ML Kit TextRecognizer, DocumentScanner, BarcodeScanner"]
+        Excel["ExcelService: .xlsx Auto-Map, Row Match, Undo/Redo, CSV Export"]
+        PDF["PdfReportService: Official A4 Mark Statements & Print Layout"]
+        Sec["AuthSecurityService: AES-256-CBC, FlutterSecureStorage, Biometrics, PIN"]
+        TTS["TtsVoiceService & PermissionService: en-IN / ta-IN Voice & Permissions"]
+        Sync["SyncBackupRepository: AES-256 .smsbackup.enc Staging Queue"]
     end
 
     Screens --> Providers
@@ -119,8 +119,8 @@ flowchart TB
     Providers --> PDF
     Providers --> TTS
     Providers --> Sync
-    SQLite -.->|implements| Contracts
-    Sec -.->|implements| Contracts
+    SQLite -.->|"implements"| Contracts
+    Sec -.->|"implements"| Contracts
     CV --> Sec
     OCR --> ValEngine
     Sync --> Sec
@@ -131,7 +131,7 @@ flowchart TB
 
 ## Booklet & Table OCR Pipeline
 
-Every capture runs image enhancement and grid detection inside background Dart isolates (`Isolate.run`) so the CameraX preview remains responsive, followed by ML Kit recognition, validation, voice readback, Excel row writing, and AES-256 encrypted proof archival:
+Heavy image processing and table-line projection run in background Dart isolates (`Isolate.run`) so CameraX stays smooth at 60fps:
 
 ```mermaid
 sequenceDiagram
@@ -139,7 +139,7 @@ sequenceDiagram
     actor Staff as Staff / Examiner
     participant UI as ScanScreen
     participant CV as ImageProcessingService (Isolate)
-    participant ML as OcrService (ML Kit)
+    participant ML as OcrService / TableDetectorService
     participant Val as ValidationEngine
     participant Sheet as ResultBottomSheet
     participant TTS as TtsVoiceService
@@ -147,12 +147,12 @@ sequenceDiagram
     participant Sec as AuthSecurityService
     participant DB as SqliteStorageRepository
 
-    Staff->>UI: Capture Booklet / Table (or Sample / Gallery)
+    Staff->>UI: Capture Booklet / Table (Camera, Gallery, or Sample)
     UI->>CV: processForOcr(bytes, selectedArea, autoFixLowLight, autoDeskew)
-    CV-->>UI: ProcessedScanImage (enhanced, cropped ROI, quality metrics)
+    CV-->>UI: ProcessedScanImage (enhanced bytes, cropped ROI, quality metrics)
 
     alt ScanMode == table
-        UI->>ML: TableDetectorService.detectTableGrid(enhancedBytes)
+        UI->>ML: detectTableGrid(enhancedBytes)
         ML-->>UI: DetectedTableGrid (rowDividers, colDividers, cells)
         UI->>Staff: Open TableEditorScreen (multi-page append & batch .xlsx write)
     else ScanMode == booklet or singleValue
@@ -160,7 +160,7 @@ sequenceDiagram
         ML-->>UI: OcrRecognitionResult (filteredValue, regNo, barcode, digitConfidences)
         UI->>Val: isDuplicateBooklet & validateValue(...)
         Val-->>UI: ValidationOutcome (normalizedValue, issues)
-        UI->>Sheet: Open ResultBottomSheet (red highlights on digits < 0.78)
+        UI->>Sheet: Open ResultBottomSheet (highlight digits < 0.78 in red)
         Sheet->>TTS: speakConfirmation(regNo, value, 'en' or 'ta')
         Staff->>Sheet: Verify / Edit / Mark AB-MP-WH & Tap Confirm
         Sheet->>Sec: encryptBytes(croppedBytes) -> .jpg.enc
@@ -171,28 +171,97 @@ sequenceDiagram
 
 ---
 
+## Security, Encryption & RBAC Governance
+
+Every confirmed scan, cropped proof image, and cloud staging archive passes through the on-device security and Excel automation pipeline:
+
+```mermaid
+flowchart LR
+    Key["FlutterSecureStorage: Persistent 256-bit AES Key"] --> AES["AuthSecurityService: AES-256-CBC + Random 16-Byte IV"]
+    Proof["Cropped Proof Image"] --> AES --> EncImg["Encrypted Vault: .jpg.enc"]
+    Backup["Session + Results + Audit JSON"] --> AES --> EncBak["Staged Backup: .smsbackup.enc"]
+
+    Auth["Login Gate: local_auth Biometric OR Salted SHA-256 PIN"] --> RBAC["RolePermissions Guard: Staff / HOD / Exam Cell"]
+    RBAC --> Audit["Immutable AuditEntry: Old -> New Value + Actor + Reason"]
+
+    Reg["Register No Match: e.g. 24CS001"] --> XlsxWrite["ExcelService: Write Cell to .xlsx Row"]
+    XlsxWrite --> Undo["ExcelUndoEntry Stack: Instant Undo / Redo"]
+```
+
+### Security & Encryption Specifications
+
+| Layer | Implementation | Details |
+| :--- | :--- | :--- |
+| **Proof & Backup Encryption** | `AuthSecurityService` ([auth_security_service.dart](lib/data/services/auth_security_service.dart)) | Generates a 256-bit (32-byte) AES key persisted in `FlutterSecureStorage`, prepends a fresh 16-byte random IV per payload, and encrypts cropped proofs (`.jpg.enc`) and backups (`.smsbackup.enc`). |
+| **Biometric & PIN Lock** | `local_auth` + `crypto` | Supports fingerprint/device biometric unlock plus salted `SHA-256` PIN verification (`smart_mark_scan::<pin>`, default demo PIN `1234` until customized). |
+| **Audit & Dual-Entry** | `AuditEntry` & `ValidationEngine` | Records every value edit with old/new value, user, role, reason, and timestamp; compares first-pass and second-pass scans for high-risk subjects. |
+
+### Role-Based Access Control (`Role` & `RolePermissions`)
+
+| Role | Scan & Edit Own Marks | View Audit Log | Approve Results | Configure Grace Rules | Export Official PDF | Revaluation |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Staff (`ஆசிரியர்`)** | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| **HOD (`துறைத் தலைவர்`)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Exam Cell (`தேர்வுப் பிரிவு`)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+
+---
+
+## Excel Automation, Column Rules & Outputs
+
+### Typed Column Validation (`ColumnValueType`)
+Handled by `ValidationEngine` ([validation_engine.dart](lib/domain/services/validation_engine.dart)):
+
+| `ColumnValueType` | Normalization & OCR Cleanup | Validation Rules |
+| :--- | :--- | :--- |
+| **`number`** | Maps `O/o → 0`, `l/I → 1`, `S → 5`, `B → 8`; keeps single decimal | Enforces `minMarks..maxMarks` or allows `AB`, `MP`, `WH` |
+| **`registerNo`** | Strips whitespace & uppercases (`24cs 001 → 24CS001`) | Verifies student list membership & detects duplicate scans |
+| **`date`** | Converts `DD/MM/YYYY`, `DD.MM.YYYY`, `YYYY-MM-DD` → `DD-MM-YYYY` | Validates real calendar month/day bounds |
+| **`attendance`** | Uppercases input | Accepts `P` (Present) or `AB` (Absent) |
+| **`grade`** | Strips spaces & uppercases | Restricts to `O`, `A+`, `A`, `B`, `C`, `RA` |
+| **`text`** | Collapses repeated whitespace | Applies configurable uppercase transformation |
+
+### Sample Workbook Layout & Auto-Mapping (`ExcelService`)
+`ExcelService` ([excel_service.dart](lib/data/services/excel_service.dart)) inspects headers automatically (`autoMapHeaders`), matches Register Numbers case-insensitively to rows, updates cells in place with `ExcelUndoEntry` Undo/Redo support, and generates sample sheets like `CS301_EndSem_Marks.xlsx`:
+
+| Row | Col A (`Register No`) | Col B (`Student Name`) | Col C (`External Mark (100)`) | Col D (`Internal (25)`) | Col E (`Grade`) | Col F (`Attendance`) |
+| :---: | :--- | :--- | :---: | :---: | :---: | :---: |
+| **1** | `24CS001` | `Aarav Krishnan` | `86` *(Booklet Scan)* | `22` | `O` | `P` |
+| **2** | `24CS002` | `Divya Bharathi` | `94` *(Booklet Scan)* | `22` | `O` | `P` |
+| **3** | `24CS003` | `Karthik Subramanian` | `37` *(Red digit 7 verified)* | `22` | `C` | `P` |
+| **4** | `24CS004` | `Meenakshi Sundaram` | `AB` *(1-tap Absent)* | `22` | `RA` | `AB` |
+
+### Bilingual UI, Voice, PDF Reports & Future Scope
+- **Bilingual UI & Localization ([app_localizations.dart](lib/presentation/l10n/app_localizations.dart))**: Live toggle between **English (`en`)** and **Tamil (`ta`)** across navigation tabs, onboarding, login, camera controls, search, reports, and settings.
+- **Voice Readback ([tts_voice_service.dart](lib/data/services/tts_voice_service.dart))**: Hands-free spoken confirmation via `flutter_tts`:
+  - `en-IN`: *"Register 24CS001, mark 86"*
+  - `ta-IN`: *"பதிவு எண் 24CS001, மதிப்பெண் 86"*
+- **Official PDF Statements ([pdf_report_service.dart](lib/data/services/pdf_report_service.dart))**: Generates A4 mark statements with institution header, KPI summary strip, mark table, and signature lines for **Staff**, **HOD**, and **Controller of Examinations**.
+- **Modular Future Scope Hooks ([future_hooks.dart](lib/domain/services/future_hooks.dart))**: Plug-in interfaces for OMR auto-grading (`ObjectiveAutoGraderHook`), ML cohort arrear-risk prediction (`PerformancePredictorHook` + `HeuristicPerformancePredictor`), and multi-college tenancy (`MultiInstitutionAdapter`).
+
+---
+
 ## CBCS Grading, Moderation & Grace Engine
 
-`ResultEngine` ([result_engine.dart](lib/domain/services/result_engine.dart)) evaluates semester marks purely deterministically using configurable institutional `GraceRule` settings:
+`ResultEngine` ([result_engine.dart](lib/domain/services/result_engine.dart)) evaluates semester marks deterministically using configurable institutional `GraceRule` settings:
 
 ```mermaid
 flowchart TD
-    Start["Input: Student, Subjects, Raw Marks,\nAbsent Set, GraceRule, Prior SGPAs"] --> Absent{"Subject in\nAbsent Set?"}
-    Absent -- Yes --> Zero["Mark = 0.0, Grade = RA (0 pts)\nAdd to Arrear List"]
-    Absent -- No --> Mod["Apply Moderation Boost\nmoderated = clamp(raw + maxMarks * boost%, 0..maxMarks)"]
+    Start["Input: Student, Subjects, Raw Marks, Absent Set, GraceRule, Prior SGPAs"] --> Absent{"Subject in Absent Set?"}
+    Absent -- "Yes" --> Zero["Mark = 0.0, Grade = RA, Point = 0, Add to Arrears"]
+    Absent -- "No" --> Mod["Apply Moderation Boost: clamp of raw + maxMarks x boost%"]
 
-    Mod --> StrictGate{"applyOnlyIfPassingAllSubjects\nenabled?"}
-    StrictGate -- Yes --> CheckAll{"Can remaining semester grace\nclear ALL failing subjects?"}
-    CheckAll -- No --> NoGrace["Skip Grace Allocation"]
-    CheckAll -- Yes --> Alloc["Allocate Grace up to\nmaxGracePerSubject & remainingSemesterGrace"]
-    StrictGate -- No --> Alloc
+    Mod --> StrictGate{"applyOnlyIfPassingAllSubjects enabled?"}
+    StrictGate -- "Yes" --> CheckAll{"Can semester grace budget clear ALL failed subjects?"}
+    CheckAll -- "No" --> NoGrace["Skip Grace Allocation"]
+    CheckAll -- "Yes" --> Alloc["Allocate Grace up to maxGracePerSubject & remainingSemesterGrace"]
+    StrictGate -- "No" --> Alloc
 
     NoGrace --> Grade["Compute Percentage -> 10-Point CBCS Grade"]
     Alloc --> Grade
     Zero --> Sum["Accumulate Weighted Grade Points & Credits"]
     Grade --> Sum
 
-    Sum --> Out["Compute SGPA = Σ(point × credits) / Σ(credits)\nCompute CGPA across priorSemesterSgpas + current SGPA\nReturn StudentResultSummary"]
+    Sum --> Out["Compute SGPA, Cumulative CGPA & StudentResultSummary"]
 ```
 
 ### 10-Point CBCS Grading Scale
@@ -211,15 +280,40 @@ flowchart TD
 
 ## Offline SQLite Database Schema
 
-`LocalDatabase` ([local_database.dart](lib/data/datasources/local_database.dart)) manages `smart_mark_scan.db` across **13 tables** and automatically seeds sample academic data (`CS301`, `CS302`, `CS303`, `MA301`, 8 students `24CS001`–`24CS008`, demo session `SES-DEMO-01`, grace rule, template, audit log, and notification) on first launch:
+`LocalDatabase` ([local_database.dart](lib/data/datasources/local_database.dart)) manages `smart_mark_scan.db` across **13 tables** and seeds demo academic data (`CS301`, `CS302`, `CS303`, `MA301`, 8 students `24CS001`–`24CS008`, session `SES-DEMO-01`, grace rule, template, audit entry, and notification) on first launch:
 
 ```mermaid
 erDiagram
-    SUBJECTS ||--o{ SCAN_SESSIONS : "tracks"
-    EXAMS ||--o{ SCAN_SESSIONS : "schedules"
-    SCAN_SESSIONS ||--o{ SCAN_RESULTS : "contains"
-    SCAN_SESSIONS ||--o{ AUDIT_ENTRIES : "logs"
-    STUDENTS ||--o{ SCAN_RESULTS : "matched by register_number"
+    SUBJECTS ||--o{ SCAN_SESSIONS : tracks
+    EXAMS ||--o{ SCAN_SESSIONS : schedules
+    SCAN_SESSIONS ||--o{ SCAN_RESULTS : contains
+    SCAN_SESSIONS ||--o{ AUDIT_ENTRIES : logs
+    STUDENTS ||--o{ SCAN_RESULTS : matches
+    SUBJECTS {
+        string id PK
+        string code
+        string name
+        int credits
+        real max_marks
+        real pass_marks
+        int semester
+        int is_high_risk
+    }
+    EXAMS {
+        string id PK
+        string name
+        string academic_year
+        string exam_date
+        string exam_type
+    }
+    STUDENTS {
+        string id PK
+        string register_number UK
+        string name
+        string department
+        int semester
+        int excel_row_index
+    }
     GRACE_RULES {
         string id PK
         string institution_id
@@ -302,45 +396,7 @@ erDiagram
 
 ---
 
-## Core Feature Details
-
-### Typed Column Validation (`ColumnValueType`)
-Handled by `ValidationEngine` ([validation_engine.dart](lib/domain/services/validation_engine.dart)):
-
-| `ColumnValueType` | Normalization & OCR Cleanup | Validation Rules |
-| :--- | :--- | :--- |
-| **`number`** | Maps `O/o → 0`, `l/I → 1`, `S → 5`, `B → 8`; keeps single decimal | Enforces `minMarks..maxMarks` or allows `AB`, `MP`, `WH` |
-| **`registerNo`** | Strips whitespace & uppercases (e.g., `24cs 001 → 24CS001`) | Verifies student list membership & detects duplicate scans |
-| **`date`** | Converts `DD/MM/YYYY`, `DD.MM.YYYY`, `YYYY-MM-DD` → `DD-MM-YYYY` | Validates real calendar month/day bounds |
-| **`attendance`** | Uppercases input | Accepts `P` (Present) or `AB` (Absent) |
-| **`grade`** | Strips spaces & uppercases | Restricts to `O`, `A+`, `A`, `B`, `C`, `RA` |
-| **`text`** | Collapses repeated whitespace | Applies configurable uppercase transformation |
-
-### Security, Encryption & RBAC Governance
-- **AES-256-CBC Encryption (`AuthSecurityService`)**: Generates a 256-bit key persisted in `FlutterSecureStorage`, prepends a fresh 16-byte random IV to every payload, and encrypts both cropped proof images (`.jpg.enc`) and staged cloud backups (`.smsbackup.enc`).
-- **Biometric & PIN Lock**: Uses `local_auth` fingerprint/device biometrics and salted `SHA-256` PIN hashing (default demo PIN `1234` until customized).
-- **Role-Based Permissions (`Role` & `RolePermissions`)**:
-
-| Role | Scan & Edit Own Marks | View Audit Log | Approve Results | Configure Grace Rules | Export Official PDF | Revaluation |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Staff (`ஆசிரியர்`)** | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
-| **HOD (`துறைத் தலைவர்`)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Exam Cell (`தேர்வுப் பிரிவு`)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-
-### Bilingual UI, Localization & Voice Confirmation
-- **UI Languages (`AppLocalizations`)**: Instant live toggle between **English (`en`)** and **Tamil (`ta`)** across navigation tabs, onboarding, login, scan controls, files search, reports, and profile settings.
-- **Voice Readback (`TtsVoiceService`)**: Speaks confirmed values hands-free via `flutter_tts`:
-  - `en-IN`: *"Register 24CS001, mark 86"*
-  - `ta-IN`: *"பதிவு எண் 24CS001, மதிப்பெண் 86"*
-
-### Excel, CSV, PDF & Modular Future Hooks
-- **Excel Automation (`ExcelService`)**: Auto-maps college `.xlsx` headers, creates sample workbooks (`CS301_EndSem_Marks.xlsx`), writes single or batch table rows by Register Number, maintains an **Undo / Redo** stack (`ExcelUndoEntry`), and exports RFC-4180 CSVs.
-- **Official PDF Statements (`PdfReportService`)**: Generates A4 mark statements with institution header, KPI summary strip, mark table, and signature lines for **Staff**, **HOD**, and **Controller of Examinations**.
-- **Future Scope Hooks (`future_hooks.dart`)**: Interfaces ready for OMR auto-grading (`ObjectiveAutoGraderHook`), ML cohort arrear-risk prediction (`PerformancePredictorHook` + `HeuristicPerformancePredictor`), and multi-college tenancy (`MultiInstitutionAdapter`).
-
----
-
-## Tech Stack
+## Tech Stack & Project Structure
 
 | Layer | Packages & Libraries |
 | :--- | :--- |
@@ -350,9 +406,12 @@ Handled by `ValidationEngine` ([validation_engine.dart](lib/domain/services/vali
 | **Database & Security** | `sqflite`, `sqflite_common_ffi`, `path_provider`, `encrypt`, `crypto`, `flutter_secure_storage`, `local_auth`, `permission_handler` |
 | **UI, Charts & Voice** | `fl_chart`, `google_fonts`, `flutter_tts`, `uuid` |
 
----
+### Additional Documentation
+- [Staff Quick User Guide](docs/USER_GUIDE.md) — Step-by-step valuation hall workflow for Staff, HOD, and Exam Cell.
+- [Implementation Status & Checklist](docs/IMPLEMENTATION_STATUS.md) — Component-by-component summary and pending device verification items.
 
-## Project Structure
+<details>
+<summary><strong>Expand Full Project Directory Tree</strong></summary>
 
 ```text
 Smart Excel/
@@ -366,6 +425,8 @@ Smart Excel/
 │   ├── gradle.properties
 │   └── settings.gradle.kts
 ├── docs/
+│   ├── USER_GUIDE.md                      # Staff quick-start walkthrough
+│   ├── IMPLEMENTATION_STATUS.md           # Build & verification checklist
 │   └── images/
 │       ├── hero_banner.jpg                # README hero banner
 │       ├── workflow_diagram.jpg           # 5-stage offline processing pipeline infographic
@@ -424,6 +485,8 @@ Smart Excel/
 └── pubspec.yaml
 ```
 
+</details>
+
 ---
 
 ## Getting Started
@@ -453,11 +516,20 @@ flutter test
 flutter run
 ```
 
+### Test Suites Included (`test/`)
+
+| Test File | Coverage |
+| :--- | :--- |
+| [validation_engine_test.dart](test/validation_engine_test.dart) | OCR noise cleanup, column type rules, date formatting, booklet total checks, duplicate & dual-entry mismatches |
+| [result_engine_test.dart](test/result_engine_test.dart) | Moderation boost, grace mark caps, CBCS grades, SGPA/CGPA, arrear lists, class analytics |
+| [ocr_excel_security_test.dart](test/ocr_excel_security_test.dart) | Staff handwriting correction lookup, digit confidence scoring, `.xlsx` auto-mapping, AES-256 encrypt/decrypt roundtrip |
+| [widget_ui_test.dart](test/widget_ui_test.dart) | Multi-viewport (`360x640`, `412x915`, `800x1280`) responsive rendering of `LoginScreen` |
+
 ---
 
 ## Contributing
 
-Contributions for institutional Excel adapters, OMR/ML extensions (`future_hooks.dart`), and cloud OAuth storage providers (`CloudBackupProvider`) are welcome!
+Contributions for institutional Excel adapters, OMR/ML extensions ([future_hooks.dart](lib/domain/services/future_hooks.dart)), and cloud OAuth storage providers (`CloudBackupProvider`) are welcome!
 
 1. Fork the repository and create a feature branch (`git checkout -b feat/your-feature`)
 2. Run `flutter analyze` and `flutter test` before committing
