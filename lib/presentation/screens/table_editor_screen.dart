@@ -5,9 +5,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
 import '../../data/services/table_detector_service.dart';
+import '../../domain/entities/governance.dart';
 import '../../domain/entities/scanning.dart';
 import '../../domain/entities/templates.dart';
 import '../providers/app_providers.dart';
+import '../widgets/sheet_access_dialog.dart';
 
 /// Interactive Table Mode editor:
 /// - Detected grid with draggable row & column divider lines
@@ -172,11 +174,20 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final ws = ref.watch(workspaceProvider);
+    final user = ref.watch(authProvider).user;
+    final policy = ws.activeSheetPolicy;
+    final canEdit = policy?.canEdit(user) ?? true;
 
     return Scaffold(
       appBar: AppBar(
         title: Text('Table Editor • Page $_pagesScanned'),
         actions: [
+          IconButton(
+            tooltip: 'Sheet Access & Ownership',
+            onPressed: () => showSheetAccessDialog(context, ref),
+            icon: const Icon(Icons.admin_panel_settings_outlined),
+          ),
           IconButton(
             tooltip: 'Save Table Template',
             onPressed: _saveTemplate,
@@ -184,7 +195,7 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
           ),
           IconButton(
             tooltip: 'Add Next Page',
-            onPressed: _addNextPageRows,
+            onPressed: canEdit ? _addNextPageRows : null,
             icon: const Icon(Icons.post_add_rounded),
           ),
         ],
@@ -192,6 +203,16 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
       body: ListView(
         padding: const EdgeInsets.all(AppTheme.s16),
         children: [
+          if (!canEdit && policy != null) ...[
+            StatusPill(
+              label: policy.editDeniedReason(user),
+              color: policy.accessMode == SheetAccessMode.viewOnly
+                  ? AppTheme.warning
+                  : AppTheme.danger,
+              icon: Icons.lock_outline_rounded,
+            ),
+            const SizedBox(height: AppTheme.s16),
+          ],
           // 1. Draggable Row & Column Grid Overlay Preview
           Text(
             'Drag blue lines to adjust detected rows & columns',
@@ -419,7 +440,7 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
                             ),
                           ),
                         ),
-                        onTap: () => _editCell(r, c),
+                        onTap: canEdit ? () => _editCell(r, c) : null,
                       );
                     }),
                   );
@@ -429,10 +450,18 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
           ),
           const SizedBox(height: AppTheme.s24),
           FilledButton.icon(
-            style: FilledButton.styleFrom(backgroundColor: AppTheme.accent),
-            onPressed: _isSaving ? null : _saveAllToExcel,
-            icon: const Icon(Icons.save_alt_rounded),
-            label: Text('Save All ${_grid.cells.length} Rows to Excel'),
+            style: FilledButton.styleFrom(
+              backgroundColor: canEdit ? AppTheme.accent : AppTheme.warning,
+            ),
+            onPressed: (!canEdit || _isSaving) ? null : _saveAllToExcel,
+            icon: Icon(
+              canEdit ? Icons.save_alt_rounded : Icons.lock_outline_rounded,
+            ),
+            label: Text(
+              canEdit
+                  ? 'Save All ${_grid.cells.length} Rows to Excel'
+                  : 'Locked (${policy?.accessMode.label ?? 'View Only'})',
+            ),
           ),
         ],
       ),

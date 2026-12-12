@@ -41,7 +41,13 @@ class _ScanScreenState extends ConsumerState<ScanScreen> {
   @override
   void initState() {
     super.initState();
+    final settings = ref.read(appSettingsProvider);
+    _darkHallMode = settings.darkHallDefault;
+    _autoCapture = settings.autoCaptureDefault;
     _initCamera();
+    if (_autoCapture) {
+      _toggleAutoCapture();
+    }
   }
 
   @override
@@ -132,11 +138,12 @@ class _ScanScreenState extends ConsumerState<ScanScreen> {
         rawBytes = _buildNextDemoSampleBytes();
       }
 
+      final settings = ref.read(appSettingsProvider);
       final processed =
           await ref.read(imageProcessingServiceProvider).processForOcr(
                 sourceBytes: rawBytes,
                 selectedArea: ws.selectedArea,
-                autoFixLowLight: true,
+                autoFixLowLight: settings.autoFixLowLight,
                 autoSharpen: true,
                 autoDeskew: true,
               );
@@ -165,18 +172,32 @@ class _ScanScreenState extends ConsumerState<ScanScreen> {
           .getHandwritingCorrections(user?.id ?? 'USR-STAFF-01');
 
       OcrRecognitionResult ocr;
+      var usedFallback = false;
+      String? pageDetectedReg;
+      String? pageDetectedBarcode;
       try {
         ocr = await ref.read(ocrServiceProvider).recognizeFromBytes(
               imageBytes: processed.croppedRegionBytes,
               valueType: session?.valueType ?? ColumnValueType.number,
               staffHandwritingCorrections: corrections,
             );
+        if (ocr.detectedRegisterNumber == null || ocr.detectedBarcode == null) {
+          final fullPageOcr = await ref.read(ocrServiceProvider).recognizeFromBytes(
+                imageBytes: processed.enhancedBytes,
+                valueType: ColumnValueType.registerNo,
+                staffHandwritingCorrections: corrections,
+              );
+          pageDetectedReg = fullPageOcr.detectedRegisterNumber;
+          pageDetectedBarcode = fullPageOcr.detectedBarcode;
+        }
       } catch (_) {
         // Headless fallback if ML Kit plugin isn't bound
+        usedFallback = true;
         ocr = _syntheticFallbackOcr();
       }
 
       if (ocr.filteredValue.isEmpty) {
+        usedFallback = true;
         ocr = _syntheticFallbackOcr();
       }
 
@@ -185,13 +206,15 @@ class _ScanScreenState extends ConsumerState<ScanScreen> {
             .any((r) => r.registerNumber == st.registerNumber),
       );
       final regNo = ocr.detectedRegisterNumber ??
+          pageDetectedReg ??
           (pendingStudents.isNotEmpty
               ? pendingStudents.first.registerNumber
               : '24CS005');
+      final barcode = ocr.detectedBarcode ?? pageDetectedBarcode;
 
       final isDup = ref.read(validationEngineProvider).isDuplicateBooklet(
             registerNumber: regNo,
-            bookletBarcode: ocr.detectedBarcode,
+            bookletBarcode: barcode,
             existingResults: ws.activeSessionResults,
           );
 
@@ -209,8 +232,10 @@ class _ScanScreenState extends ConsumerState<ScanScreen> {
           digitConfidences: ocr.digitConfidences,
           overallConfidence: ocr.overallConfidence,
           croppedProofBytes: processed.croppedRegionBytes,
-          bookletBarcode: ocr.detectedBarcode,
-          questionWiseMarks: const [20, 21, 22, 18],
+          bookletBarcode: barcode,
+          questionWiseMarks: usedFallback
+              ? const [20, 21, 22, 18]
+              : ocr.detectedQuestionMarks,
           isDuplicate: isDup,
           onRetake: () {},
         ),

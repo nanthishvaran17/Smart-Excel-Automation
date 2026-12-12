@@ -51,8 +51,13 @@ class ExcelUndoEntry {
 /// Manages real .xlsx read/write, college template auto-mapping, register-number
 /// row matching, undo/redo stacks, and CSV export.
 class ExcelService {
+  final Future<Directory> Function() _documentsDirectoryProvider;
   final List<ExcelUndoEntry> _undoStack = [];
   final List<ExcelUndoEntry> _redoStack = [];
+
+  ExcelService({Future<Directory> Function()? documentsDirectoryProvider})
+      : _documentsDirectoryProvider =
+            documentsDirectoryProvider ?? getApplicationDocumentsDirectory;
 
   bool get canUndo => _undoStack.isNotEmpty;
   bool get canRedo => _redoStack.isNotEmpty;
@@ -84,8 +89,9 @@ class ExcelService {
   Future<String> createSampleCollegeWorkbook({
     required List<Student> students,
     String fileName = 'CS301_EndSem_Marks.xlsx',
+    Directory? overrideDirectory,
   }) async {
-    final dir = await getApplicationDocumentsDirectory();
+    final dir = overrideDirectory ?? await _documentsDirectoryProvider();
     final excelDir = Directory(p.join(dir.path, 'excel_sheets'));
     if (!await excelDir.exists()) {
       await excelDir.create(recursive: true);
@@ -251,6 +257,112 @@ class ExcelService {
       studentNameColumn: indexToColumnLetter(nameIdx),
       detectedColumnToExcel: colMap,
     );
+  }
+
+  /// Extracts student roster entries (Register No, Name, Excel row index)
+  /// from an `.xlsx` file on disk.
+  Future<List<Student>> extractStudentsFromWorkbook(
+    String filePath, {
+    String? preferredSheet,
+    String department = 'Computer Science',
+    int semester = 3,
+  }) async {
+    final bytes = await File(filePath).readAsBytes();
+    return extractStudentsFromBytes(
+      bytes: bytes,
+      preferredSheet: preferredSheet,
+      department: department,
+      semester: semester,
+    );
+  }
+
+  /// Extracts student roster entries from decoded `.xlsx` bytes.
+  List<Student> extractStudentsFromBytes({
+    required Uint8List bytes,
+    String? preferredSheet,
+    String department = 'Computer Science',
+    int semester = 3,
+  }) {
+    final workbook = Excel.decodeBytes(bytes);
+    final sheets = workbook.tables.keys.toList();
+    final activeSheet = (preferredSheet != null && sheets.contains(preferredSheet))
+        ? preferredSheet
+        : (sheets.isNotEmpty ? sheets.first : null);
+    if (activeSheet == null) return const [];
+
+    final sheet = workbook.tables[activeSheet];
+    if (sheet == null || sheet.rows.length <= 1) return const [];
+
+    final headers =
+        sheet.rows.first.map((cell) => _cellToString(cell?.value)).toList();
+    final regColIdx = _guessRegisterColumn(headers);
+    final nameColIdx = _guessNameColumn(headers, regColIdx);
+
+    final students = <Student>[];
+    for (var r = 1; r < sheet.rows.length; r++) {
+      final row = sheet.rows[r];
+      if (regColIdx >= row.length) continue;
+      final reg = _cellToString(row[regColIdx]?.value).trim().toUpperCase();
+      if (reg.isEmpty) continue;
+      final name = nameColIdx < row.length
+          ? _cellToString(row[nameColIdx]?.value).trim()
+          : '';
+      students.add(
+        Student(
+          id: 'STU-$reg',
+          registerNumber: reg,
+          name: name.isEmpty ? 'Student $reg' : name,
+          department: department,
+          semester: semester,
+          excelRowIndex: r,
+        ),
+      );
+    }
+    return students;
+  }
+
+  /// Extracts student roster entries from a `.csv` file content string.
+  List<Student> extractStudentsFromCsv(
+    String csvContent, {
+    String department = 'Computer Science',
+    int semester = 3,
+  }) {
+    final rows = const CsvToListConverter(eol: '\n').convert(
+      csvContent.replaceAll('\r\n', '\n'),
+    );
+    if (rows.length <= 1) return const [];
+
+    final headers = rows.first.map((c) => c.toString().trim()).toList();
+    final regColIdx = _guessRegisterColumn(headers);
+    final nameColIdx = _guessNameColumn(headers, regColIdx);
+
+    final students = <Student>[];
+    for (var r = 1; r < rows.length; r++) {
+      final row = rows[r];
+      if (regColIdx >= row.length) continue;
+      final reg = row[regColIdx].toString().trim().toUpperCase();
+      if (reg.isEmpty) continue;
+      final name =
+          nameColIdx < row.length ? row[nameColIdx].toString().trim() : '';
+      students.add(
+        Student(
+          id: 'STU-$reg',
+          registerNumber: reg,
+          name: name.isEmpty ? 'Student $reg' : name,
+          department: department,
+          semester: semester,
+          excelRowIndex: r,
+        ),
+      );
+    }
+    return students;
+  }
+
+  int _guessNameColumn(List<String> headers, int regColIdx) {
+    final idx = headers.indexWhere((h) => h.toLowerCase().contains('name'));
+    if (idx != -1) return idx;
+    if (headers.length > 1) return regColIdx == 0 ? 1 : 0;
+    return 0;
   }
 
   /// Writes a single validated cell value into the matched student row & column

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
+import '../../domain/entities/governance.dart';
 import '../../domain/entities/scanning.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
@@ -51,9 +52,11 @@ class _ResultBottomSheetState extends ConsumerState<ResultBottomSheet> {
     _valueController = TextEditingController(text: widget.detectedValue);
     _regController = TextEditingController(text: widget.initialRegisterNumber);
 
-    // Auto voice confirm on open if enabled
+    // Auto voice confirm on open if enabled in Settings
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _speakCurrent();
+      if (ref.read(appSettingsProvider).autoVoiceConfirm) {
+        _speakCurrent();
+      }
     });
   }
 
@@ -142,6 +145,9 @@ class _ResultBottomSheetState extends ConsumerState<ResultBottomSheet> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final ws = ref.watch(workspaceProvider);
+    final user = ref.watch(authProvider).user;
+    final policy = ws.activeSheetPolicy;
+    final canEdit = policy?.canEdit(user) ?? true;
     final scheme = Theme.of(context).colorScheme;
     final hasLowConf = widget.digitConfidences.any((d) => d.isLowConfidence);
 
@@ -224,6 +230,16 @@ class _ResultBottomSheetState extends ConsumerState<ResultBottomSheet> {
                     'Auto-Total Mismatch: Question sum ${qSum.toStringAsFixed(0)} != $parsedMark',
                 color: AppTheme.danger,
                 icon: Icons.calculate_outlined,
+              ),
+              const SizedBox(height: AppTheme.s8),
+            ],
+            if (!canEdit && policy != null) ...[
+              StatusPill(
+                label: policy.editDeniedReason(user),
+                color: policy.accessMode == SheetAccessMode.viewOnly
+                    ? AppTheme.warning
+                    : AppTheme.danger,
+                icon: Icons.lock_outline_rounded,
               ),
               const SizedBox(height: AppTheme.s8),
             ],
@@ -380,7 +396,9 @@ class _ResultBottomSheetState extends ConsumerState<ResultBottomSheet> {
                 const SizedBox(width: AppTheme.s8),
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: () => setState(() => _isEditing = !_isEditing),
+                    onPressed: canEdit
+                        ? () => setState(() => _isEditing = !_isEditing)
+                        : null,
                     icon: Icon(
                       _isEditing ? Icons.check_rounded : Icons.edit_rounded,
                     ),
@@ -394,9 +412,9 @@ class _ResultBottomSheetState extends ConsumerState<ResultBottomSheet> {
               width: double.infinity,
               child: FilledButton.icon(
                 style: FilledButton.styleFrom(
-                  backgroundColor: AppTheme.accent,
+                  backgroundColor: canEdit ? AppTheme.accent : AppTheme.warning,
                 ),
-                onPressed: _isSaving ? null : _confirmAndSave,
+                onPressed: (!canEdit || _isSaving) ? null : _confirmAndSave,
                 icon: _isSaving
                     ? const SizedBox(
                         width: 18,
@@ -406,8 +424,16 @@ class _ResultBottomSheetState extends ConsumerState<ResultBottomSheet> {
                           color: Colors.white,
                         ),
                       )
-                    : const Icon(Icons.check_circle_rounded),
-                label: Text(l10n.t('confirm')),
+                    : Icon(
+                        canEdit
+                            ? Icons.check_circle_rounded
+                            : Icons.lock_outline_rounded,
+                      ),
+                label: Text(
+                  canEdit
+                      ? l10n.t('confirm')
+                      : 'Locked (${policy?.accessMode.label ?? 'View Only'})',
+                ),
               ),
             ),
           ],

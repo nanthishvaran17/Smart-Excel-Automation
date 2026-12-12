@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../l10n/app_localizations.dart';
+import '../navigation/main_shell.dart';
 import '../providers/app_providers.dart';
 import 'login_screen.dart';
 
@@ -26,6 +27,15 @@ class _SplashOnboardingScreenState
     Future.delayed(const Duration(milliseconds: 900), () async {
       await ref.read(authProvider.notifier).restoreSession();
       if (!mounted) return;
+      final auth = ref.read(authProvider);
+      if (auth.isAuthenticated) {
+        await ref.read(workspaceProvider.notifier).loadAll();
+        if (!mounted) return;
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (_) => const MainShell()),
+        );
+        return;
+      }
       setState(() => _showSplash = false);
     });
   }

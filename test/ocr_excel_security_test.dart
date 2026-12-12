@@ -75,5 +75,50 @@ void main() {
     await auth.savePin('4829');
     expect(await auth.verifyPin('4829'), isTrue);
     expect(await auth.verifyPin('0000'), isFalse);
+
+    expect(await auth.isBiometricLockEnabled(), isTrue);
+    await auth.setBiometricLockEnabled(false);
+    expect(await auth.isBiometricLockEnabled(), isFalse);
+
+    final cap = await auth.getBiometricCapability();
+    expect(cap.displayLabel, isNotEmpty);
+
+    final bioOutcome = await auth.authenticateBiometricDetailed('Test unlock');
+    expect(bioOutcome.isSuccess, isFalse);
+  });
+
+  test('ExcelService extracts student rosters from xlsx bytes and CSV', () {
+    final excelSvc = ExcelService();
+    final book = Excel.createExcel();
+    final sheet = book['Marks'];
+    sheet.appendRow([
+      TextCellValue('Register No'),
+      TextCellValue('Student Name'),
+      TextCellValue('Mark'),
+    ]);
+    sheet.appendRow([
+      TextCellValue('24IT010'),
+      TextCellValue('Priya S'),
+      const IntCellValue(91),
+    ]);
+    final bytes = Uint8List.fromList(book.save()!);
+
+    final xlsxStudents = excelSvc.extractStudentsFromBytes(
+      bytes: bytes,
+      preferredSheet: 'Marks',
+      department: 'IT',
+    );
+    expect(xlsxStudents.length, 1);
+    expect(xlsxStudents.first.registerNumber, '24IT010');
+    expect(xlsxStudents.first.name, 'Priya S');
+    expect(xlsxStudents.first.excelRowIndex, 1);
+
+    final csvStudents = excelSvc.extractStudentsFromCsv(
+      'Register No,Student Name\n24CS099,Karthik V\n24CS100,Divya M',
+      department: 'CSE',
+    );
+    expect(csvStudents.length, 2);
+    expect(csvStudents.first.registerNumber, '24CS099');
+    expect(csvStudents.last.name, 'Divya M');
   });
 }

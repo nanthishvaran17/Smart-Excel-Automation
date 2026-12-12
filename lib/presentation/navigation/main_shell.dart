@@ -9,60 +9,101 @@ import '../screens/home_screen.dart';
 import '../screens/profile_settings_screen.dart';
 import '../screens/reports_screen.dart';
 import '../screens/scan_screen.dart';
+import '../widgets/biometric_lock_overlay.dart';
 
-class MainShell extends ConsumerWidget {
+class MainShell extends ConsumerStatefulWidget {
   const MainShell({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<MainShell> createState() => _MainShellState();
+}
+
+class _MainShellState extends ConsumerState<MainShell>
+    with WidgetsBindingObserver {
+  bool _wasBackgrounded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final auth = ref.read(authProvider);
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      if (!auth.isPromptingBiometric) {
+        _wasBackgrounded = true;
+      }
+    } else if (state == AppLifecycleState.resumed && _wasBackgrounded) {
+      _wasBackgrounded = false;
+      ref.read(authProvider.notifier).lockAppIfEnabled();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final index = ref.watch(navIndexProvider);
+    final auth = ref.watch(authProvider);
 
-    return Scaffold(
-      body: IndexedStack(
-        index: index,
-        children: [
-          const HomeScreen(),
-          index == 1 ? const ScanScreen() : const SizedBox.shrink(),
-          const FilesScreen(),
-          const ReportsScreen(),
-          const ProfileSettingsScreen(),
-        ],
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: index,
-        onDestinationSelected: (next) {
-          HapticFeedback.selectionClick();
-          ref.read(navIndexProvider.notifier).setIndex(next);
-        },
-        destinations: [
-          NavigationDestination(
-            icon: const Icon(Icons.home_outlined),
-            selectedIcon: const Icon(Icons.home_rounded),
-            label: l10n.t('nav_home'),
+    return Stack(
+      children: [
+        Scaffold(
+          body: IndexedStack(
+            index: index,
+            children: [
+              const HomeScreen(),
+              index == 1 ? const ScanScreen() : const SizedBox.shrink(),
+              const FilesScreen(),
+              const ReportsScreen(),
+              const ProfileSettingsScreen(),
+            ],
           ),
-          NavigationDestination(
-            icon: const Icon(Icons.document_scanner_outlined),
-            selectedIcon: const Icon(Icons.document_scanner_rounded),
-            label: l10n.t('nav_scan'),
+          bottomNavigationBar: NavigationBar(
+            selectedIndex: index,
+            onDestinationSelected: (next) {
+              HapticFeedback.selectionClick();
+              ref.read(navIndexProvider.notifier).setIndex(next);
+            },
+            destinations: [
+              NavigationDestination(
+                icon: const Icon(Icons.home_outlined),
+                selectedIcon: const Icon(Icons.home_rounded),
+                label: l10n.t('nav_home'),
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.document_scanner_outlined),
+                selectedIcon: const Icon(Icons.document_scanner_rounded),
+                label: l10n.t('nav_scan'),
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.folder_outlined),
+                selectedIcon: const Icon(Icons.folder_rounded),
+                label: l10n.t('nav_files'),
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.bar_chart_outlined),
+                selectedIcon: const Icon(Icons.bar_chart_rounded),
+                label: l10n.t('nav_reports'),
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.person_outline_rounded),
+                selectedIcon: const Icon(Icons.person_rounded),
+                label: l10n.t('nav_profile'),
+              ),
+            ],
           ),
-          NavigationDestination(
-            icon: const Icon(Icons.folder_outlined),
-            selectedIcon: const Icon(Icons.folder_rounded),
-            label: l10n.t('nav_files'),
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.bar_chart_outlined),
-            selectedIcon: const Icon(Icons.bar_chart_rounded),
-            label: l10n.t('nav_reports'),
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.person_outline_rounded),
-            selectedIcon: const Icon(Icons.person_rounded),
-            label: l10n.t('nav_profile'),
-          ),
-        ],
-      ),
+        ),
+        if (auth.isAppLocked) const Positioned.fill(child: BiometricLockOverlay()),
+      ],
     );
   }
 }

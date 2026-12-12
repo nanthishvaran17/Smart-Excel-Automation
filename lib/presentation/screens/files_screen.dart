@@ -1,14 +1,17 @@
 import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
 import '../../core/widgets/empty_state_view.dart';
+import '../../domain/entities/governance.dart';
 import '../../domain/entities/scanning.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
+import '../widgets/sheet_access_dialog.dart';
 
 class FilesScreen extends ConsumerStatefulWidget {
   const FilesScreen({super.key});
@@ -128,6 +131,23 @@ class _SmartSearchResultsList extends ConsumerWidget {
             return Dismissible(
               key: ValueKey(r.id),
               direction: DismissDirection.endToStart,
+              confirmDismiss: (_) async {
+                final ws = ref.read(workspaceProvider);
+                final user = ref.read(authProvider).user;
+                final policy = ws.activeSheetPolicy;
+                if (policy != null && !policy.canEdit(user)) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        backgroundColor: AppTheme.danger,
+                        content: Text(policy.editDeniedReason(user)),
+                      ),
+                    );
+                  }
+                  return false;
+                }
+                return true;
+              },
               background: Container(
                 alignment: Alignment.centerRight,
                 padding: const EdgeInsets.only(right: 20),
@@ -319,7 +339,10 @@ class _SessionsAndExcelTab extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final preview = ref.watch(workspaceProvider).excelPreview;
+    final ws = ref.watch(workspaceProvider);
+    final preview = ws.excelPreview;
+    final googleCfg = ws.googleExcelConfig;
+    final policy = ws.activeSheetPolicy;
 
     return ListView(
       padding: const EdgeInsets.all(AppTheme.s16),
@@ -333,6 +356,42 @@ class _SessionsAndExcelTab extends ConsumerWidget {
                   'Active Workbook: ${preview.fileName}',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
+                if (googleCfg != null) ...[
+                  const SizedBox(height: 6),
+                  StatusPill(
+                    label:
+                        'Google Excel • ${googleCfg.googleEmail}${googleCfg.isOfflineMirror ? ' (Offline Mirror)' : ''}',
+                    color: AppTheme.accent,
+                    icon: Icons.cloud_done_outlined,
+                  ),
+                ],
+                if (policy != null) ...[
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: StatusPill(
+                          label:
+                              '${policy.accessMode.label} • Owner: ${policy.ownerName}',
+                          color: switch (policy.accessMode) {
+                            SheetAccessMode.edit => AppTheme.primary,
+                            SheetAccessMode.viewOnly => AppTheme.warning,
+                            SheetAccessMode.restricted => AppTheme.danger,
+                          },
+                          icon: policy.accessMode == SheetAccessMode.edit
+                              ? Icons.edit_outlined
+                              : Icons.lock_outline_rounded,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      TextButton.icon(
+                        onPressed: () => showSheetAccessDialog(context, ref),
+                        icon: const Icon(Icons.admin_panel_settings_outlined, size: 18),
+                        label: const Text('Manage'),
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 6),
                 Text(
                   'Sheets: ${preview.sheetNames.join(', ')} • ${preview.registerToRowIndex.length} students',
@@ -345,6 +404,40 @@ class _SessionsAndExcelTab extends ConsumerWidget {
                   children: preview.headers
                       .map((h) => StatusPill(label: h, color: AppTheme.primary))
                       .toList(),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
+                      await ref
+                          .read(permissionServiceProvider)
+                          .ensureStoragePermission();
+                      final picked = await FilePicker.pickFile(
+                        type: FileType.custom,
+                        allowedExtensions: const ['xlsx', 'csv'],
+                      );
+                      if (picked?.path == null) return;
+                      final count = await ref
+                          .read(workspaceProvider.notifier)
+                          .importStudentsFromFile(picked!.path!);
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          backgroundColor: count > 0
+                              ? AppTheme.accent
+                              : AppTheme.warning,
+                          content: Text(
+                            count > 0
+                                ? 'Imported $count students into offline roster.'
+                                : 'No student register numbers found in selected file.',
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.group_add_outlined),
+                    label: const Text('Import Student Roster (.xlsx / .csv)'),
+                  ),
                 ),
               ],
             ),

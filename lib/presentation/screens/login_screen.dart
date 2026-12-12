@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
+import '../../data/services/auth_security_service.dart';
 import '../../domain/entities/user.dart';
 import '../l10n/app_localizations.dart';
 import '../navigation/main_shell.dart';
@@ -21,6 +22,21 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _nameController = TextEditingController(text: 'Dr. Kavitha S');
   final _deptController = TextEditingController(text: 'Computer Science');
   final _pinController = TextEditingController(text: '1234');
+  BiometricCapability? _bioCapability;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadBiometrics();
+  }
+
+  Future<void> _loadBiometrics() async {
+    final cap =
+        await ref.read(authSecurityServiceProvider).getBiometricCapability();
+    if (mounted) {
+      setState(() => _bioCapability = cap);
+    }
+  }
 
   @override
   void dispose() {
@@ -33,14 +49,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   Future<void> _submit({bool biometric = false}) async {
     HapticFeedback.lightImpact();
     if (biometric) {
-      final ok = await ref
+      final outcome = await ref
           .read(authSecurityServiceProvider)
-          .authenticateBiometric('Unlock Smart Mark Scan');
-      if (!ok && mounted) {
+          .authenticateBiometricDetailed('Unlock Smart Mark Scan');
+      if (!outcome.isSuccess && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Biometric unavailable — use PIN (default 1234).'),
-          ),
+          SnackBar(content: Text(outcome.message)),
         );
         return;
       }
@@ -246,14 +260,56 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 ),
               ),
               const SizedBox(height: AppTheme.s16),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: authState.isLoading
-                      ? null
-                      : () => _submit(biometric: true),
-                  icon: const Icon(Icons.fingerprint_rounded),
-                  label: Text(l10n.t('unlock_biometric')),
+              // Mobile Biometric Quick-Unlock Card
+              SmartCard(
+                onTap: authState.isLoading
+                    ? null
+                    : () => _submit(biometric: true),
+                color: (_bioCapability?.isReady ?? false)
+                    ? AppTheme.accent.withValues(alpha: 0.08)
+                    : scheme.surfaceContainerHighest.withValues(alpha: 0.35),
+                borderColor: (_bioCapability?.isReady ?? false)
+                    ? AppTheme.accent.withValues(alpha: 0.5)
+                    : scheme.outlineVariant,
+                child: Row(
+                  children: [
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        color: AppTheme.accent.withValues(alpha: 0.16),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.fingerprint_rounded,
+                        color: AppTheme.accent,
+                        size: 28,
+                      ),
+                    ),
+                    const SizedBox(width: AppTheme.s16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            l10n.t('unlock_biometric'),
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _bioCapability?.displayLabel ??
+                                'Checking mobile biometrics...',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(
+                      Icons.arrow_forward_ios_rounded,
+                      size: 16,
+                      color: AppTheme.accent,
+                    ),
+                  ],
                 ),
               ),
             ],

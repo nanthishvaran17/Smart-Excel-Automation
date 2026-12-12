@@ -1,18 +1,24 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../core/theme/app_theme.dart';
+
 import '../../data/datasources/local_database.dart';
 import '../../data/repositories/local_storage_repository.dart';
 import '../../data/repositories/sync_backup_repository.dart';
+import '../../data/services/ai_assistant_service.dart';
 import '../../data/services/auth_security_service.dart';
 import '../../data/services/excel_service.dart';
+import '../../data/services/google_sheets_service.dart';
 import '../../data/services/image_processing_service.dart';
 import '../../data/services/ocr_service.dart';
 import '../../data/services/pdf_report_service.dart';
 import '../../data/services/permission_service.dart';
+import '../../data/services/sheet_access_service.dart';
 import '../../data/services/table_detector_service.dart';
 import '../../data/services/tts_voice_service.dart';
 import '../../domain/entities/academic.dart';
@@ -65,6 +71,17 @@ final excelServiceProvider = Provider<ExcelService>((ref) {
   return ExcelService();
 });
 
+final googleSheetsServiceProvider = Provider<GoogleSheetsService>((ref) {
+  return GoogleSheetsService(
+    ref.watch(excelServiceProvider),
+    ref.watch(authSecurityServiceProvider),
+  );
+});
+
+final sheetAccessServiceProvider = Provider<SheetAccessService>((ref) {
+  return SheetAccessService(ref.watch(authSecurityServiceProvider));
+});
+
 final pdfReportServiceProvider = Provider<PdfReportService>((ref) {
   return PdfReportService();
 });
@@ -82,6 +99,10 @@ final syncBackupRepositoryProvider = Provider<SyncBackupRepository>((ref) {
     ref.watch(storageRepositoryProvider),
     ref.watch(authSecurityServiceProvider),
   );
+});
+
+final aiAssistantServiceProvider = Provider<AiAssistantService>((ref) {
+  return AiAssistantService();
 });
 
 // ---------------------------------------------------------------------------
@@ -120,12 +141,149 @@ final themeModeProvider = NotifierProvider<ThemeModeNotifier, ThemeMode>(
   ThemeModeNotifier.new,
 );
 
+class ColorPaletteNotifier extends Notifier<AppColorPalette> {
+  @override
+  AppColorPalette build() => AppColorPalette.royalBlue;
+
+  void setPalette(AppColorPalette palette) => state = palette;
+}
+
+final colorPaletteProvider =
+    NotifierProvider<ColorPaletteNotifier, AppColorPalette>(
+  ColorPaletteNotifier.new,
+);
+
+class AppSettingsState {
+  final bool autoVoiceConfirm;
+  final bool autoCaptureDefault;
+  final bool darkHallDefault;
+  final bool autoFixLowLight;
+  final bool encryptProofImages;
+  final bool autoSyncOnWifi;
+  final bool largeFontAccessibility;
+  final AiProviderMode aiProviderMode;
+  final String aiModelName;
+  final bool aiReplyInTamil;
+  final String institutionName;
+  final String institutionCode;
+  final String institutionAddress;
+
+  const AppSettingsState({
+    this.autoVoiceConfirm = true,
+    this.autoCaptureDefault = false,
+    this.darkHallDefault = false,
+    this.autoFixLowLight = true,
+    this.encryptProofImages = true,
+    this.autoSyncOnWifi = true,
+    this.largeFontAccessibility = false,
+    this.aiProviderMode = AiProviderMode.offlineSmart,
+    this.aiModelName = 'gpt-4o-mini',
+    this.aiReplyInTamil = false,
+    this.institutionName = 'Sri Murugan Autonomous College of Engineering',
+    this.institutionCode = 'SMCE-4120',
+    this.institutionAddress = 'Coimbatore, Tamil Nadu 641014',
+  });
+
+  AppSettingsState copyWith({
+    bool? autoVoiceConfirm,
+    bool? autoCaptureDefault,
+    bool? darkHallDefault,
+    bool? autoFixLowLight,
+    bool? encryptProofImages,
+    bool? autoSyncOnWifi,
+    bool? largeFontAccessibility,
+    AiProviderMode? aiProviderMode,
+    String? aiModelName,
+    bool? aiReplyInTamil,
+    String? institutionName,
+    String? institutionCode,
+    String? institutionAddress,
+  }) {
+    return AppSettingsState(
+      autoVoiceConfirm: autoVoiceConfirm ?? this.autoVoiceConfirm,
+      autoCaptureDefault: autoCaptureDefault ?? this.autoCaptureDefault,
+      darkHallDefault: darkHallDefault ?? this.darkHallDefault,
+      autoFixLowLight: autoFixLowLight ?? this.autoFixLowLight,
+      encryptProofImages: encryptProofImages ?? this.encryptProofImages,
+      autoSyncOnWifi: autoSyncOnWifi ?? this.autoSyncOnWifi,
+      largeFontAccessibility:
+          largeFontAccessibility ?? this.largeFontAccessibility,
+      aiProviderMode: aiProviderMode ?? this.aiProviderMode,
+      aiModelName: aiModelName ?? this.aiModelName,
+      aiReplyInTamil: aiReplyInTamil ?? this.aiReplyInTamil,
+      institutionName: institutionName ?? this.institutionName,
+      institutionCode: institutionCode ?? this.institutionCode,
+      institutionAddress: institutionAddress ?? this.institutionAddress,
+    );
+  }
+}
+
+class AppSettingsNotifier extends Notifier<AppSettingsState> {
+  @override
+  AppSettingsState build() => const AppSettingsState();
+
+  void setAutoVoiceConfirm(bool v) =>
+      state = state.copyWith(autoVoiceConfirm: v);
+
+  void setAutoCaptureDefault(bool v) =>
+      state = state.copyWith(autoCaptureDefault: v);
+
+  void setDarkHallDefault(bool v) =>
+      state = state.copyWith(darkHallDefault: v);
+
+  void setAutoFixLowLight(bool v) =>
+      state = state.copyWith(autoFixLowLight: v);
+
+  void setEncryptProofImages(bool v) =>
+      state = state.copyWith(encryptProofImages: v);
+
+  void setAutoSyncOnWifi(bool v) =>
+      state = state.copyWith(autoSyncOnWifi: v);
+
+  void setLargeFontAccessibility(bool v) =>
+      state = state.copyWith(largeFontAccessibility: v);
+
+  void setAiProviderMode(AiProviderMode mode) {
+    final defaultModel = mode == AiProviderMode.googleGemini
+        ? 'gemini-2.5-flash'
+        : (mode == AiProviderMode.openAiChatGpt
+            ? 'gpt-4o-mini'
+            : 'on-device-exam-ai');
+    state = state.copyWith(aiProviderMode: mode, aiModelName: defaultModel);
+  }
+
+  void setAiModelName(String model) =>
+      state = state.copyWith(aiModelName: model.trim());
+
+  void setAiReplyInTamil(bool v) =>
+      state = state.copyWith(aiReplyInTamil: v);
+
+  void updateInstitution({
+    required String name,
+    required String code,
+    required String address,
+  }) {
+    state = state.copyWith(
+      institutionName: name.trim().isEmpty ? state.institutionName : name.trim(),
+      institutionCode: code.trim().isEmpty ? state.institutionCode : code.trim(),
+      institutionAddress:
+          address.trim().isEmpty ? state.institutionAddress : address.trim(),
+    );
+  }
+}
+
+final appSettingsProvider =
+    NotifierProvider<AppSettingsNotifier, AppSettingsState>(
+  AppSettingsNotifier.new,
+);
+
 final institutionProvider = Provider<InstitutionConfig>((ref) {
-  return const InstitutionConfig(
+  final settings = ref.watch(appSettingsProvider);
+  return InstitutionConfig(
     id: 'INST-001',
-    name: 'Sri Murugan Autonomous College of Engineering',
-    code: 'SMCE-4120',
-    address: 'Coimbatore, Tamil Nadu 641014',
+    name: settings.institutionName,
+    code: settings.institutionCode,
+    address: settings.institutionAddress,
   );
 });
 
@@ -136,15 +294,39 @@ final institutionProvider = Provider<InstitutionConfig>((ref) {
 class AuthState {
   final User? user;
   final bool isLoading;
+  final bool biometricLockEnabled;
+  final bool isAppLocked;
+  final bool isPromptingBiometric;
   final String? errorMessage;
 
   const AuthState({
     this.user,
     this.isLoading = false,
+    this.biometricLockEnabled = true,
+    this.isAppLocked = false,
+    this.isPromptingBiometric = false,
     this.errorMessage,
   });
 
   bool get isAuthenticated => user != null;
+
+  AuthState copyWith({
+    User? user,
+    bool? isLoading,
+    bool? biometricLockEnabled,
+    bool? isAppLocked,
+    bool? isPromptingBiometric,
+    String? errorMessage,
+  }) {
+    return AuthState(
+      user: user ?? this.user,
+      isLoading: isLoading ?? this.isLoading,
+      biometricLockEnabled: biometricLockEnabled ?? this.biometricLockEnabled,
+      isAppLocked: isAppLocked ?? this.isAppLocked,
+      isPromptingBiometric: isPromptingBiometric ?? this.isPromptingBiometric,
+      errorMessage: errorMessage,
+    );
+  }
 }
 
 class AuthNotifier extends Notifier<AuthState> {
@@ -154,9 +336,17 @@ class AuthNotifier extends Notifier<AuthState> {
   Future<void> restoreSession() async {
     final storage = ref.read(storageRepositoryProvider);
     await storage.initialize();
-    final existing = await ref.read(authSecurityServiceProvider).getCurrentUser();
+    final sec = ref.read(authSecurityServiceProvider);
+    final existing = await sec.getCurrentUser();
+    final lockEnabled = await sec.isBiometricLockEnabled();
     if (existing != null) {
-      state = AuthState(user: existing);
+      state = AuthState(
+        user: existing,
+        biometricLockEnabled: lockEnabled,
+        isAppLocked: lockEnabled,
+      );
+    } else {
+      state = state.copyWith(biometricLockEnabled: lockEnabled);
     }
   }
 
@@ -167,14 +357,19 @@ class AuthNotifier extends Notifier<AuthState> {
     required String pin,
     bool skipPinViaBiometric = false,
   }) async {
-    state = const AuthState(isLoading: true);
+    final lockEnabled = state.biometricLockEnabled;
+    state = AuthState(
+      isLoading: true,
+      biometricLockEnabled: lockEnabled,
+    );
     final auth = ref.read(authSecurityServiceProvider);
 
     if (!skipPinViaBiometric) {
       final validPin = await auth.verifyPin(pin);
       if (!validPin) {
-        state = const AuthState(
+        state = AuthState(
           isLoading: false,
+          biometricLockEnabled: lockEnabled,
           errorMessage: 'Incorrect PIN. Default demo PIN is 1234.',
         );
         return false;
@@ -187,13 +382,50 @@ class AuthNotifier extends Notifier<AuthState> {
       name: name,
       department: department,
     );
-    state = AuthState(user: user);
+    state = AuthState(
+      user: user,
+      biometricLockEnabled: lockEnabled,
+      isAppLocked: false,
+    );
     return true;
+  }
+
+  Future<BiometricAuthOutcome> unlockWithBiometric(String reason) async {
+    state = state.copyWith(isPromptingBiometric: true);
+    final outcome = await ref
+        .read(authSecurityServiceProvider)
+        .authenticateBiometricDetailed(reason);
+    state = state.copyWith(
+      isPromptingBiometric: false,
+      isAppLocked: outcome.isSuccess ? false : state.isAppLocked,
+    );
+    return outcome;
+  }
+
+  Future<bool> unlockWithPin(String pin) async {
+    final ok = await ref.read(authSecurityServiceProvider).verifyPin(pin);
+    if (ok) {
+      state = state.copyWith(isAppLocked: false);
+    }
+    return ok;
+  }
+
+  void lockAppIfEnabled() {
+    if (state.isAuthenticated &&
+        state.biometricLockEnabled &&
+        !state.isPromptingBiometric) {
+      state = state.copyWith(isAppLocked: true);
+    }
+  }
+
+  Future<void> setBiometricLockEnabled(bool enabled) async {
+    await ref.read(authSecurityServiceProvider).setBiometricLockEnabled(enabled);
+    state = state.copyWith(biometricLockEnabled: enabled);
   }
 
   Future<void> logout() async {
     await ref.read(authSecurityServiceProvider).logout();
-    state = const AuthState();
+    state = AuthState(biometricLockEnabled: state.biometricLockEnabled);
   }
 }
 
@@ -234,6 +466,8 @@ class ScanWorkspaceState {
   final NormalizedRect selectedArea;
   final DetectedTableGrid activeTableGrid;
   final ExcelWorkbookPreview? excelPreview;
+  final GoogleExcelAccountConfig? googleExcelConfig;
+  final SheetAccessPolicy? activeSheetPolicy;
   final String? statusBanner;
 
   const ScanWorkspaceState({
@@ -259,8 +493,12 @@ class ScanWorkspaceState {
       cellConfidences: [],
     ),
     this.excelPreview,
+    this.googleExcelConfig,
+    this.activeSheetPolicy,
     this.statusBanner,
   });
+
+  bool canEditFor(User? user) => activeSheetPolicy?.canEdit(user) ?? true;
 
   ScanWorkspaceState copyWith({
     bool? isLoading,
@@ -280,6 +518,9 @@ class ScanWorkspaceState {
     NormalizedRect? selectedArea,
     DetectedTableGrid? activeTableGrid,
     ExcelWorkbookPreview? excelPreview,
+    GoogleExcelAccountConfig? googleExcelConfig,
+    bool clearGoogleExcelConfig = false,
+    SheetAccessPolicy? activeSheetPolicy,
     String? statusBanner,
   }) {
     return ScanWorkspaceState(
@@ -300,6 +541,10 @@ class ScanWorkspaceState {
       selectedArea: selectedArea ?? this.selectedArea,
       activeTableGrid: activeTableGrid ?? this.activeTableGrid,
       excelPreview: excelPreview ?? this.excelPreview,
+      googleExcelConfig: clearGoogleExcelConfig
+          ? null
+          : (googleExcelConfig ?? this.googleExcelConfig),
+      activeSheetPolicy: activeSheetPolicy ?? this.activeSheetPolicy,
       statusBanner: statusBanner,
     );
   }
@@ -359,6 +604,13 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     final results = active == null
         ? <ScanResult>[]
         : await storage.getResultsForSession(active.id);
+    final googleCfg = await ref.read(googleSheetsServiceProvider).loadSavedConfig();
+    final activePath = active?.excelFilePath ?? sampleExcelPath;
+    final policy = await _resolvePolicyFor(
+      excelFilePath: activePath,
+      sheetLabel: preview?.fileName ?? activePath,
+      googleCfg: googleCfg,
+    );
 
     state = state.copyWith(
       isLoading: false,
@@ -376,7 +628,29 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       notifications: notifications,
       pendingSyncCount: pendingSync.length,
       excelPreview: preview,
+      googleExcelConfig: googleCfg,
+      activeSheetPolicy: policy,
     );
+  }
+
+  Future<SheetAccessPolicy> _resolvePolicyFor({
+    required String excelFilePath,
+    required String sheetLabel,
+    GoogleExcelAccountConfig? googleCfg,
+  }) async {
+    final user = ref.read(authProvider).user;
+    final isGoogle =
+        googleCfg != null && googleCfg.localMirrorPath == excelFilePath;
+    final key = SheetAccessService.policyKeyFor(
+      excelFilePath: excelFilePath,
+      googleSpreadsheetId: isGoogle ? googleCfg.spreadsheetId : null,
+    );
+    return ref.read(sheetAccessServiceProvider).getOrCreatePolicy(
+          sheetKey: key,
+          sheetLabel: sheetLabel,
+          currentUser: user,
+          fallbackOwnerEmail: isGoogle ? googleCfg.googleEmail : null,
+        );
   }
 
   Future<void> selectSession(ScanSession session) async {
@@ -390,10 +664,17 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
           );
     } catch (_) {}
 
+    final policy = await _resolvePolicyFor(
+      excelFilePath: session.excelFilePath,
+      sheetLabel: preview?.fileName ?? session.excelFilePath,
+      googleCfg: state.googleExcelConfig,
+    );
+
     state = state.copyWith(
       activeSession: session,
       activeSessionResults: results,
       excelPreview: preview,
+      activeSheetPolicy: policy,
     );
   }
 
@@ -457,10 +738,195 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     return session;
   }
 
+  Future<void> _syncStudentsFromWorkbook(
+    String filePath, {
+    String? preferredSheet,
+  }) async {
+    try {
+      final user = ref.read(authProvider).user;
+      final extracted =
+          await ref.read(excelServiceProvider).extractStudentsFromWorkbook(
+                filePath,
+                preferredSheet: preferredSheet,
+                department: user?.department ?? 'Computer Science',
+              );
+      if (extracted.isNotEmpty) {
+        await ref.read(storageRepositoryProvider).upsertStudents(extracted);
+        final allStudents =
+            await ref.read(storageRepositoryProvider).getStudents();
+        state = state.copyWith(students: allStudents);
+      }
+    } catch (_) {}
+  }
+
+  Future<int> importStudentsFromFile(String filePath) async {
+    final user = ref.read(authProvider).user;
+    final dept = user?.department ?? 'Computer Science';
+    final excelSvc = ref.read(excelServiceProvider);
+    final List<Student> imported;
+    if (filePath.toLowerCase().endsWith('.csv')) {
+      final raw = await File(filePath).readAsString();
+      imported = excelSvc.extractStudentsFromCsv(raw, department: dept);
+    } else {
+      imported = await excelSvc.extractStudentsFromWorkbook(
+        filePath,
+        department: dept,
+      );
+    }
+    if (imported.isEmpty) return 0;
+    await ref.read(storageRepositoryProvider).upsertStudents(imported);
+    await loadAll();
+    return imported.length;
+  }
+
   Future<void> loadWorkbookFromPath(String filePath) async {
     final excelSvc = ref.read(excelServiceProvider);
     final preview = await excelSvc.inspectWorkbook(filePath);
-    state = state.copyWith(excelPreview: preview);
+    await _syncStudentsFromWorkbook(
+      filePath,
+      preferredSheet: preview.activeSheet,
+    );
+    final policy = await _resolvePolicyFor(
+      excelFilePath: filePath,
+      sheetLabel: preview.fileName,
+      googleCfg: state.googleExcelConfig,
+    );
+    state = state.copyWith(excelPreview: preview, activeSheetPolicy: policy);
+  }
+
+  Future<GoogleSheetConnectOutcome> connectGoogleSheet({
+    required String googleEmail,
+    required String sheetUrlOrId,
+    String? preferredSheetName,
+    String? accessToken,
+    String? appsScriptWebhookUrl,
+  }) async {
+    final outcome =
+        await ref.read(googleSheetsServiceProvider).connectAndDownloadSheet(
+              googleEmail: googleEmail,
+              sheetUrlOrId: sheetUrlOrId,
+              preferredSheetName: preferredSheetName,
+              accessToken: accessToken,
+              appsScriptWebhookUrl: appsScriptWebhookUrl,
+            );
+    await _syncStudentsFromWorkbook(
+      outcome.config.localMirrorPath,
+      preferredSheet: outcome.preview.activeSheet,
+    );
+    final policy = await _resolvePolicyFor(
+      excelFilePath: outcome.config.localMirrorPath,
+      sheetLabel: outcome.preview.fileName,
+      googleCfg: outcome.config,
+    );
+    state = state.copyWith(
+      excelPreview: outcome.preview,
+      googleExcelConfig: outcome.config,
+      activeSheetPolicy: policy,
+    );
+    return outcome;
+  }
+
+  Future<GoogleSheetConnectOutcome> createOfflineGoogleMirror({
+    required String googleEmail,
+    required String sheetUrlOrId,
+    String? preferredSheetName,
+    String? accessToken,
+    String? appsScriptWebhookUrl,
+  }) async {
+    final outcome =
+        await ref.read(googleSheetsServiceProvider).createLinkedOfflineMirror(
+              googleEmail: googleEmail,
+              sheetUrlOrId: sheetUrlOrId,
+              students: state.students,
+              preferredSheetName: preferredSheetName,
+              accessToken: accessToken,
+              appsScriptWebhookUrl: appsScriptWebhookUrl,
+            );
+    final policy = await _resolvePolicyFor(
+      excelFilePath: outcome.config.localMirrorPath,
+      sheetLabel: outcome.preview.fileName,
+      googleCfg: outcome.config,
+    );
+    state = state.copyWith(
+      excelPreview: outcome.preview,
+      googleExcelConfig: outcome.config,
+      activeSheetPolicy: policy,
+    );
+    return outcome;
+  }
+
+  Future<void> updateActiveSheetAccessMode({
+    required SheetAccessMode mode,
+    List<String>? allowedEditorEmails,
+  }) async {
+    final currentPolicy = state.activeSheetPolicy;
+    if (currentPolicy == null) return;
+    final user = ref.read(authProvider).user;
+    final updated = await ref.read(sheetAccessServiceProvider).updateAccessMode(
+          current: currentPolicy,
+          newMode: mode,
+          actor: user,
+          allowedEditorEmails: allowedEditorEmails,
+        );
+    await ref.read(storageRepositoryProvider).addAuditEntry(
+          AuditEntry(
+            id: 'AUD-${_uuid.v4().substring(0, 8)}',
+            sessionId: state.activeSession?.id ?? 'SHEET-ACCESS',
+            registerNumber: currentPolicy.sheetLabel,
+            subjectCode: state.activeSession?.subjectId ?? 'WORKBOOK',
+            fieldName: 'Sheet Access',
+            oldValue: currentPolicy.accessMode.label,
+            newValue: updated.accessMode.label,
+            changedByUserId: user?.id ?? 'USR-OWNER',
+            changedByUserName: user?.name ?? 'Owner',
+            changedByRole: user?.role.displayName ?? 'Staff',
+            reason: 'Updated workbook access level',
+            timestamp: DateTime.now(),
+          ),
+        );
+    state = state.copyWith(activeSheetPolicy: updated);
+    await loadAll();
+  }
+
+  Future<void> transferActiveSheetOwnership({
+    required String newOwnerName,
+    required String newOwnerEmail,
+    required Role newOwnerRole,
+  }) async {
+    final currentPolicy = state.activeSheetPolicy;
+    if (currentPolicy == null) return;
+    final user = ref.read(authProvider).user;
+    final updated =
+        await ref.read(sheetAccessServiceProvider).transferOwnership(
+              current: currentPolicy,
+              actor: user,
+              newOwnerName: newOwnerName,
+              newOwnerEmail: newOwnerEmail,
+              newOwnerRole: newOwnerRole,
+            );
+    await ref.read(storageRepositoryProvider).addAuditEntry(
+          AuditEntry(
+            id: 'AUD-${_uuid.v4().substring(0, 8)}',
+            sessionId: state.activeSession?.id ?? 'SHEET-OWNER',
+            registerNumber: currentPolicy.sheetLabel,
+            subjectCode: state.activeSession?.subjectId ?? 'WORKBOOK',
+            fieldName: 'Sheet Ownership',
+            oldValue: '${currentPolicy.ownerName} (${currentPolicy.ownerEmail})',
+            newValue: '${updated.ownerName} (${updated.ownerEmail})',
+            changedByUserId: user?.id ?? 'USR-OWNER',
+            changedByUserName: user?.name ?? 'Owner',
+            changedByRole: user?.role.displayName ?? 'Staff',
+            reason: 'Transferred workbook ownership',
+            timestamp: DateTime.now(),
+          ),
+        );
+    state = state.copyWith(activeSheetPolicy: updated);
+    await loadAll();
+  }
+
+  Future<void> disconnectGoogleSheet() async {
+    await ref.read(googleSheetsServiceProvider).disconnect();
+    state = state.copyWith(clearGoogleExcelConfig: true);
   }
 
   Future<void> saveAreaTemplate({
@@ -506,6 +972,10 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     final validation = ref.read(validationEngineProvider);
     final session = state.activeSession!;
     final user = ref.read(authProvider).user;
+    final policy = state.activeSheetPolicy;
+    if (policy != null && !policy.canEdit(user)) {
+      throw StateError(policy.editDeniedReason(user));
+    }
 
     final student = await storage.findStudentByRegisterNumber(registerNumber);
     final studentName = student?.name ?? 'Student $registerNumber';
@@ -537,6 +1007,23 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       );
     } catch (_) {
       // Keep SQLite source-of-truth intact even if external Excel file isn't mounted
+    }
+
+    // Best-effort live push to linked Google Sheet if credentials/webhook exist
+    final googleCfg = state.googleExcelConfig;
+    if (googleCfg != null &&
+        session.excelFilePath == googleCfg.localMirrorPath &&
+        googleCfg.supportsLiveWriteBack) {
+      try {
+        await ref.read(googleSheetsServiceProvider).pushCellUpdateToGoogleSheet(
+              config: googleCfg,
+              registerNumber: registerNumber,
+              studentName: studentName,
+              targetColumnLetter: session.targetColumn,
+              value: confirmedValue,
+              excelRowIndex: writtenRow,
+            );
+      } catch (_) {}
     }
 
     final totalMismatch = validation.hasAutoTotalMismatch(
@@ -641,6 +1128,11 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
   }
 
   Future<void> deleteResultAndUndo(ScanResult result) async {
+    final user = ref.read(authProvider).user;
+    final policy = state.activeSheetPolicy;
+    if (policy != null && !policy.canEdit(user)) {
+      throw StateError(policy.editDeniedReason(user));
+    }
     await ref.read(storageRepositoryProvider).deleteScanResult(result.id);
     await ref.read(excelServiceProvider).undoLastWrite();
     final session = state.activeSession;
@@ -668,6 +1160,11 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
   }) async {
     final session = state.activeSession;
     if (session == null) return 0;
+    final user = ref.read(authProvider).user;
+    final policy = state.activeSheetPolicy;
+    if (policy != null && !policy.canEdit(user)) {
+      throw StateError(policy.editDeniedReason(user));
+    }
 
     final excelSvc = ref.read(excelServiceProvider);
     final storage = ref.read(storageRepositoryProvider);

@@ -16,6 +16,10 @@ class SmartMarkScanApp extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final locale = ref.watch(localeProvider);
     final themeMode = ref.watch(themeModeProvider);
+    final palette = ref.watch(colorPaletteProvider);
+    final largeFont = ref.watch(
+      appSettingsProvider.select((s) => s.largeFontAccessibility),
+    );
 
     return MaterialApp(
       title: 'Smart Mark Scan',
@@ -29,8 +33,18 @@ class SmartMarkScanApp extends ConsumerWidget {
         GlobalCupertinoLocalizations.delegate,
       ],
       themeMode: themeMode,
-      theme: AppTheme.light(),
-      darkTheme: AppTheme.dark(),
+      theme: AppTheme.light(palette: palette),
+      darkTheme: AppTheme.dark(palette: palette),
+      builder: (context, child) {
+        if (!largeFont || child == null) {
+          return child ?? const SizedBox.shrink();
+        }
+        final mq = MediaQuery.of(context);
+        return MediaQuery(
+          data: mq.copyWith(textScaler: const TextScaler.linear(1.15)),
+          child: child,
+        );
+      },
       home: homeOverride ?? const SplashOnboardingScreen(),
     );
   }

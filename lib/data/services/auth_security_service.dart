@@ -19,12 +19,66 @@ abstract class CloudAuthAdapter {
   });
 }
 
+/// Biometric hardware & enrollment inspection result.
+class BiometricCapability {
+  final bool isDeviceSupported;
+  final bool canCheckBiometrics;
+  final bool hasFingerprint;
+  final bool hasFace;
+  final bool hasStrong;
+
+  const BiometricCapability({
+    required this.isDeviceSupported,
+    required this.canCheckBiometrics,
+    required this.hasFingerprint,
+    required this.hasFace,
+    required this.hasStrong,
+  });
+
+  bool get isReady =>
+      isDeviceSupported &&
+      (canCheckBiometrics || hasFingerprint || hasFace || hasStrong);
+
+  String get displayLabel {
+    if (hasFingerprint && hasFace) return 'Fingerprint & Face ID Ready';
+    if (hasFingerprint) return 'Fingerprint Sensor Ready';
+    if (hasFace) return 'Face Unlock Ready';
+    if (canCheckBiometrics || isDeviceSupported) return 'Device Lock / Biometrics Ready';
+    return 'PIN Lock Active';
+  }
+}
+
+enum BiometricAuthStatus {
+  success,
+  notEnrolled,
+  unavailable,
+  lockedOut,
+  cancelled,
+  failed,
+}
+
+class BiometricAuthOutcome {
+  final BiometricAuthStatus status;
+  final String message;
+
+  const BiometricAuthOutcome({
+    required this.status,
+    required this.message,
+  });
+
+  bool get isSuccess => status == BiometricAuthStatus.success;
+}
+
 /// Provides AES-256 encryption for marks & proof images, PIN hashing,
 /// biometric lock (`local_auth`), and role-based authentication.
 class AuthSecurityService implements AuthRepository {
   static const _pinHashKey = 'sms_pin_hash_v1';
   static const _aesKeyStorageKey = 'sms_aes256_key_v1';
   static const _currentUserKey = 'sms_current_user_v1';
+  static const _googleExcelConfigKey = 'sms_google_excel_config_v1';
+  static const _sheetPoliciesKey = 'sms_sheet_access_policies_v1';
+  static const _biometricEnabledKey = 'sms_biometric_lock_enabled_v1';
+  static const _aiApiKeyStorageKey = 'sms_cloud_ai_api_key_v1';
 
   final FlutterSecureStorage _secureStorage;
   final LocalAuthentication _localAuth;
@@ -157,22 +211,123 @@ class AuthSecurityService implements AuthRepository {
     return stored == _hashPin(pin.trim());
   }
 
-  @override
-  Future<bool> authenticateBiometric(String localizedReason) async {
+  /// Inspects Android / mobile biometric hardware & enrolled biometrics.
+  Future<BiometricCapability> getBiometricCapability() async {
     try {
       final supported = await _localAuth.isDeviceSupported();
       final canCheck = await _localAuth.canCheckBiometrics;
-      if (!supported && !canCheck) return false;
-      return await _localAuth.authenticate(
-        localizedReason: localizedReason,
-        biometricOnly: false,
-        persistAcrossBackgrounding: true,
+      final available = await _localAuth.getAvailableBiometrics();
+      return BiometricCapability(
+        isDeviceSupported: supported,
+        canCheckBiometrics: canCheck,
+        hasFingerprint: available.contains(BiometricType.fingerprint),
+        hasFace: available.contains(BiometricType.face),
+        hasStrong: available.contains(BiometricType.strong),
+      );
+    } on MissingPluginException {
+      return const BiometricCapability(
+        isDeviceSupported: false,
+        canCheckBiometrics: false,
+        hasFingerprint: false,
+        hasFace: false,
+        hasStrong: false,
       );
     } on PlatformException {
-      return false;
-    } on MissingPluginException {
-      return false;
+      return const BiometricCapability(
+        isDeviceSupported: false,
+        canCheckBiometrics: false,
+        hasFingerprint: false,
+        hasFace: false,
+        hasStrong: false,
+      );
+    } catch (_) {
+      return const BiometricCapability(
+        isDeviceSupported: false,
+        canCheckBiometrics: false,
+        hasFingerprint: false,
+        hasFace: false,
+        hasStrong: false,
+      );
     }
+  }
+
+  /// Persists whether Biometric App Lock is active on launch / resume.
+  Future<bool> isBiometricLockEnabled() async {
+    final raw = await _readSecret(_biometricEnabledKey);
+    if (raw == null) return true; // Enabled by default on mobile
+    return raw == 'true';
+  }
+
+  Future<void> setBiometricLockEnabled(bool enabled) async {
+    await _writeSecret(_biometricEnabledKey, enabled ? 'true' : 'false');
+  }
+
+  /// Detailed biometric authentication with friendly Android error mapping.
+  Future<BiometricAuthOutcome> authenticateBiometricDetailed(
+    String localizedReason, {
+    bool biometricOnly = false,
+  }) async {
+    try {
+      final cap = await getBiometricCapability();
+      if (!cap.isDeviceSupported && !cap.canCheckBiometrics) {
+        return const BiometricAuthOutcome(
+          status: BiometricAuthStatus.unavailable,
+          message: 'Biometric hardware unavailable — unlock using your 4-digit PIN.',
+        );
+      }
+
+      final ok = await _localAuth.authenticate(
+        localizedReason: localizedReason,
+        biometricOnly: biometricOnly,
+        sensitiveTransaction: true,
+        persistAcrossBackgrounding: true,
+      );
+      if (ok) {
+        return const BiometricAuthOutcome(
+          status: BiometricAuthStatus.success,
+          message: 'Biometric verification succeeded.',
+        );
+      }
+      return const BiometricAuthOutcome(
+        status: BiometricAuthStatus.cancelled,
+        message: 'Verification cancelled. Tap Fingerprint again or enter PIN.',
+      );
+    } on MissingPluginException {
+      return const BiometricAuthOutcome(
+        status: BiometricAuthStatus.unavailable,
+        message: 'Biometric unavailable in this environment — enter PIN (default 1234).',
+      );
+    } catch (e) {
+      final lower = e.toString().toLowerCase();
+      if (lower.contains('notenrolled') || lower.contains('nobiometrics')) {
+        return const BiometricAuthOutcome(
+          status: BiometricAuthStatus.notEnrolled,
+          message: 'No fingerprint/face enrolled in Android Settings. Use PIN or enroll in device settings.',
+        );
+      }
+      if (lower.contains('lockedout')) {
+        return const BiometricAuthOutcome(
+          status: BiometricAuthStatus.lockedOut,
+          message: 'Too many biometric attempts. Unlock using your PIN.',
+        );
+      }
+      if (lower.contains('cancel')) {
+        return const BiometricAuthOutcome(
+          status: BiometricAuthStatus.cancelled,
+          message: 'Biometric prompt cancelled.',
+        );
+      }
+      return const BiometricAuthOutcome(
+        status: BiometricAuthStatus.failed,
+        message: 'Biometric authentication failed — unlock using your PIN.',
+      );
+    }
+  }
+
+  @override
+  Future<bool> authenticateBiometric(String localizedReason) async {
+    final outcome = await authenticateBiometricDetailed(localizedReason);
+    return outcome.isSuccess;
   }
 
   @override
@@ -203,5 +358,43 @@ class AuthSecurityService implements AuthRepository {
   @override
   Future<void> logout() async {
     await _deleteSecret(_currentUserKey);
+  }
+
+  /// Persists the linked Google Account & Google Sheet configuration securely.
+  Future<void> saveGoogleExcelConfigJson(String json) async {
+    await _writeSecret(_googleExcelConfigKey, json);
+  }
+
+  /// Reads the linked Google Account & Google Sheet configuration, if any.
+  Future<String?> readGoogleExcelConfigJson() async {
+    return _readSecret(_googleExcelConfigKey);
+  }
+
+  /// Disconnects and removes the stored Google Account & Google Sheet config.
+  Future<void> clearGoogleExcelConfig() async {
+    await _deleteSecret(_googleExcelConfigKey);
+  }
+
+  /// Saves serialized sheet access & ownership policies map.
+  Future<void> saveSheetAccessPoliciesJson(String json) async {
+    await _writeSecret(_sheetPoliciesKey, json);
+  }
+
+  /// Reads serialized sheet access & ownership policies map.
+  Future<String?> readSheetAccessPoliciesJson() async {
+    return _readSecret(_sheetPoliciesKey);
+  }
+
+  /// Stores an optional user-provided Cloud AI (OpenAI ChatGPT / Gemini) API key securely.
+  Future<void> saveAiApiKey(String apiKey) async {
+    await _writeSecret(_aiApiKeyStorageKey, apiKey.trim());
+  }
+
+  Future<String?> readAiApiKey() async {
+    return _readSecret(_aiApiKeyStorageKey);
+  }
+
+  Future<void> clearAiApiKey() async {
+    await _deleteSecret(_aiApiKeyStorageKey);
   }
 }

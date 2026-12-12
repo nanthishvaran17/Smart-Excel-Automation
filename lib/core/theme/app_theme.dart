@@ -1,12 +1,51 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
+/// Selectable color theme presets for Smart Mark Scan.
+enum AppColorPalette {
+  royalBlue(
+    label: 'Royal Blue',
+    primary: Color(0xFF1D4ED8),
+    accent: Color(0xFF10B981),
+  ),
+  tealAmber(
+    label: 'Deep Teal',
+    primary: Color(0xFF0F766E),
+    accent: Color(0xFFF59E0B),
+  ),
+  indigoCoral(
+    label: 'Indigo',
+    primary: Color(0xFF4338CA),
+    accent: Color(0xFFF43F5E),
+  ),
+  violetMint(
+    label: 'Violet',
+    primary: Color(0xFF6D28D9),
+    accent: Color(0xFF14B8A6),
+  ),
+  forestGold(
+    label: 'Emerald',
+    primary: Color(0xFF15803D),
+    accent: Color(0xFFEAB308),
+  );
+
+  final String label;
+  final Color primary;
+  final Color accent;
+
+  const AppColorPalette({
+    required this.label,
+    required this.primary,
+    required this.accent,
+  });
+}
+
 /// Design tokens inspired by Flipkart (clarity & trust), Blinkit (speed & bold CTAs),
 /// Swiggy (friendly 16px cards & progress rings), and Telegram (clean smooth settings).
 class AppTheme {
   AppTheme._();
 
-  // One primary + one accent color
+  // Default primary + accent constants
   static const Color primary = Color(0xFF1D4ED8); // Royal Trust Blue
   static const Color accent = Color(0xFF10B981); // Crisp Verification Emerald
   static const Color danger = Color(0xFFDC2626); // Low-confidence & alert red
@@ -21,34 +60,38 @@ class AppTheme {
 
   static const double cardRadius = 16;
 
-  static ThemeData light() {
-    const scheme = ColorScheme.light(
-      primary: primary,
+  static ThemeData light({AppColorPalette palette = AppColorPalette.royalBlue}) {
+    final scheme = ColorScheme.light(
+      primary: palette.primary,
       onPrimary: Colors.white,
-      secondary: accent,
+      secondary: palette.accent,
       onSecondary: Colors.white,
       error: danger,
       onError: Colors.white,
-      surface: Color(0xFFFFFFFF),
-      onSurface: Color(0xFF0F172A),
-      surfaceContainerHighest: Color(0xFFF1F5F9),
-      outlineVariant: Color(0xFFE2E8F0),
+      surface: const Color(0xFFFFFFFF),
+      onSurface: const Color(0xFF0F172A),
+      surfaceContainerHighest: const Color(0xFFF1F5F9),
+      outlineVariant: const Color(0xFFE2E8F0),
     );
     return _buildTheme(scheme, const Color(0xFFF8FAFC), Brightness.light);
   }
 
-  static ThemeData dark() {
-    const scheme = ColorScheme.dark(
-      primary: Color(0xFF60A5FA),
-      onPrimary: Color(0xFF0B1120),
-      secondary: Color(0xFF34D399),
-      onSecondary: Color(0xFF06281E),
-      error: Color(0xFFF87171),
-      onError: Color(0xFF2D0A0A),
-      surface: Color(0xFF1E293B),
-      onSurface: Color(0xFFF8FAFC),
-      surfaceContainerHighest: Color(0xFF334155),
-      outlineVariant: Color(0xFF334155),
+  static ThemeData dark({AppColorPalette palette = AppColorPalette.royalBlue}) {
+    final lightenedPrimary =
+        Color.lerp(palette.primary, Colors.white, 0.35) ?? palette.primary;
+    final lightenedAccent =
+        Color.lerp(palette.accent, Colors.white, 0.25) ?? palette.accent;
+    final scheme = ColorScheme.dark(
+      primary: lightenedPrimary,
+      onPrimary: const Color(0xFF0B1120),
+      secondary: lightenedAccent,
+      onSecondary: const Color(0xFF06281E),
+      error: const Color(0xFFF87171),
+      onError: const Color(0xFF2D0A0A),
+      surface: const Color(0xFF1E293B),
+      onSurface: const Color(0xFFF8FAFC),
+      surfaceContainerHighest: const Color(0xFF334155),
+      outlineVariant: const Color(0xFF334155),
     );
     return _buildTheme(scheme, const Color(0xFF0F172A), Brightness.dark);
   }

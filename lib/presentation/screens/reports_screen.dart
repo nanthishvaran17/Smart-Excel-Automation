@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -5,9 +7,13 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
+import '../../domain/entities/governance.dart';
 import '../../domain/entities/reports.dart';
+import '../../domain/entities/user.dart';
+import '../../domain/services/future_hooks.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
+import 'ai_assistant_sheet.dart';
 
 class ReportsScreen extends ConsumerWidget {
   const ReportsScreen({super.key});
@@ -16,6 +22,9 @@ class ReportsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final ws = ref.watch(workspaceProvider);
+    final auth = ref.watch(authProvider);
+    final role = auth.user?.role ?? Role.staff;
+    final perms = role.permissions;
     final resultEngine = ref.watch(resultEngineProvider);
     final session = ws.activeSession;
     final subject = ws.subjects.isNotEmpty ? ws.subjects.first : null;
@@ -58,7 +67,24 @@ class ReportsScreen extends ConsumerWidget {
     }).toList();
 
     return Scaffold(
-      appBar: AppBar(title: Text(l10n.t('reports_title'))),
+      appBar: AppBar(
+        title: Text(l10n.t('reports_title')),
+        actions: [
+          FilledButton.tonalIcon(
+            onPressed: () {
+              showModalBottomSheet(
+                context: context,
+                isScrollControlled: true,
+                showDragHandle: true,
+                builder: (_) => const AiAssistantSheet(),
+              );
+            },
+            icon: const Icon(Icons.auto_awesome_rounded, size: 18),
+            label: const Text('Ask AI'),
+          ),
+          const SizedBox(width: AppTheme.s8),
+        ],
+      ),
       body: ListView(
         padding: const EdgeInsets.all(AppTheme.s16),
         children: [
@@ -186,7 +212,7 @@ class ReportsScreen extends ConsumerWidget {
           ),
           const SizedBox(height: AppTheme.s16),
 
-          // Export & HOD Direct Actions
+          // Export & HOD Direct Actions (Role-checked)
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -194,12 +220,24 @@ class ReportsScreen extends ConsumerWidget {
               FilledButton.icon(
                 onPressed: session == null
                     ? null
-                    : () => _generateAndPreviewPdf(
-                          context,
-                          ref,
-                          analytics,
-                        ),
-                icon: const Icon(Icons.picture_as_pdf_rounded),
+                    : () {
+                        if (!perms.canExportOfficialPdf) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Restricted: Official Result PDF requires HOD or Exam Cell role.',
+                              ),
+                            ),
+                          );
+                          return;
+                        }
+                        _generateAndPreviewPdf(context, ref, analytics);
+                      },
+                icon: Icon(
+                  perms.canExportOfficialPdf
+                      ? Icons.picture_as_pdf_rounded
+                      : Icons.lock_outline_rounded,
+                ),
                 label: Text(l10n.t('export_pdf')),
               ),
               OutlinedButton.icon(
@@ -213,6 +251,19 @@ class ReportsScreen extends ConsumerWidget {
                 onPressed: session == null
                     ? null
                     : () async {
+                        final file = File(session.excelFilePath);
+                        if (!await file.exists()) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Workbook file not found on disk yet. Confirm a scan or pick an .xlsx file first.',
+                                ),
+                              ),
+                            );
+                          }
+                          return;
+                        }
                         await SharePlus.instance.share(
                           ShareParams(
                             files: [XFile(session.excelFilePath)],
@@ -237,9 +288,107 @@ class ReportsScreen extends ConsumerWidget {
                 icon: const Icon(Icons.send_rounded),
                 label: Text(l10n.t('notify_hod')),
               ),
+              FilledButton.tonalIcon(
+                onPressed: () async {
+                  if (!perms.canApproveResults) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Restricted: Approving & locking results requires HOD or Exam Cell role.',
+                        ),
+                      ),
+                    );
+                    return;
+                  }
+                  await ref
+                      .read(workspaceProvider.notifier)
+                      .updateActiveSheetAccessMode(
+                        mode: SheetAccessMode.viewOnly,
+                      );
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        backgroundColor: AppTheme.accent,
+                        content: Text(
+                          'Results approved & workbook locked as View Only.',
+                        ),
+                      ),
+                    );
+                  }
+                },
+                icon: Icon(
+                  perms.canApproveResults
+                      ? Icons.verified_rounded
+                      : Icons.lock_outline_rounded,
+                ),
+                label: const Text('Approve & Lock'),
+              ),
             ],
           ),
           const SizedBox(height: AppTheme.s24),
+
+          // Cohort Performance & Arrear-Risk Predictor (Future Scope Hook active offline)
+          FutureBuilder<List<PerformancePrediction>>(
+            future: HeuristicPerformancePredictor().predictCohortRisk(
+              historicalSummaries: studentSummaries,
+            ),
+            builder: (context, snap) {
+              final preds = snap.data ?? const <PerformancePrediction>[];
+              if (preds.isEmpty) return const SizedBox.shrink();
+              final highRisk =
+                  preds.where((p) => p.riskBand == 'High Arrear Risk').toList();
+              final moderate =
+                  preds.where((p) => p.riskBand == 'Moderate Risk').toList();
+              return Padding(
+                padding: const EdgeInsets.only(bottom: AppTheme.s16),
+                child: SmartCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.insights_rounded,
+                            color: AppTheme.primary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Cohort Arrear-Risk Predictor',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                          ),
+                          StatusPill(
+                            label: '${highRisk.length} High Risk',
+                            color: highRisk.isEmpty
+                                ? AppTheme.accent
+                                : AppTheme.danger,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'High Risk: ${highRisk.length} • Moderate: ${moderate.length} • On Track: ${preds.length - highRisk.length - moderate.length}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      if (highRisk.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        ...highRisk.take(3).map(
+                              (p) => Text(
+                                '• ${p.registerNumber}: ${p.recommendation}',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppTheme.danger,
+                                ),
+                              ),
+                            ),
+                      ],
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
 
           // SGPA / CGPA / Grace & Arrear Detection Table
           Row(
@@ -250,8 +399,25 @@ class ReportsScreen extends ConsumerWidget {
                 style: Theme.of(context).textTheme.titleLarge,
               ),
               TextButton.icon(
-                onPressed: () => _showRevaluationDialog(context, ref),
-                icon: const Icon(Icons.rate_review_outlined, size: 18),
+                onPressed: () {
+                  if (!perms.canPerformRevaluation) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Restricted: Revaluation requires HOD or Exam Cell role.',
+                        ),
+                      ),
+                    );
+                    return;
+                  }
+                  _showRevaluationDialog(context, ref);
+                },
+                icon: Icon(
+                  perms.canPerformRevaluation
+                      ? Icons.rate_review_outlined
+                      : Icons.lock_outline_rounded,
+                  size: 18,
+                ),
                 label: const Text('+ Revaluation'),
               ),
             ],
@@ -450,11 +616,21 @@ class ReportsScreen extends ConsumerWidget {
     );
 
     if (ok == true) {
+      final ws = ref.read(workspaceProvider);
+      final reg = regCtrl.text.trim().toUpperCase();
+      final matchedStudent = ws.students
+          .where((s) => s.registerNumber.toUpperCase() == reg)
+          .firstOrNull;
+      final activeSub = ws.subjects
+          .where((s) => s.id == ws.activeSession?.subjectId)
+          .firstOrNull;
       await ref.read(workspaceProvider.notifier).addRevaluation(
-            registerNumber: regCtrl.text.trim(),
-            studentName: 'Student ${regCtrl.text.trim()}',
-            subjectCode: 'CS301',
-            subjectName: 'Data Structures & Algorithms',
+            registerNumber: reg,
+            studentName: matchedStudent?.name ?? 'Student $reg',
+            subjectCode: activeSub?.code ?? 'CS301',
+            subjectName: activeSub?.name ??
+                ws.activeSession?.subjectName ??
+                'Data Structures & Algorithms',
             oldMark: double.tryParse(oldCtrl.text) ?? 0,
             newMark: double.tryParse(newCtrl.text) ?? 0,
             reason: reasonCtrl.text.trim(),

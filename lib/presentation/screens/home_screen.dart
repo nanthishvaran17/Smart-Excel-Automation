@@ -8,6 +8,7 @@ import '../../core/widgets/shimmer_loader.dart';
 import '../../domain/entities/scanning.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
+import 'ai_assistant_sheet.dart';
 import 'setup_screen.dart';
 
 class HomeScreen extends ConsumerWidget {
@@ -42,6 +43,18 @@ class HomeScreen extends ConsumerWidget {
         ),
         actions: [
           IconButton(
+            tooltip: 'MarkGPT AI Assistant',
+            onPressed: () {
+              showModalBottomSheet(
+                context: context,
+                isScrollControlled: true,
+                showDragHandle: true,
+                builder: (_) => const AiAssistantSheet(),
+              );
+            },
+            icon: const Icon(Icons.auto_awesome_rounded),
+          ),
+          IconButton(
             tooltip: 'Notifications',
             onPressed: () => _showNotificationsSheet(context, ref),
             icon: Badge(
@@ -61,15 +74,19 @@ class HomeScreen extends ConsumerWidget {
             // Blinkit-inspired bold Start Scan hero CTA
             Container(
               decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [AppTheme.primary, Color(0xFF1E40AF)],
+                gradient: LinearGradient(
+                  colors: [
+                    scheme.primary,
+                    Color.lerp(scheme.primary, Colors.black, 0.28) ??
+                        scheme.primary,
+                  ],
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
                 ),
                 borderRadius: BorderRadius.circular(20),
                 boxShadow: [
                   BoxShadow(
-                    color: AppTheme.primary.withValues(alpha: 0.28),
+                    color: scheme.primary.withValues(alpha: 0.28),
                     blurRadius: 18,
                     offset: const Offset(0, 8),
                   ),
