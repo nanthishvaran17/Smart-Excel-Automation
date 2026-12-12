@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="96"
+    android:viewportHeight="96">
+    <!-- Rounded white card badge matching Flutter SplashOnboardingScreen -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M24,0 L72,0 A24,24 0 0 1 96,24 L96,72 A24,24 0 0 1 72,96 L24,96 A24,24 0 0 1 0,72 L0,24 A24,24 0 0 1 24,0 Z" />
+    <!-- Scanner frame corners -->
+    <path
+        android:fillColor="#1D4ED8"
+        android:pathData="M28,34 L28,28 L38,28 L38,32 L32,32 L32,34 Z M58,28 L68,28 L68,34 L64,34 L64,32 L58,32 Z M28,62 L32,62 L32,64 L38,64 L38,68 L28,68 Z M64,62 L68,62 L68,68 L58,68 L58,64 L64,64 Z" />
+    <!-- Document & mark lines -->
+    <path
+        android:fillColor="#1D4ED8"
+        android:pathData="M36,38 L60,38 L60,42 L36,42 Z M36,46 L60,46 L60,50 L36,50 Z" />
+    <!-- Emerald verification accent bar -->
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M36,54 L52,54 L52,58 L36,58 Z" />
+</vector>

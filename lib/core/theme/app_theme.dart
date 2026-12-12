@@ -1,5 +1,5 @@
+import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 /// Selectable color theme presets for Smart Mark Scan.
 enum AppColorPalette {
@@ -104,23 +104,25 @@ class AppTheme {
     final baseText = brightness == Brightness.light
         ? Typography.material2021().black
         : Typography.material2021().white;
-    final textTheme = GoogleFonts.interTextTheme(baseText).copyWith(
-      headlineMedium: GoogleFonts.poppins(
+    final textTheme = baseText.copyWith(
+      headlineMedium: baseText.headlineMedium?.copyWith(
         fontSize: 24,
         fontWeight: FontWeight.w700,
+        letterSpacing: -0.3,
         color: scheme.onSurface,
       ),
-      titleLarge: GoogleFonts.poppins(
+      titleLarge: baseText.titleLarge?.copyWith(
         fontSize: 18,
         fontWeight: FontWeight.w700,
+        letterSpacing: -0.2,
         color: scheme.onSurface,
       ),
-      titleMedium: GoogleFonts.inter(
+      titleMedium: baseText.titleMedium?.copyWith(
         fontSize: 16,
         fontWeight: FontWeight.w600,
         color: scheme.onSurface,
       ),
-      bodyMedium: GoogleFonts.inter(
+      bodyMedium: baseText.bodyMedium?.copyWith(
         fontSize: 14,
         height: 1.4,
         color: scheme.onSurface,
@@ -188,6 +190,37 @@ class AppTheme {
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
           );
         }),
+      ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: scheme.surface,
+        surfaceTintColor: Colors.transparent,
+        showDragHandle: true,
+        dragHandleColor: scheme.onSurface.withValues(alpha: 0.26),
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+        ),
+      ),
+      chipTheme: ChipThemeData(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+      ),
+      dialogTheme: DialogThemeData(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+        ),
+      ),
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+        },
       ),
     );
   }

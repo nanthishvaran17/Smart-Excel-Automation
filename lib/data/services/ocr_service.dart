@@ -61,6 +61,7 @@ class OcrService {
     required Uint8List imageBytes,
     required ColumnValueType valueType,
     Map<String, String> staffHandwritingCorrections = const {},
+    Iterable<String> knownRegisterNumbers = const [],
   }) async {
     final tempDir = await getTemporaryDirectory();
     final tempFile = File(
@@ -85,6 +86,7 @@ class OcrService {
         barcodeValue: barcodeVal,
         valueType: valueType,
         staffHandwritingCorrections: staffHandwritingCorrections,
+        knownRegisterNumbers: knownRegisterNumbers,
       );
     } finally {
       await textRecognizer.close();
@@ -102,22 +104,36 @@ class OcrService {
     String? barcodeValue,
     required ColumnValueType valueType,
     Map<String, String> staffHandwritingCorrections = const {},
+    Iterable<String> knownRegisterNumbers = const [],
   }) {
     var effectiveText = rawText.trim();
     if (staffHandwritingCorrections.containsKey(effectiveText)) {
       effectiveText = staffHandwritingCorrections[effectiveText]!;
     }
 
-    // Extract register number pattern like 24CS001, 22IT045, REG1234
-    final regMatch = RegExp(r'\b\d{2}[A-Z]{2,4}\d{2,4}\b')
-        .firstMatch(effectiveText.toUpperCase());
-    final detectedReg = regMatch?.group(0) ?? _extractRegFromBarcode(barcodeValue);
+    // Extract register number: check known Excel roster first, then standard college pattern.
+    final detectedReg = _matchKnownRegister(
+          effectiveText,
+          knownRegisterNumbers,
+        ) ??
+        _matchKnownRegister(barcodeValue ?? '', knownRegisterNumbers) ??
+        RegExp(r'\b\d{2}[A-Z]{2,4}\d{2,4}\b')
+            .firstMatch(effectiveText.toUpperCase())
+            ?.group(0) ??
+        _extractRegFromBarcode(barcodeValue);
 
     String filtered;
     switch (valueType) {
       case ColumnValueType.number:
-        filtered = _validationEngine.extractNumbersOnly(effectiveText);
-        if (filtered.isEmpty && effectiveText.toUpperCase().contains('AB')) {
+        var markSource = effectiveText;
+        if (detectedReg != null && detectedReg.isNotEmpty) {
+          markSource = markSource.replaceAll(
+            RegExp(RegExp.escape(detectedReg), caseSensitive: false),
+            ' ',
+          );
+        }
+        filtered = _extractMarkNumber(markSource);
+        if (filtered.isEmpty && markSource.toUpperCase().contains('AB')) {
           filtered = 'AB';
         }
         break;
@@ -185,5 +201,46 @@ class OcrService {
     final match =
         RegExp(r'\d{2}[A-Z]{2,4}\d{2,4}').firstMatch(barcode.toUpperCase());
     return match?.group(0);
+  }
+
+  String? _matchKnownRegister(String text, Iterable<String> knownRegisters) {
+    if (text.trim().isEmpty) return null;
+    final upper = text.toUpperCase();
+    final sorted = knownRegisters
+        .map((r) => r.trim().toUpperCase())
+        .where((r) => r.isNotEmpty)
+        .toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    for (final reg in sorted) {
+      final pattern = RegExp('(^|[^A-Z0-9])${RegExp.escape(reg)}([^A-Z0-9]|\$)');
+      if (pattern.hasMatch(upper)) {
+        return reg;
+      }
+    }
+    return null;
+  }
+
+  String _extractMarkNumber(String markSource) {
+    final trimmed = markSource.trim();
+    if (trimmed.isEmpty) return '';
+    // If there is a clear mark/total/score label line, prefer the number on it
+    final labelMatch = RegExp(
+      r'(?:TOTAL|MARK|MARKS|SCORE)\s*[:=\-]?\s*([0-9OlISB.]+)',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (labelMatch != null) {
+      final candidate = _validationEngine.extractNumbersOnly(labelMatch.group(1)!);
+      if (candidate.isNotEmpty) return candidate;
+    }
+    // If multiple whitespace-separated numeric tokens exist (e.g., "Q1 85"), prefer the last valid number token
+    final tokens = trimmed
+        .split(RegExp(r'\s+'))
+        .map(_validationEngine.extractNumbersOnly)
+        .where((t) => t.isNotEmpty)
+        .toList();
+    if (tokens.length > 1) {
+      return tokens.last;
+    }
+    return _validationEngine.extractNumbersOnly(trimmed);
   }
 }

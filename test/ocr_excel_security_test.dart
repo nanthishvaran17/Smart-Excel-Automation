@@ -1,13 +1,21 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:encrypt/encrypt.dart' as enc;
 import 'package:excel/excel.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:smart_mark_scan/data/datasources/local_database.dart';
+import 'package:smart_mark_scan/data/repositories/local_storage_repository.dart';
 import 'package:smart_mark_scan/data/services/auth_security_service.dart';
 import 'package:smart_mark_scan/data/services/excel_service.dart';
 import 'package:smart_mark_scan/data/services/ocr_service.dart';
 import 'package:smart_mark_scan/domain/entities/scanning.dart';
 import 'package:smart_mark_scan/domain/services/validation_engine.dart';
+import 'package:smart_mark_scan/presentation/providers/app_providers.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -22,6 +30,22 @@ void main() {
     );
     expect(corrected.filteredValue, '77');
     expect(corrected.digitConfidences.any((d) => d.isLowConfidence), isTrue);
+
+    final regAndMark = ocr.interpretRecognizedText(
+      rawText: 'REG: 24CS001\nTOTAL MARK: 85',
+      valueType: ColumnValueType.number,
+      knownRegisterNumbers: const ['24CS001', '24CS002'],
+    );
+    expect(regAndMark.detectedRegisterNumber, '24CS001');
+    expect(regAndMark.filteredValue, '85');
+
+    final customReg = ocr.interpretRecognizedText(
+      rawText: 'Roll: 2024CSE019  Score: 92',
+      valueType: ColumnValueType.number,
+      knownRegisterNumbers: const ['2024CSE019'],
+    );
+    expect(customReg.detectedRegisterNumber, '2024CSE019');
+    expect(customReg.filteredValue, '92');
   });
 
   test('ExcelService auto-maps headers and decodes xlsx bytes', () {
@@ -120,5 +144,162 @@ void main() {
     expect(csvStudents.length, 2);
     expect(csvStudents.first.registerNumber, '24CS099');
     expect(csvStudents.last.name, 'Divya M');
+  });
+
+  test('ExcelService persists uploaded .xlsx/.csv, rejects .xls, and detects banner-offset columns', () async {
+    final tempDir = await Directory.systemTemp.createTemp('sms_excel_upload_');
+    addTearDown(() => tempDir.delete(recursive: true));
+
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tempDir);
+
+    // 1. Legacy .xls binary must throw clear FormatException
+    await expectLater(
+      excelSvc.persistUploadedWorkbook(
+        bytes: Uint8List.fromList([0xD0, 0xCF, 0x11, 0xE0, 0x00, 0x01]),
+        originalFileName: 'legacy.xls',
+      ),
+      throwsA(isA<FormatException>()),
+    );
+
+    // 2. CSV upload converts cleanly into a persistent .xlsx workbook
+    final csvBytes = Uint8List.fromList(
+      utf8.encode('\uFEFFS.No;Register No;Student Name;External Mark\n1;24IT101;Ananya R;\n'),
+    );
+    final convertedPath = await excelSvc.persistUploadedWorkbook(
+      bytes: csvBytes,
+      originalFileName: 'it_marks.csv',
+    );
+    expect(File(convertedPath).existsSync(), isTrue);
+    expect(convertedPath.endsWith('.xlsx'), isTrue);
+
+    final csvPreview = await excelSvc.inspectWorkbook(convertedPath);
+    expect(csvPreview.registerColumnLetter, 'B');
+    expect(csvPreview.studentNameColumnLetter, 'C');
+    expect(csvPreview.suggestedMarkColumnLetter, 'D');
+    expect(csvPreview.registerToRowIndex['24IT101'], 1);
+
+    // 3. Banner-offset .xlsx sheet with Register No in Column B writes to exact row
+    final book = Excel.createExcel();
+    const sheetName = 'CS301';
+    final defaultSheet = book.getDefaultSheet();
+    if (defaultSheet != null && defaultSheet != sheetName) {
+      book.rename(defaultSheet, sheetName);
+    }
+    final sheet = book[sheetName];
+    sheet.appendRow([TextCellValue('SRI MURUGAN COLLEGE OF ENGINEERING')]);
+    sheet.appendRow([TextCellValue('')]);
+    sheet.appendRow([
+      TextCellValue('S.No'),
+      TextCellValue('Register No'),
+      TextCellValue('Student Name'),
+      TextCellValue('External Mark'),
+    ]);
+    sheet.appendRow([
+      const IntCellValue(1),
+      TextCellValue('24CS501'),
+      TextCellValue('Karthik K'),
+      TextCellValue(''),
+    ]);
+    final xlsxBytes = Uint8List.fromList(book.save()!);
+
+    final persistedXlsx = await excelSvc.persistUploadedWorkbook(
+      bytes: xlsxBytes,
+      originalFileName: 'college_sheet.xlsx',
+    );
+    final preview = await excelSvc.inspectWorkbook(persistedXlsx);
+    expect(preview.headerRowIndex, 2);
+    expect(preview.registerColumnLetter, 'B');
+    expect(preview.suggestedMarkColumnLetter, 'D');
+    expect(preview.registerToRowIndex['24CS501'], 3);
+
+    final writtenRow = await excelSvc.writeCellByRegisterNumber(
+      filePath: persistedXlsx,
+      sheetName: sheetName,
+      registerNumber: '24CS501',
+      targetColumnLetter: 'D',
+      value: '89',
+      valueType: ColumnValueType.number,
+    );
+    expect(writtenRow, 3);
+
+    final reloaded = await excelSvc.inspectWorkbook(persistedXlsx);
+    expect(reloaded.sampleRows.first[3], '89');
+  });
+
+  test('WorkspaceNotifier preserves uploaded workbook across loadAll and tab switches', () async {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+
+    final tempDir = await Directory.systemTemp.createTemp('sms_ws_upload_');
+    addTearDown(() => tempDir.delete(recursive: true));
+
+    final db = LocalDatabase(customPath: p.join(tempDir.path, 'ws.db'));
+    final storage = SqliteStorageRepository(db);
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tempDir);
+
+    final book = Excel.createExcel();
+    const sheet1 = 'Theory';
+    final def = book.getDefaultSheet();
+    if (def != null && def != sheet1) {
+      book.rename(def, sheet1);
+    }
+    book[sheet1].appendRow([
+      TextCellValue('Register No'),
+      TextCellValue('Student Name'),
+      TextCellValue('Theory Mark'),
+    ]);
+    book[sheet1].appendRow([
+      TextCellValue('24AI007'),
+      TextCellValue('Meenakshi S'),
+      TextCellValue(''),
+    ]);
+    book['Lab'].appendRow([
+      TextCellValue('Register No'),
+      TextCellValue('Student Name'),
+      TextCellValue('Lab Mark'),
+    ]);
+    book['Lab'].appendRow([
+      TextCellValue('24AI008'),
+      TextCellValue('Surya P'),
+      TextCellValue(''),
+    ]);
+    final uploadedBytes = Uint8List.fromList(book.save()!);
+
+    final container = ProviderContainer(
+      overrides: [
+        localDatabaseProvider.overrideWithValue(db),
+        storageRepositoryProvider.overrideWithValue(storage),
+        excelServiceProvider.overrideWithValue(excelSvc),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await db.close();
+    });
+
+    final notifier = container.read(workspaceProvider.notifier);
+    await notifier.loadAll();
+
+    final preview = await notifier.uploadWorkbookFromPickedFile(
+      bytes: uploadedBytes,
+      originalFileName: 'AI_Marks.xlsx',
+      activateOnCurrentSession: true,
+    );
+    expect(preview.activeSheet, 'Theory');
+    expect(preview.registerToRowIndex.containsKey('24AI007'), isTrue);
+
+    // Calling loadAll() must keep the uploaded workbook active (not revert to Sample_Mark_Sheet.xlsx)
+    await notifier.loadAll();
+    final stateAfterReload = container.read(workspaceProvider);
+    expect(stateAfterReload.excelPreview?.filePath, preview.filePath);
+    expect(stateAfterReload.activeSession?.excelFilePath, preview.filePath);
+
+    // Switching tab must inspect the chosen worksheet tab
+    final labPreview = await notifier.loadWorkbookFromPath(
+      preview.filePath,
+      preferredSheet: 'Lab',
+    );
+    expect(labPreview.activeSheet, 'Lab');
+    expect(labPreview.registerToRowIndex.containsKey('24AI008'), isTrue);
   });
 }

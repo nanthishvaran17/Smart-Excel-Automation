@@ -113,7 +113,18 @@ class AppNotification {
 enum CloudProviderType {
   googleDrive,
   oneDrive,
-  localBundle,
+  localBundle;
+
+  String get label {
+    switch (this) {
+      case CloudProviderType.googleDrive:
+        return 'Google Drive';
+      case CloudProviderType.oneDrive:
+        return 'OneDrive';
+      case CloudProviderType.localBundle:
+        return 'Local Bundle';
+    }
+  }
 }
 
 class SyncQueueItem {

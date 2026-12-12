@@ -68,7 +68,7 @@ class SheetAccessService {
       sheetLabel: sheetLabel,
       accessMode: defaultMode,
       ownerId: currentUser?.id ?? 'USR-STAFF-01',
-      ownerName: currentUser?.name ?? 'Dr. Kavitha S',
+      ownerName: currentUser?.name ?? 'Staff User',
       ownerEmail: ownerEmail,
       ownerRole: currentUser?.role ?? Role.staff,
       updatedAt: DateTime.now(),

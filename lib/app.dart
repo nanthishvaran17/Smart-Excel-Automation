@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -36,13 +37,27 @@ class SmartMarkScanApp extends ConsumerWidget {
       theme: AppTheme.light(palette: palette),
       darkTheme: AppTheme.dark(palette: palette),
       builder: (context, child) {
-        if (!largeFont || child == null) {
-          return child ?? const SizedBox.shrink();
-        }
-        final mq = MediaQuery.of(context);
-        return MediaQuery(
-          data: mq.copyWith(textScaler: const TextScaler.linear(1.15)),
-          child: child,
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final overlayStyle = SystemUiOverlayStyle(
+          statusBarColor: Colors.transparent,
+          statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+          statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+          systemNavigationBarColor: Colors.transparent,
+          systemNavigationBarIconBrightness:
+              isDark ? Brightness.light : Brightness.dark,
+        );
+        final content = child ?? const SizedBox.shrink();
+        final scaled = largeFont
+            ? MediaQuery(
+                data: MediaQuery.of(context).copyWith(
+                  textScaler: const TextScaler.linear(1.15),
+                ),
+                child: content,
+              )
+            : content;
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: overlayStyle,
+          child: scaled,
         );
       },
       home: homeOverride ?? const SplashOnboardingScreen(),

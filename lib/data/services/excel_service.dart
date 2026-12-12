@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:csv/csv.dart';
 import 'package:excel/excel.dart';
 import 'package:path/path.dart' as p;
@@ -18,6 +20,11 @@ class ExcelWorkbookPreview {
   final List<String> headers;
   final List<List<String>> sampleRows;
   final Map<String, int> registerToRowIndex;
+  final int headerRowIndex;
+  final String registerColumnLetter;
+  final String studentNameColumnLetter;
+  final String? suggestedMarkColumnLetter;
+  final int totalDataRows;
 
   const ExcelWorkbookPreview({
     required this.filePath,
@@ -27,6 +34,11 @@ class ExcelWorkbookPreview {
     required this.headers,
     required this.sampleRows,
     required this.registerToRowIndex,
+    this.headerRowIndex = 0,
+    this.registerColumnLetter = 'A',
+    this.studentNameColumnLetter = 'B',
+    this.suggestedMarkColumnLetter,
+    this.totalDataRows = 0,
   });
 }
 
@@ -85,10 +97,10 @@ class ExcelService {
     return letter;
   }
 
-  /// Creates a real sample college marks workbook on disk if none was picked yet.
+  /// Creates a single clean sample college marks workbook on disk if none was picked yet.
   Future<String> createSampleCollegeWorkbook({
     required List<Student> students,
-    String fileName = 'CS301_EndSem_Marks.xlsx',
+    String fileName = 'Sample_Mark_Sheet.xlsx',
     Directory? overrideDirectory,
   }) async {
     final dir = overrideDirectory ?? await _documentsDirectoryProvider();
@@ -122,9 +134,9 @@ class ExcelService {
         TextCellValue(s.registerNumber),
         TextCellValue(s.name),
         TextCellValue(''),
-        const IntCellValue(22),
         TextCellValue(''),
-        TextCellValue('P'),
+        TextCellValue(''),
+        TextCellValue(''),
       ]);
     }
 
@@ -135,12 +147,128 @@ class ExcelService {
     return outPath;
   }
 
+  /// Persists a user-picked `.xlsx` or `.csv` workbook into the app's permanent
+  /// `excel_sheets` directory (converting `.csv` to `.xlsx`) so Android cache
+  /// cleanup never deletes active mark sheets, and validates readability.
+  Future<String> persistUploadedWorkbook({
+    String? sourcePath,
+    Uint8List? bytes,
+    required String originalFileName,
+    Directory? overrideDirectory,
+  }) async {
+    Uint8List data;
+    if (bytes != null && bytes.isNotEmpty) {
+      data = bytes;
+    } else if (sourcePath != null && sourcePath.isNotEmpty) {
+      final srcFile = File(sourcePath);
+      if (!await srcFile.exists()) {
+        throw const FormatException(
+          'Selected file could not be accessed on disk. Please pick it again.',
+        );
+      }
+      data = await srcFile.readAsBytes();
+    } else {
+      throw const FormatException('No file path or bytes received from picker.');
+    }
+
+    if (data.isEmpty) {
+      throw const FormatException('The selected Excel file is empty.');
+    }
+
+    // Detect legacy binary .xls (OLE2 compound file: D0 CF 11 E0 A1 B1 1A E1)
+    if (data.length >= 4 &&
+        data[0] == 0xD0 &&
+        data[1] == 0xCF &&
+        data[2] == 0x11 &&
+        data[3] == 0xE0) {
+      throw const FormatException(
+        'Legacy .xls (Excel 97-2003) files are not supported. '
+        'Please save/export the sheet as .xlsx or .csv and upload again.',
+      );
+    }
+
+    final ext = p.extension(originalFileName).toLowerCase();
+    final isZipXlsx = data.length >= 2 && data[0] == 0x50 && data[1] == 0x4B;
+    final isCsv = ext == '.csv' || (!isZipXlsx && ext != '.xlsx');
+
+    if (ext.isNotEmpty && ext != '.xlsx' && ext != '.csv') {
+      throw FormatException(
+        'Unsupported file type "$ext". Please upload an .xlsx or .csv file.',
+      );
+    }
+
+    final dir = overrideDirectory ?? await _documentsDirectoryProvider();
+    final excelDir = Directory(p.join(dir.path, 'excel_sheets'));
+    if (!await excelDir.exists()) {
+      await excelDir.create(recursive: true);
+    }
+
+    final baseName = p
+        .basenameWithoutExtension(originalFileName)
+        .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    final safeBase = baseName.isEmpty ? 'Uploaded_Mark_Sheet' : baseName;
+    final outPath = p.join(
+      excelDir.path,
+      '${safeBase}_${DateTime.now().millisecondsSinceEpoch}.xlsx',
+    );
+
+    if (isCsv && !isZipXlsx) {
+      final rawText = utf8.decode(data, allowMalformed: true);
+      final rows = _parseCsvRows(rawText);
+      if (rows.isEmpty) {
+        throw const FormatException('The selected CSV file has no readable rows.');
+      }
+      final workbook = Excel.createExcel();
+      const sheetName = 'Marks';
+      final defaultSheet = workbook.getDefaultSheet();
+      if (defaultSheet != null && defaultSheet != sheetName) {
+        workbook.rename(defaultSheet, sheetName);
+      }
+      final sheet = workbook[sheetName];
+      for (final row in rows) {
+        sheet.appendRow(
+          row.map((cell) => TextCellValue(cell)).toList(),
+        );
+      }
+      final outBytes = workbook.save();
+      if (outBytes == null || outBytes.isEmpty) {
+        throw const FormatException('Failed to convert CSV into .xlsx workbook.');
+      }
+      await File(outPath).writeAsBytes(outBytes, flush: true);
+      return outPath;
+    }
+
+    // Validate .xlsx structure before saving
+    final Excel workbook;
+    try {
+      workbook = Excel.decodeBytes(data);
+    } catch (_) {
+      throw const FormatException(
+        'Could not read this .xlsx file. Make sure it is a valid, '
+        'non-password-protected Excel (.xlsx) workbook.',
+      );
+    }
+    if (workbook.tables.isEmpty) {
+      throw const FormatException(
+        'This Excel workbook contains no readable worksheets.',
+      );
+    }
+
+    await File(outPath).writeAsBytes(data, flush: true);
+    return outPath;
+  }
+
   /// Reads an .xlsx file from bytes or path and builds header + register-row preview.
   Future<ExcelWorkbookPreview> inspectWorkbook(
     String filePath, {
     String? preferredSheet,
   }) async {
-    final bytes = await File(filePath).readAsBytes();
+    final file = File(filePath);
+    if (!await file.exists()) {
+      throw FileSystemException('Workbook file not found', filePath);
+    }
+    final bytes = await file.readAsBytes();
     return inspectWorkbookBytes(
       bytes: bytes,
       filePath: filePath,
@@ -172,19 +300,36 @@ class ExcelService {
       );
     }
 
-    final headerRow = sheet.rows.first;
-    final headers = headerRow
-        .map((cell) => _cellToString(cell?.value))
+    final allRows = sheet.rows
+        .map((row) => row.map((c) => _cellToString(c?.value)).toList())
         .toList();
+    final headerRowIdx = _detectHeaderRowIndex(allRows);
+    final rawHeaders = allRows[headerRowIdx];
+    final maxColCount = allRows.fold<int>(
+      rawHeaders.length,
+      (prev, row) => row.length > prev ? row.length : prev,
+    );
+    final headers = List<String>.generate(
+      maxColCount,
+      (i) => i < rawHeaders.length ? rawHeaders[i].trim() : '',
+    );
 
-    final regColIdx = _guessRegisterColumn(headers);
+    final dataRows = headerRowIdx + 1 < allRows.length
+        ? allRows.sublist(headerRowIdx + 1)
+        : const <List<String>>[];
+    final regColIdx = _guessRegisterColumn(headers, dataRows: dataRows);
+    final nameColIdx = _guessNameColumn(headers, regColIdx);
+    final markColIdx = _guessMarkColumn(headers, regColIdx, nameColIdx);
     final regToRow = <String, int>{};
     final sampleRows = <List<String>>[];
+    var totalDataRows = 0;
 
-    for (var r = 1; r < sheet.rows.length; r++) {
-      final row = sheet.rows[r];
-      final strRow = row.map((c) => _cellToString(c?.value)).toList();
-      if (r <= 15) {
+    for (var r = headerRowIdx + 1; r < allRows.length; r++) {
+      final strRow = allRows[r];
+      final hasAnyValue = strRow.any((cell) => cell.trim().isNotEmpty);
+      if (!hasAnyValue) continue;
+      totalDataRows++;
+      if (sampleRows.length < 50) {
         sampleRows.add(strRow);
       }
       if (regColIdx < strRow.length) {
@@ -203,6 +348,12 @@ class ExcelService {
       headers: headers,
       sampleRows: sampleRows,
       registerToRowIndex: regToRow,
+      headerRowIndex: headerRowIdx,
+      registerColumnLetter: indexToColumnLetter(regColIdx),
+      studentNameColumnLetter: indexToColumnLetter(nameColIdx),
+      suggestedMarkColumnLetter:
+          markColIdx != null ? indexToColumnLetter(markColIdx) : null,
+      totalDataRows: totalDataRows,
     );
   }
 
@@ -293,20 +444,24 @@ class ExcelService {
     final sheet = workbook.tables[activeSheet];
     if (sheet == null || sheet.rows.length <= 1) return const [];
 
-    final headers =
-        sheet.rows.first.map((cell) => _cellToString(cell?.value)).toList();
-    final regColIdx = _guessRegisterColumn(headers);
+    final allRows = sheet.rows
+        .map((row) => row.map((c) => _cellToString(c?.value)).toList())
+        .toList();
+    final headerRowIdx = _detectHeaderRowIndex(allRows);
+    if (headerRowIdx + 1 >= allRows.length) return const [];
+
+    final headers = allRows[headerRowIdx];
+    final dataRows = allRows.sublist(headerRowIdx + 1);
+    final regColIdx = _guessRegisterColumn(headers, dataRows: dataRows);
     final nameColIdx = _guessNameColumn(headers, regColIdx);
 
     final students = <Student>[];
-    for (var r = 1; r < sheet.rows.length; r++) {
-      final row = sheet.rows[r];
+    for (var r = headerRowIdx + 1; r < allRows.length; r++) {
+      final row = allRows[r];
       if (regColIdx >= row.length) continue;
-      final reg = _cellToString(row[regColIdx]?.value).trim().toUpperCase();
-      if (reg.isEmpty) continue;
-      final name = nameColIdx < row.length
-          ? _cellToString(row[nameColIdx]?.value).trim()
-          : '';
+      final reg = row[regColIdx].trim().toUpperCase();
+      if (reg.isEmpty || _looksLikeHeaderText(reg)) continue;
+      final name = nameColIdx < row.length ? row[nameColIdx].trim() : '';
       students.add(
         Student(
           id: 'STU-$reg',
@@ -327,23 +482,24 @@ class ExcelService {
     String department = 'Computer Science',
     int semester = 3,
   }) {
-    final rows = const CsvToListConverter(eol: '\n').convert(
-      csvContent.replaceAll('\r\n', '\n'),
-    );
+    final rows = _parseCsvRows(csvContent);
     if (rows.length <= 1) return const [];
 
-    final headers = rows.first.map((c) => c.toString().trim()).toList();
-    final regColIdx = _guessRegisterColumn(headers);
+    final headerRowIdx = _detectHeaderRowIndex(rows);
+    if (headerRowIdx + 1 >= rows.length) return const [];
+
+    final headers = rows[headerRowIdx];
+    final dataRows = rows.sublist(headerRowIdx + 1);
+    final regColIdx = _guessRegisterColumn(headers, dataRows: dataRows);
     final nameColIdx = _guessNameColumn(headers, regColIdx);
 
     final students = <Student>[];
-    for (var r = 1; r < rows.length; r++) {
+    for (var r = headerRowIdx + 1; r < rows.length; r++) {
       final row = rows[r];
       if (regColIdx >= row.length) continue;
-      final reg = row[regColIdx].toString().trim().toUpperCase();
-      if (reg.isEmpty) continue;
-      final name =
-          nameColIdx < row.length ? row[nameColIdx].toString().trim() : '';
+      final reg = row[regColIdx].trim().toUpperCase();
+      if (reg.isEmpty || _looksLikeHeaderText(reg)) continue;
+      final name = nameColIdx < row.length ? row[nameColIdx].trim() : '';
       students.add(
         Student(
           id: 'STU-$reg',
@@ -374,20 +530,45 @@ class ExcelService {
     required String targetColumnLetter,
     required String value,
     required ColumnValueType valueType,
-    String registerColumnLetter = 'A',
+    String? registerColumnLetter,
     int? fallbackRowIndex,
   }) async {
     final file = File(filePath);
+    if (!await file.exists()) {
+      throw FileSystemException('Workbook file not found', filePath);
+    }
     final bytes = await file.readAsBytes();
     final workbook = Excel.decodeBytes(bytes);
-    final sheet = workbook[sheetName];
+    final resolvedSheet = workbook.tables.containsKey(sheetName)
+        ? sheetName
+        : (workbook.tables.keys.isNotEmpty
+            ? workbook.tables.keys.first
+            : sheetName);
+    final sheet = workbook[resolvedSheet];
 
-    final regCol = columnLetterToIndex(registerColumnLetter);
+    final allRows = sheet.rows
+        .map((row) => row.map((c) => _cellToString(c?.value)).toList())
+        .toList();
+    final headerRowIdx = allRows.isEmpty ? 0 : _detectHeaderRowIndex(allRows);
+    final headers =
+        headerRowIdx < allRows.length ? allRows[headerRowIdx] : const <String>[];
+    final dataRows = headerRowIdx + 1 < allRows.length
+        ? allRows.sublist(headerRowIdx + 1)
+        : const <List<String>>[];
+
+    final regCol = registerColumnLetter != null
+        ? columnLetterToIndex(registerColumnLetter)
+        : _guessRegisterColumn(headers, dataRows: dataRows);
     final targetCol = columnLetterToIndex(targetColumnLetter);
 
-    var targetRow = _findRowForRegister(sheet, regCol, registerNumber);
+    var targetRow = _findRowForRegister(
+      sheet,
+      regCol,
+      registerNumber,
+      startRow: headerRowIdx + 1,
+    );
     if (targetRow == null) {
-      if (fallbackRowIndex != null && fallbackRowIndex > 0) {
+      if (fallbackRowIndex != null && fallbackRowIndex > headerRowIdx) {
         targetRow = fallbackRowIndex;
       } else {
         targetRow = sheet.maxRows;
@@ -416,7 +597,7 @@ class ExcelService {
     _undoStack.add(
       ExcelUndoEntry(
         filePath: filePath,
-        sheetName: sheetName,
+        sheetName: resolvedSheet,
         rowIndex: targetRow,
         colIndex: targetCol,
         previousValue: prevVal,
@@ -434,13 +615,34 @@ class ExcelService {
     required List<List<String>> tableRows,
     required Map<int, ColumnRule> columnMapping,
     int? registerSourceColumnIndex,
-    String registerExcelColumnLetter = 'A',
+    String? registerExcelColumnLetter,
   }) async {
     final file = File(filePath);
+    if (!await file.exists()) {
+      throw FileSystemException('Workbook file not found', filePath);
+    }
     final bytes = await file.readAsBytes();
     final workbook = Excel.decodeBytes(bytes);
-    final sheet = workbook[sheetName];
-    final regExcelCol = columnLetterToIndex(registerExcelColumnLetter);
+    final resolvedSheet = workbook.tables.containsKey(sheetName)
+        ? sheetName
+        : (workbook.tables.keys.isNotEmpty
+            ? workbook.tables.keys.first
+            : sheetName);
+    final sheet = workbook[resolvedSheet];
+
+    final allRows = sheet.rows
+        .map((row) => row.map((c) => _cellToString(c?.value)).toList())
+        .toList();
+    final headerRowIdx = allRows.isEmpty ? 0 : _detectHeaderRowIndex(allRows);
+    final headers =
+        headerRowIdx < allRows.length ? allRows[headerRowIdx] : const <String>[];
+    final dataRows = headerRowIdx + 1 < allRows.length
+        ? allRows.sublist(headerRowIdx + 1)
+        : const <List<String>>[];
+
+    final regExcelCol = registerExcelColumnLetter != null
+        ? columnLetterToIndex(registerExcelColumnLetter)
+        : _guessRegisterColumn(headers, dataRows: dataRows);
 
     var written = 0;
     for (final row in tableRows) {
@@ -449,7 +651,12 @@ class ExcelService {
           registerSourceColumnIndex < row.length) {
         final reg = row[registerSourceColumnIndex].trim();
         if (reg.isNotEmpty) {
-          targetRow = _findRowForRegister(sheet, regExcelCol, reg);
+          targetRow = _findRowForRegister(
+            sheet,
+            regExcelCol,
+            reg,
+            startRow: headerRowIdx + 1,
+          );
         }
       }
       targetRow ??= sheet.maxRows;
@@ -569,9 +776,125 @@ class ExcelService {
     return csvPath;
   }
 
-  int? _findRowForRegister(Sheet sheet, int regCol, String registerNumber) {
+  /// Exports scan results in University ERP JSON format with SHA-256 integrity checksum.
+  Future<String> exportResultsToUniversityErpJson({
+    required InstitutionConfig institution,
+    required ScanSession session,
+    required List<ScanResult> results,
+    Directory? overrideDirectory,
+  }) async {
+    final dir = overrideDirectory ?? await _documentsDirectoryProvider();
+    final exportDir = Directory(p.join(dir.path, 'exports'));
+    if (!await exportDir.exists()) {
+      await exportDir.create(recursive: true);
+    }
+    final safeName = session.subjectId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    final outPath = p.join(
+      exportDir.path,
+      '${safeName}_ERP_${DateTime.now().millisecondsSinceEpoch}.json',
+    );
+
+    final records = results
+        .map(
+          (r) => {
+            'registerNumber': r.registerNumber,
+            'studentName': r.studentName,
+            'markOrValue': r.confirmedValue,
+            'specialStatus': r.specialStatus.code,
+            'targetColumn': r.targetColumn,
+            'confidence': double.parse(r.overallConfidence.toStringAsFixed(2)),
+            'scannedAt': r.scannedAt.toIso8601String(),
+          },
+        )
+        .toList();
+
+    final canonical = jsonEncode({
+      'institutionCode': institution.code,
+      'sessionId': session.id,
+      'records': records,
+    });
+    final checksum = sha256.convert(utf8.encode(canonical)).toString();
+
+    final payload = {
+      'schema': 'SmartMarkScan.UniversityERP.v1',
+      'exportedAt': DateTime.now().toIso8601String(),
+      'institution': institution.toJson(),
+      'examination': {
+        'sessionId': session.id,
+        'title': session.title,
+        'subjectId': session.subjectId,
+        'subjectName': session.subjectName,
+        'examId': session.examId,
+        'examName': session.examName,
+        'staffName': session.staffName,
+      },
+      'sha256Checksum': checksum,
+      'totalRecords': records.length,
+      'records': records,
+    };
+
+    await File(outPath).writeAsString(
+      const JsonEncoder.withIndent('  ').convert(payload),
+      flush: true,
+    );
+    return outPath;
+  }
+
+  /// Exports scan results in University ERP XML format for legacy COE portals.
+  Future<String> exportResultsToUniversityErpXml({
+    required InstitutionConfig institution,
+    required ScanSession session,
+    required List<ScanResult> results,
+    Directory? overrideDirectory,
+  }) async {
+    final dir = overrideDirectory ?? await _documentsDirectoryProvider();
+    final exportDir = Directory(p.join(dir.path, 'exports'));
+    if (!await exportDir.exists()) {
+      await exportDir.create(recursive: true);
+    }
+    final safeName = session.subjectId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    final outPath = p.join(
+      exportDir.path,
+      '${safeName}_ERP_${DateTime.now().millisecondsSinceEpoch}.xml',
+    );
+
+    String esc(String v) => v
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;');
+
+    final buf = StringBuffer()
+      ..writeln('<?xml version="1.0" encoding="UTF-8"?>')
+      ..writeln('<UniversityErpMarkBatch schema="v1">')
+      ..writeln(
+        '  <Institution code="${esc(institution.code)}" name="${esc(institution.name)}" department="${esc(institution.department)}" />',
+      )
+      ..writeln(
+        '  <Session id="${esc(session.id)}" subject="${esc(session.subjectName)}" exam="${esc(session.examName)}" column="${esc(session.targetColumn)}" />',
+      )
+      ..writeln('  <Students count="${results.length}">');
+
+    for (final r in results) {
+      buf.writeln(
+        '    <Student registerNo="${esc(r.registerNumber)}" name="${esc(r.studentName)}" value="${esc(r.confirmedValue)}" status="${esc(r.specialStatus.code)}" confidence="${r.overallConfidence.toStringAsFixed(2)}" />',
+      );
+    }
+    buf.writeln('  </Students>');
+    buf.writeln('</UniversityErpMarkBatch>');
+
+    await File(outPath).writeAsString(buf.toString(), flush: true);
+    return outPath;
+  }
+
+  int? _findRowForRegister(
+    Sheet sheet,
+    int regCol,
+    String registerNumber, {
+    int startRow = 1,
+  }) {
     final target = registerNumber.trim().toUpperCase();
-    for (var r = 1; r < sheet.rows.length; r++) {
+    for (var r = startRow; r < sheet.rows.length; r++) {
       final row = sheet.rows[r];
       if (regCol < row.length) {
         final cellText = _cellToString(row[regCol]?.value).trim().toUpperCase();
@@ -581,12 +904,161 @@ class ExcelService {
     return null;
   }
 
-  int _guessRegisterColumn(List<String> headers) {
-    final idx = headers.indexWhere((h) {
-      final l = h.toLowerCase();
-      return l.contains('reg') || l.contains('roll') || l.contains('id');
+  List<List<String>> _parseCsvRows(String csvContent) {
+    final cleaned = csvContent
+        .replaceFirst('\uFEFF', '')
+        .replaceAll('\r\n', '\n')
+        .replaceAll('\r', '\n');
+    if (cleaned.trim().isEmpty) return const [];
+
+    var rows = const CsvToListConverter(eol: '\n').convert(cleaned);
+    // Fallback for semicolon/tab-delimited CSV exports (common in European Excel)
+    if (rows.isNotEmpty && rows.first.length == 1) {
+      final firstLine = cleaned.split('\n').first;
+      if (firstLine.contains(';')) {
+        rows = const CsvToListConverter(
+          eol: '\n',
+          fieldDelimiter: ';',
+        ).convert(cleaned);
+      } else if (firstLine.contains('\t')) {
+        rows = const CsvToListConverter(
+          eol: '\n',
+          fieldDelimiter: '\t',
+        ).convert(cleaned);
+      }
+    }
+
+    return rows
+        .map((r) => r.map((c) => c.toString().trim()).toList())
+        .where((r) => r.any((c) => c.isNotEmpty))
+        .toList();
+  }
+
+  int _detectHeaderRowIndex(List<List<String>> rows) {
+    if (rows.isEmpty) return 0;
+    final limit = rows.length < 10 ? rows.length : 10;
+    var bestIdx = 0;
+    var bestScore = -1;
+
+    for (var r = 0; r < limit; r++) {
+      final row = rows[r];
+      final nonEmpty = row.where((c) => c.trim().isNotEmpty).toList();
+      if (nonEmpty.isEmpty) continue;
+
+      var score = 0;
+      for (final cell in nonEmpty) {
+        final l = cell.trim().toLowerCase();
+        if (_isStrongRegisterHeader(l)) {
+          score += 4;
+        } else if (l.contains('name') || l.contains('student')) {
+          score += 3;
+        } else if (l.contains('mark') ||
+            l.contains('score') ||
+            l.contains('total') ||
+            l.contains('grade') ||
+            l.contains('ext') ||
+            l.contains('int') ||
+            l.contains('att')) {
+          score += 2;
+        } else if (l == 's.no' || l == 'sno' || l == 'sl.no' || l == '#') {
+          score += 1;
+        }
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = r;
+      }
+    }
+
+    if (bestScore >= 2) return bestIdx;
+    final firstNonEmpty = rows.indexWhere(
+      (r) => r.any((c) => c.trim().isNotEmpty),
+    );
+    return firstNonEmpty == -1 ? 0 : firstNonEmpty;
+  }
+
+  bool _isStrongRegisterHeader(String lower) {
+    return lower.contains('reg') ||
+        lower.contains('roll') ||
+        lower.contains('usn') ||
+        lower.contains('hall') ||
+        lower.contains('ht no') ||
+        lower.contains('htno') ||
+        lower.contains('enroll') ||
+        lower.contains('matric') ||
+        lower.contains('admission');
+  }
+
+  bool _looksLikeHeaderText(String upperValue) {
+    final l = upperValue.trim().toLowerCase();
+    return l == 'register no' ||
+        l == 'reg no' ||
+        l == 'regno' ||
+        l == 'roll no' ||
+        l == 'rollno' ||
+        l == 'student id' ||
+        l == 'usn';
+  }
+
+  int _guessRegisterColumn(
+    List<String> headers, {
+    List<List<String>> dataRows = const [],
+  }) {
+    final strongIdx = headers.indexWhere(
+      (h) => _isStrongRegisterHeader(h.trim().toLowerCase()),
+    );
+    if (strongIdx != -1) return strongIdx;
+
+    final idIdx = headers.indexWhere((h) {
+      final l = h.trim().toLowerCase();
+      if (l.contains('email') || l.contains('subject') || l.contains('course')) {
+        return false;
+      }
+      return l.contains('student id') || l == 'id' || l.endsWith(' id');
     });
-    return idx == -1 ? 0 : idx;
+    if (idIdx != -1) return idIdx;
+
+    // Fallback: inspect sample rows for register-number-like alphanumeric codes
+    if (dataRows.isNotEmpty && headers.isNotEmpty) {
+      final regPattern = RegExp(r'^[A-Z0-9-]{5,18}$');
+      final sampleCount = dataRows.length < 8 ? dataRows.length : 8;
+      var bestCol = -1;
+      var bestHits = 0;
+      for (var c = 0; c < headers.length; c++) {
+        var hits = 0;
+        for (var r = 0; r < sampleCount; r++) {
+          if (c >= dataRows[r].length) continue;
+          final val = dataRows[r][c].trim().toUpperCase();
+          if (regPattern.hasMatch(val) && RegExp(r'\d').hasMatch(val)) {
+            hits++;
+          }
+        }
+        if (hits > bestHits) {
+          bestHits = hits;
+          bestCol = c;
+        }
+      }
+      if (bestCol != -1 && bestHits >= 1) return bestCol;
+    }
+
+    return 0;
+  }
+
+  int? _guessMarkColumn(List<String> headers, int regColIdx, int nameColIdx) {
+    final idx = headers.indexWhere((h) {
+      final l = h.trim().toLowerCase();
+      return l.contains('mark') ||
+          l.contains('score') ||
+          l.contains('total') ||
+          l.contains('ext') ||
+          l.contains('int');
+    });
+    if (idx != -1 && idx != regColIdx && idx != nameColIdx) return idx;
+    for (var i = 0; i < headers.length; i++) {
+      if (i != regColIdx && i != nameColIdx) return i;
+    }
+    return null;
   }
 
   CellValue _toCellValue(String raw, ColumnValueType type) {
@@ -602,12 +1074,19 @@ class ExcelService {
 
   String _cellToString(CellValue? value) {
     return switch (value) {
-      TextCellValue() => value.value.text ?? '',
+      TextCellValue() => value.value.toString(),
       IntCellValue() => value.value.toString(),
-      DoubleCellValue() => value.value.toString(),
+      DoubleCellValue() => (value.value.isFinite &&
+              value.value == value.value.roundToDouble())
+          ? value.value.toInt().toString()
+          : value.value.toString(),
       BoolCellValue() => value.value.toString(),
       DateCellValue() =>
         '${value.day.toString().padLeft(2, '0')}-${value.month.toString().padLeft(2, '0')}-${value.year}',
+      DateTimeCellValue() =>
+        '${value.day.toString().padLeft(2, '0')}-${value.month.toString().padLeft(2, '0')}-${value.year}',
+      TimeCellValue() => value.toString(),
+      FormulaCellValue() => value.formula,
       _ => value?.toString() ?? '',
     };
   }

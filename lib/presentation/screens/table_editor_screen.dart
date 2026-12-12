@@ -1,9 +1,13 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
+import '../../core/widgets/top_pull_down_drawer.dart';
+import '../../data/services/excel_service.dart';
 import '../../data/services/table_detector_service.dart';
 import '../../domain/entities/governance.dart';
 import '../../domain/entities/scanning.dart';
@@ -36,21 +40,28 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
   void initState() {
     super.initState();
     _grid = widget.initialGrid ?? TableDetectorService.defaultSampleGrid();
+    final ws = ref.read(workspaceProvider);
+    final preview = ws.excelPreview;
+    final regCol = preview?.registerColumnLetter ?? 'A';
+    final nameCol = preview?.studentNameColumnLetter ?? 'B';
+    final markCol = ws.activeSession?.targetColumn ??
+        preview?.suggestedMarkColumnLetter ??
+        'C';
     _columnMapping = {
-      0: const ColumnRule(
-        excelColumnLetter: 'A',
+      0: ColumnRule(
+        excelColumnLetter: regCol,
         headerName: 'Register No',
         valueType: ColumnValueType.registerNo,
       ),
-      1: const ColumnRule(
-        excelColumnLetter: 'B',
+      1: ColumnRule(
+        excelColumnLetter: nameCol,
         headerName: 'Student Name',
         valueType: ColumnValueType.text,
       ),
-      2: const ColumnRule(
-        excelColumnLetter: 'C',
+      2: ColumnRule(
+        excelColumnLetter: markCol,
         headerName: 'External Mark',
-        valueType: ColumnValueType.number,
+        valueType: ws.activeSession?.valueType ?? ColumnValueType.number,
         minNumeric: 0,
         maxNumeric: 100,
       ),
@@ -59,16 +70,15 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
 
   void _addNextPageRows() {
     HapticFeedback.lightImpact();
+    final cols = _grid.colCount <= 0 ? 3 : _grid.colCount;
     final nextPage = DetectedTableGrid(
       rowDividers: _grid.rowDividers,
       colDividers: _grid.colDividers,
       cells: [
-        ['24CS010', 'Priya Dharshini', '89'],
-        ['24CS011', 'Arjun Reddy', '76'],
+        List<String>.filled(cols, ''),
       ],
       cellConfidences: [
-        [0.97, 0.96, 0.94],
-        [0.97, 0.95, 0.72],
+        List<double>.filled(cols, 1.0),
       ],
     );
     setState(() {
@@ -80,7 +90,7 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
     });
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Page $_pagesScanned appended (${_grid.cells.length} rows total).'),
+        content: Text('Blank row added (${_grid.cells.length} rows total).'),
       ),
     );
   }
@@ -89,24 +99,49 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
     final nameCtrl = TextEditingController(
       text: 'Table Format (${_grid.colCount} cols)',
     );
-    final name = await showDialog<String>(
+    final name = await showMobileBottomSheet<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Save Table Mapping Template'),
-        content: TextField(
-          controller: nameCtrl,
-          decoration: const InputDecoration(labelText: 'Template Name'),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, nameCtrl.text.trim()),
-            child: const Text('Save'),
-          ),
-        ],
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Save Table Mapping Template',
+              style: Theme.of(ctx).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: nameCtrl,
+              autofocus: true,
+              decoration: const InputDecoration(labelText: 'Template Name'),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Cancel'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () => Navigator.pop(ctx, nameCtrl.text.trim()),
+                    child: const Text('Save'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
     if (name != null && name.isNotEmpty) {
@@ -143,21 +178,49 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
 
   Future<void> _editCell(int row, int col) async {
     final ctrl = TextEditingController(text: _grid.cells[row][col]);
-    final updated = await showDialog<String>(
+    final updated = await showMobileBottomSheet<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Edit Row ${row + 1}, Col ${col + 1}'),
-        content: TextField(controller: ctrl, autofocus: true),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            child: const Text('Update'),
-          ),
-        ],
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Edit Row ${row + 1}, Col ${col + 1}',
+              style: Theme.of(ctx).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              decoration: const InputDecoration(labelText: 'Cell Value'),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Cancel'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+                    child: const Text('Update'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
     if (updated != null) {
@@ -308,71 +371,118 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
                     );
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 8),
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: 64,
-                        child: Text(
-                          'Col ${colIdx + 1}',
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          initialValue: rule.excelColumnLetter,
-                          isDense: true,
-                          items: const ['A', 'B', 'C', 'D', 'E', 'F']
-                              .map(
-                                (c) => DropdownMenuItem(
+                  child: LayoutBuilder(
+                    builder: (context, rowBox) {
+                      final excelDropdown = MobilePickerField(
+                        label: 'Excel Col',
+                        valueText: 'Col ${rule.excelColumnLetter}',
+                        onTap: () async {
+                          final val = await showMobilePickerSheet<String>(
+                            context: context,
+                            title: 'Col ${colIdx + 1} → Excel Column',
+                            headerIcon: Icons.view_column_outlined,
+                            selectedValue: rule.excelColumnLetter,
+                            options: List.generate(
+                              math.max(26, ws.excelPreview?.headers.length ?? 26),
+                              (idx) {
+                                final c = ExcelService.indexToColumnLetter(idx);
+                                final h = (ws.excelPreview != null &&
+                                        idx < ws.excelPreview!.headers.length)
+                                    ? ws.excelPreview!.headers[idx].trim()
+                                    : '';
+                                return MobilePickerOption<String>(
                                   value: c,
-                                  child: Text('Excel Col $c'),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: (val) {
-                            if (val == null) return;
-                            setState(() {
-                              _columnMapping[colIdx] = ColumnRule(
-                                excelColumnLetter: val,
-                                headerName: rule.headerName,
-                                valueType: rule.valueType,
-                              );
-                            });
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: DropdownButtonFormField<ColumnValueType>(
-                          initialValue: rule.valueType,
-                          isDense: true,
-                          items: ColumnValueType.values
-                              .map(
-                                (t) => DropdownMenuItem(
-                                  value: t,
-                                  child: Text(
-                                    t.name,
-                                    overflow: TextOverflow.ellipsis,
+                                  label: h.isEmpty
+                                      ? 'Excel Col $c'
+                                      : 'Col $c • $h',
+                                );
+                              },
+                            ),
+                          );
+                          if (val == null || !mounted) return;
+                          setState(() {
+                            _columnMapping[colIdx] = ColumnRule(
+                              excelColumnLetter: val,
+                              headerName: rule.headerName,
+                              valueType: rule.valueType,
+                            );
+                          });
+                        },
+                      );
+
+                      final typeDropdown = MobilePickerField(
+                        label: 'Type',
+                        valueText: rule.valueType.label,
+                        onTap: () async {
+                          final t =
+                              await showMobilePickerSheet<ColumnValueType>(
+                            context: context,
+                            title: 'Col ${colIdx + 1} Value Type',
+                            headerIcon: Icons.tune_rounded,
+                            selectedValue: rule.valueType,
+                            options: ColumnValueType.values
+                                .map(
+                                  (vt) => MobilePickerOption<ColumnValueType>(
+                                    value: vt,
+                                    label: vt.label,
                                   ),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: (t) {
-                            if (t == null) return;
-                            setState(() {
-                              if (t == ColumnValueType.registerNo) {
-                                _registerColIndex = colIdx;
-                              }
-                              _columnMapping[colIdx] = ColumnRule(
-                                excelColumnLetter: rule.excelColumnLetter,
-                                headerName: rule.headerName,
-                                valueType: t,
-                              );
-                            });
-                          },
-                        ),
-                      ),
-                    ],
+                                )
+                                .toList(),
+                          );
+                          if (t == null || !mounted) return;
+                          setState(() {
+                            if (t == ColumnValueType.registerNo) {
+                              _registerColIndex = colIdx;
+                            }
+                            _columnMapping[colIdx] = ColumnRule(
+                              excelColumnLetter: rule.excelColumnLetter,
+                              headerName: rule.headerName,
+                              valueType: t,
+                            );
+                          });
+                        },
+                      );
+
+                      if (rowBox.maxWidth < 340) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Column ${colIdx + 1}',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 12,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                Expanded(child: excelDropdown),
+                                const SizedBox(width: 8),
+                                Expanded(child: typeDropdown),
+                              ],
+                            ),
+                          ],
+                        );
+                      }
+
+                      return Row(
+                        children: [
+                          SizedBox(
+                            width: 52,
+                            child: Text(
+                              'Col ${colIdx + 1}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          Expanded(child: excelDropdown),
+                          const SizedBox(width: 8),
+                          Expanded(child: typeDropdown),
+                        ],
+                      );
+                    },
                   ),
                 );
               }),
@@ -384,10 +494,15 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                'Editable OCR Preview (${_grid.cells.length} rows)',
-                style: Theme.of(context).textTheme.titleMedium,
+              Expanded(
+                child: Text(
+                  'Editable OCR Preview (${_grid.cells.length} rows)',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
               ),
+              const SizedBox(width: 8),
               const StatusPill(
                 label: 'Red = Low Confidence',
                 color: AppTheme.danger,

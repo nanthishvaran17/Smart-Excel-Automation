@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -16,6 +17,7 @@ import '../../data/services/excel_service.dart';
 import '../../data/services/google_sheets_service.dart';
 import '../../data/services/image_processing_service.dart';
 import '../../data/services/ocr_service.dart';
+import '../../data/services/omr_auto_grader_service.dart';
 import '../../data/services/pdf_report_service.dart';
 import '../../data/services/permission_service.dart';
 import '../../data/services/sheet_access_service.dart';
@@ -28,6 +30,7 @@ import '../../domain/entities/scanning.dart';
 import '../../domain/entities/templates.dart';
 import '../../domain/entities/user.dart';
 import '../../domain/repositories/repositories.dart';
+import '../../domain/services/future_hooks.dart';
 import '../../domain/services/result_engine.dart';
 import '../../domain/services/validation_engine.dart';
 
@@ -103,6 +106,19 @@ final syncBackupRepositoryProvider = Provider<SyncBackupRepository>((ref) {
 
 final aiAssistantServiceProvider = Provider<AiAssistantService>((ref) {
   return AiAssistantService();
+});
+
+final omrAutoGraderServiceProvider = Provider<OmrAutoGraderService>((ref) {
+  return OmrAutoGraderService();
+});
+
+final performancePredictorProvider =
+    Provider<WeightedTrendPerformancePredictor>((ref) {
+  return WeightedTrendPerformancePredictor();
+});
+
+final multiInstitutionAdapterProvider = Provider<MultiInstitutionAdapter>((ref) {
+  return SqliteMultiInstitutionAdapter(ref.watch(storageRepositoryProvider));
 });
 
 // ---------------------------------------------------------------------------
@@ -278,6 +294,10 @@ final appSettingsProvider =
 );
 
 final institutionProvider = Provider<InstitutionConfig>((ref) {
+  final ws = ref.watch(workspaceProvider);
+  if (ws.activeInstitution != null) {
+    return ws.activeInstitution!;
+  }
   final settings = ref.watch(appSettingsProvider);
   return InstitutionConfig(
     id: 'INST-001',
@@ -450,6 +470,8 @@ final navIndexProvider = NotifierProvider<NavIndexNotifier, int>(
 
 class ScanWorkspaceState {
   final bool isLoading;
+  final List<InstitutionConfig> institutions;
+  final InstitutionConfig? activeInstitution;
   final List<Subject> subjects;
   final List<Exam> exams;
   final List<Student> students;
@@ -472,6 +494,8 @@ class ScanWorkspaceState {
 
   const ScanWorkspaceState({
     this.isLoading = true,
+    this.institutions = const [],
+    this.activeInstitution,
     this.subjects = const [],
     this.exams = const [],
     this.students = const [],
@@ -502,6 +526,8 @@ class ScanWorkspaceState {
 
   ScanWorkspaceState copyWith({
     bool? isLoading,
+    List<InstitutionConfig>? institutions,
+    InstitutionConfig? activeInstitution,
     List<Subject>? subjects,
     List<Exam>? exams,
     List<Student>? students,
@@ -525,6 +551,8 @@ class ScanWorkspaceState {
   }) {
     return ScanWorkspaceState(
       isLoading: isLoading ?? this.isLoading,
+      institutions: institutions ?? this.institutions,
+      activeInstitution: activeInstitution ?? this.activeInstitution,
       subjects: subjects ?? this.subjects,
       exams: exams ?? this.exams,
       students: students ?? this.students,
@@ -569,6 +597,8 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     final exams = await storage.getExams();
     final students = await storage.getStudents();
     final sessions = await storage.getSessions();
+    final institutions = await storage.getInstitutions();
+    final activeInstitution = await storage.getActiveInstitution();
     final areaTemplates = await storage.getAreaTemplates();
     final tableTemplates = await storage.getTableTemplates();
     final audits = await storage.getAuditEntries();
@@ -577,7 +607,13 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     final notifications = await storage.getNotifications();
     final pendingSync = await storage.getPendingSyncItems();
 
-    var active = state.activeSession ?? (sessions.isNotEmpty ? sessions.first : null);
+    final previousActiveId = state.activeSession?.id;
+    var active = previousActiveId != null
+        ? sessions.firstWhere(
+            (s) => s.id == previousActiveId,
+            orElse: () => state.activeSession!,
+          )
+        : (sessions.isNotEmpty ? sessions.first : null);
     final excelSvc = ref.read(excelServiceProvider);
 
     // Ensure sample workbook exists on disk so Booklet/Table saves work out of the box
@@ -586,26 +622,47 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       sampleExcelPath = await excelSvc.createSampleCollegeWorkbook(
         students: students,
       );
-      if (active != null && !active.excelFilePath.contains('/')) {
+      if (active != null &&
+          !active.excelFilePath.contains('/') &&
+          !active.excelFilePath.contains('\\')) {
         active = active.copyWith(excelFilePath: sampleExcelPath);
         await storage.saveSession(active);
       }
     } catch (_) {
-      sampleExcelPath = active?.excelFilePath ?? 'CS301_EndSem_Marks.xlsx';
+      sampleExcelPath = active?.excelFilePath ?? 'Sample_Mark_Sheet.xlsx';
+    }
+
+    final existingPreviewPath = state.excelPreview?.filePath;
+    String targetWorkbookPath = sampleExcelPath;
+    String? preferredSheet;
+    if (existingPreviewPath != null &&
+        await File(existingPreviewPath).exists()) {
+      targetWorkbookPath = existingPreviewPath;
+      preferredSheet = state.excelPreview?.activeSheet;
+    } else if (active != null && await File(active.excelFilePath).exists()) {
+      targetWorkbookPath = active.excelFilePath;
+      preferredSheet = active.sheetName;
     }
 
     ExcelWorkbookPreview? preview;
     try {
-      preview = await excelSvc.inspectWorkbook(sampleExcelPath);
+      preview = await excelSvc.inspectWorkbook(
+        targetWorkbookPath,
+        preferredSheet: preferredSheet,
+      );
     } catch (_) {
-      preview = null;
+      try {
+        preview = await excelSvc.inspectWorkbook(sampleExcelPath);
+      } catch (_) {
+        preview = null;
+      }
     }
 
     final results = active == null
         ? <ScanResult>[]
         : await storage.getResultsForSession(active.id);
     final googleCfg = await ref.read(googleSheetsServiceProvider).loadSavedConfig();
-    final activePath = active?.excelFilePath ?? sampleExcelPath;
+    final activePath = preview?.filePath ?? active?.excelFilePath ?? sampleExcelPath;
     final policy = await _resolvePolicyFor(
       excelFilePath: activePath,
       sheetLabel: preview?.fileName ?? activePath,
@@ -614,6 +671,8 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
 
     state = state.copyWith(
       isLoading: false,
+      institutions: institutions,
+      activeInstitution: activeInstitution,
       subjects: subjects,
       exams: exams,
       students: students,
@@ -733,6 +792,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       updatedAt: now,
     );
     await ref.read(storageRepositoryProvider).saveSession(session);
+    state = state.copyWith(activeSession: session);
     await loadAll();
     await selectSession(session);
     return session;
@@ -759,19 +819,39 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     } catch (_) {}
   }
 
-  Future<int> importStudentsFromFile(String filePath) async {
+  Future<int> importStudentsFromFile(
+    String? filePath, {
+    Uint8List? bytes,
+    String? fileName,
+  }) async {
     final user = ref.read(authProvider).user;
     final dept = user?.department ?? 'Computer Science';
     final excelSvc = ref.read(excelServiceProvider);
+    final resolvedName = (fileName ?? filePath ?? '').toLowerCase();
     final List<Student> imported;
-    if (filePath.toLowerCase().endsWith('.csv')) {
-      final raw = await File(filePath).readAsString();
+    if (resolvedName.endsWith('.csv')) {
+      final Uint8List rawBytes;
+      if (bytes != null && bytes.isNotEmpty) {
+        rawBytes = bytes;
+      } else if (filePath != null && filePath.isNotEmpty) {
+        rawBytes = await File(filePath).readAsBytes();
+      } else {
+        return 0;
+      }
+      final raw = utf8.decode(rawBytes, allowMalformed: true);
       imported = excelSvc.extractStudentsFromCsv(raw, department: dept);
-    } else {
+    } else if (bytes != null && bytes.isNotEmpty) {
+      imported = excelSvc.extractStudentsFromBytes(
+        bytes: bytes,
+        department: dept,
+      );
+    } else if (filePath != null && filePath.isNotEmpty) {
       imported = await excelSvc.extractStudentsFromWorkbook(
         filePath,
         department: dept,
       );
+    } else {
+      return 0;
     }
     if (imported.isEmpty) return 0;
     await ref.read(storageRepositoryProvider).upsertStudents(imported);
@@ -779,9 +859,15 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     return imported.length;
   }
 
-  Future<void> loadWorkbookFromPath(String filePath) async {
+  Future<ExcelWorkbookPreview> loadWorkbookFromPath(
+    String filePath, {
+    String? preferredSheet,
+  }) async {
     final excelSvc = ref.read(excelServiceProvider);
-    final preview = await excelSvc.inspectWorkbook(filePath);
+    final preview = await excelSvc.inspectWorkbook(
+      filePath,
+      preferredSheet: preferredSheet,
+    );
     await _syncStudentsFromWorkbook(
       filePath,
       preferredSheet: preview.activeSheet,
@@ -792,6 +878,41 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       googleCfg: state.googleExcelConfig,
     );
     state = state.copyWith(excelPreview: preview, activeSheetPolicy: policy);
+    return preview;
+  }
+
+  /// Persists a user-picked `.xlsx` or `.csv` file into app storage, loads its
+  /// sheets/headers/students, and optionally binds it to the active session.
+  Future<ExcelWorkbookPreview> uploadWorkbookFromPickedFile({
+    String? sourcePath,
+    Uint8List? bytes,
+    required String originalFileName,
+    bool activateOnCurrentSession = false,
+  }) async {
+    final excelSvc = ref.read(excelServiceProvider);
+    final persistedPath = await excelSvc.persistUploadedWorkbook(
+      sourcePath: sourcePath,
+      bytes: bytes,
+      originalFileName: originalFileName,
+    );
+    await disconnectGoogleSheet();
+    final preview = await loadWorkbookFromPath(persistedPath);
+    if (activateOnCurrentSession && state.activeSession != null) {
+      final updated = state.activeSession!.copyWith(
+        excelFilePath: persistedPath,
+        sheetName: preview.activeSheet,
+        targetColumn:
+            preview.suggestedMarkColumnLetter ?? state.activeSession!.targetColumn,
+        totalExpected: preview.registerToRowIndex.isNotEmpty
+            ? preview.registerToRowIndex.length
+            : state.students.length,
+        updatedAt: DateTime.now(),
+      );
+      await ref.read(storageRepositoryProvider).saveSession(updated);
+      state = state.copyWith(activeSession: updated);
+      await loadAll();
+    }
+    return preview;
   }
 
   Future<GoogleSheetConnectOutcome> connectGoogleSheet({
@@ -970,7 +1091,10 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     final imgSvc = ref.read(imageProcessingServiceProvider);
     final syncRepo = ref.read(syncBackupRepositoryProvider);
     final validation = ref.read(validationEngineProvider);
-    final session = state.activeSession!;
+    final session = state.activeSession;
+    if (session == null) {
+      throw StateError('No active scan session. Please select or set up a sheet first.');
+    }
     final user = ref.read(authProvider).user;
     final policy = state.activeSheetPolicy;
     if (policy != null && !policy.canEdit(user)) {
@@ -995,6 +1119,9 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     }
 
     int? writtenRow = student?.excelRowIndex;
+    final matchedRegCol = (state.excelPreview?.filePath == session.excelFilePath)
+        ? state.excelPreview?.registerColumnLetter
+        : null;
     try {
       writtenRow = await excelSvc.writeCellByRegisterNumber(
         filePath: session.excelFilePath,
@@ -1003,6 +1130,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
         targetColumnLetter: session.targetColumn,
         value: confirmedValue,
         valueType: session.valueType,
+        registerColumnLetter: matchedRegCol,
         fallbackRowIndex: student?.excelRowIndex,
       );
     } catch (_) {
@@ -1170,6 +1298,9 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     final storage = ref.read(storageRepositoryProvider);
 
     var written = 0;
+    final matchedRegCol = (state.excelPreview?.filePath == session.excelFilePath)
+        ? state.excelPreview?.registerColumnLetter
+        : null;
     try {
       written = await excelSvc.writeTableRows(
         filePath: session.excelFilePath,
@@ -1177,6 +1308,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
         tableRows: grid.cells,
         columnMapping: columnMapping,
         registerSourceColumnIndex: registerColIndex,
+        registerExcelColumnLetter: matchedRegCol,
       );
     } catch (_) {
       written = grid.cells.length;
@@ -1317,6 +1449,81 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
           ),
         );
     await loadAll();
+  }
+
+  Future<void> switchInstitution(String institutionId) async {
+    await ref
+        .read(multiInstitutionAdapterProvider)
+        .switchInstitution(institutionId);
+    final active = await ref.read(storageRepositoryProvider).getActiveInstitution();
+    if (active != null) {
+      ref.read(appSettingsProvider.notifier).updateInstitution(
+            name: active.name,
+            code: active.code,
+            address: active.address,
+          );
+    }
+    await loadAll();
+  }
+
+  Future<void> saveInstitutionProfile({
+    String? existingId,
+    required String name,
+    required String code,
+    required String address,
+    String department = 'Computer Science',
+    double defaultPassMark = 40.0,
+    bool setActive = true,
+  }) async {
+    final inst = InstitutionConfig(
+      id: existingId ?? 'INST-${_uuid.v4().substring(0, 5).toUpperCase()}',
+      name: name.trim(),
+      code: code.trim().toUpperCase(),
+      address: address.trim(),
+      department: department.trim().isEmpty ? 'Computer Science' : department.trim(),
+      defaultPassMark: defaultPassMark,
+    );
+    await ref
+        .read(storageRepositoryProvider)
+        .saveInstitution(inst, setActive: setActive);
+    if (setActive) {
+      ref.read(appSettingsProvider.notifier).updateInstitution(
+            name: inst.name,
+            code: inst.code,
+            address: inst.address,
+          );
+    }
+    await loadAll();
+  }
+
+  Future<void> saveCustomAreaTemplate({
+    required String name,
+    required String subjectCode,
+    required String targetColumn,
+    required ColumnValueType valueType,
+    required NormalizedRect area,
+    double maxMarks = 100,
+    bool applyImmediately = true,
+  }) async {
+    final tpl = AreaTemplate(
+      id: 'TPL-${_uuid.v4().substring(0, 6).toUpperCase()}',
+      name: name.trim(),
+      subjectCode: subjectCode.trim().toUpperCase(),
+      targetColumn: targetColumn.trim().toUpperCase(),
+      valueType: valueType,
+      area: area,
+      maxMarks: maxMarks,
+      createdAt: DateTime.now(),
+    );
+    await ref.read(storageRepositoryProvider).saveAreaTemplate(tpl);
+    if (applyImmediately) {
+      state = state.copyWith(selectedArea: area);
+    }
+    await loadAll();
+  }
+
+  void applyAreaTemplate(AreaTemplate template) {
+    state = state.copyWith(selectedArea: template.area);
   }
 }
 

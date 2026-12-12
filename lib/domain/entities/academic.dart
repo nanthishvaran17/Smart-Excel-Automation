@@ -5,6 +5,7 @@ class InstitutionConfig {
   final String name;
   final String code;
   final String address;
+  final String department;
   final double defaultPassMark;
   final bool enableDualEntryForHighRisk;
 
@@ -13,9 +14,53 @@ class InstitutionConfig {
     required this.name,
     required this.code,
     required this.address,
+    this.department = 'Computer Science',
     this.defaultPassMark = 40.0,
     this.enableDualEntryForHighRisk = true,
   });
+
+  InstitutionConfig copyWith({
+    String? id,
+    String? name,
+    String? code,
+    String? address,
+    String? department,
+    double? defaultPassMark,
+    bool? enableDualEntryForHighRisk,
+  }) {
+    return InstitutionConfig(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      code: code ?? this.code,
+      address: address ?? this.address,
+      department: department ?? this.department,
+      defaultPassMark: defaultPassMark ?? this.defaultPassMark,
+      enableDualEntryForHighRisk:
+          enableDualEntryForHighRisk ?? this.enableDualEntryForHighRisk,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'code': code,
+        'address': address,
+        'department': department,
+        'defaultPassMark': defaultPassMark,
+        'enableDualEntryForHighRisk': enableDualEntryForHighRisk,
+      };
+
+  factory InstitutionConfig.fromJson(Map<String, dynamic> json) =>
+      InstitutionConfig(
+        id: json['id'] as String,
+        name: json['name'] as String,
+        code: json['code'] as String,
+        address: json['address'] as String,
+        department: (json['department'] as String?) ?? 'Computer Science',
+        defaultPassMark: (json['defaultPassMark'] as num?)?.toDouble() ?? 40.0,
+        enableDualEntryForHighRisk:
+            (json['enableDualEntryForHighRisk'] as bool?) ?? true,
+      );
 }
 
 class Subject {

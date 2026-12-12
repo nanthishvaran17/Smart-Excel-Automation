@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
 import '../../data/services/ai_assistant_service.dart';
+import '../../domain/entities/academic.dart';
 import '../providers/app_providers.dart';
 
 /// ChatGPT-style MarkGPT AI Assistant sheet for staff, HODs, and Exam Cell.
@@ -79,22 +80,47 @@ class _AiAssistantSheetState extends ConsumerState<AiAssistantSheet> {
         if (r.confirmedValue.toUpperCase() == 'AB') r.registerNumber,
     };
 
-    final summaries = ws.students.map((st) {
-      final rawMap = <String, double?>{};
-      final absentSet = <String>{};
-      for (final sub in ws.subjects) {
-        if (sub.id == (ws.activeSession?.subjectId ?? 'SUB-CS301')) {
-          rawMap[sub.id] = markByReg[st.registerNumber] ?? 68;
-          if (absentRegs.contains(st.registerNumber)) {
-            absentSet.add(sub.id);
-          }
-        } else {
-          rawMap[sub.id] = 74;
-        }
-      }
+    final activeSubject = ws.subjects.firstWhere(
+      (s) => s.id == (ws.activeSession?.subjectId ?? 'SUB-CS301'),
+      orElse: () =>
+          subject ??
+          const Subject(
+            id: 'SUB-CS301',
+            code: 'CS301',
+            name: 'Subject',
+            credits: 4,
+            maxMarks: 100,
+            passMarks: 40,
+            semester: 3,
+          ),
+    );
+    final studentByReg = {
+      for (final st in ws.students) st.registerNumber: st,
+    };
+    final recordedRegs = {
+      ...markByReg.keys,
+      ...absentRegs,
+    }.toList();
+
+    final summaries = recordedRegs.map((reg) {
+      final st = studentByReg[reg] ??
+          Student(
+            id: 'STU-$reg',
+            registerNumber: reg,
+            name: ws.activeSessionResults
+                .firstWhere((r) => r.registerNumber == reg)
+                .studentName,
+            department: activeSubject.code,
+          );
+      final rawMap = <String, double?>{
+        activeSubject.id: markByReg[reg],
+      };
+      final absentSet = <String>{
+        if (absentRegs.contains(reg)) activeSubject.id,
+      };
       return resultEngine.computeStudentResult(
         student: st,
-        subjects: ws.subjects,
+        subjects: [activeSubject],
         rawMarksBySubjectId: rawMap,
         absentSubjectIds: absentSet,
         graceRule: ws.graceRule,

@@ -1,0 +1,10 @@
+# Copy this file to `android/key.properties` and fill in your college/organization
+# release keystore credentials before building a Play Store or production APK:
+#   flutter build apk --release
+#   flutter build appbundle --release
+#
+# Never commit `android/key.properties` or `*.jks` / `*.keystore` files to Git.
+storePassword=REPLACE_WITH_KEYSTORE_PASSWORD
+keyPassword=REPLACE_WITH_KEY_PASSWORD
+keyAlias=smartmarkscan
+storeFile=../app/smartmarkscan-release.jks

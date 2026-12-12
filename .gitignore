@@ -40,5 +40,9 @@ android/gradlew
 android/gradlew.bat
 android/key.properties
 android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+android/.kotlin/
+android/build/
+android/gradle/wrapper/gradle-wrapper.jar
+*.apk
 *.jks
 *.keystore

@@ -8,6 +8,7 @@ import '../../domain/entities/reports.dart';
 import '../../domain/entities/scanning.dart';
 import '../../domain/entities/templates.dart';
 import '../../domain/repositories/repositories.dart';
+import '../../domain/services/future_hooks.dart';
 import '../datasources/local_database.dart';
 
 /// Offline-first SQLite repository implementation.
@@ -21,8 +22,30 @@ class SqliteStorageRepository implements LocalStorageRepository {
   Future<void> initialize() async {
     if (_initialized) return;
     final db = await _dbHelper.database;
+    await _seedInstitutionsIfEmpty(db);
     await _seedIfEmpty(db);
     _initialized = true;
+  }
+
+  Future<void> _seedInstitutionsIfEmpty(Database db) async {
+    final count = Sqflite.firstIntValue(
+          await db.rawQuery('SELECT COUNT(*) FROM institutions'),
+        ) ??
+        0;
+    if (count > 0) return;
+
+    final batch = db.batch();
+    batch.insert('institutions', {
+      'id': 'INST-001',
+      'name': 'Sample College of Engineering',
+      'code': 'SCE-101',
+      'address': 'Coimbatore, Tamil Nadu',
+      'department': 'Computer Science',
+      'default_pass_mark': 40.0,
+      'enable_dual_entry': 1,
+      'is_active': 1,
+    });
+    await batch.commit(noResult: true);
   }
 
   Future<void> _seedIfEmpty(Database db) async {
@@ -38,34 +61,6 @@ class SqliteStorageRepository implements LocalStorageRepository {
         id: 'SUB-CS301',
         code: 'CS301',
         name: 'Data Structures & Algorithms',
-        credits: 4,
-        maxMarks: 100,
-        passMarks: 40,
-        semester: 3,
-        isHighRisk: true,
-      ),
-      const Subject(
-        id: 'SUB-CS302',
-        code: 'CS302',
-        name: 'Database Management Systems',
-        credits: 4,
-        maxMarks: 100,
-        passMarks: 40,
-        semester: 3,
-      ),
-      const Subject(
-        id: 'SUB-CS303',
-        code: 'CS303',
-        name: 'Operating Systems',
-        credits: 3,
-        maxMarks: 100,
-        passMarks: 40,
-        semester: 3,
-      ),
-      const Subject(
-        id: 'SUB-MA301',
-        code: 'MA301',
-        name: 'Discrete Mathematics',
         credits: 4,
         maxMarks: 100,
         passMarks: 40,
@@ -89,18 +84,11 @@ class SqliteStorageRepository implements LocalStorageRepository {
 
     final exams = [
       Exam(
-        id: 'EXM-2026-NOV',
-        name: 'Nov/Dec 2026 End Semester',
+        id: 'EXM-2026-01',
+        name: 'Sample Semester Exam 2026',
         academicYear: '2026-2027',
         examDate: DateTime(2026, 12, 10),
         examType: 'End Semester',
-      ),
-      Exam(
-        id: 'EXM-2026-CIA2',
-        name: 'Internal Assessment II',
-        academicYear: '2026-2027',
-        examDate: DateTime(2026, 11, 18),
-        examType: 'Internal',
       ),
     ];
 
@@ -114,32 +102,20 @@ class SqliteStorageRepository implements LocalStorageRepository {
       });
     }
 
-    final sampleStudents = [
-      ('STU-01', '24CS001', 'Aarav Krishnan', 1),
-      ('STU-02', '24CS002', 'Divya Bharathi', 2),
-      ('STU-03', '24CS003', 'Karthik Subramanian', 3),
-      ('STU-04', '24CS004', 'Meenakshi Sundaram', 4),
-      ('STU-05', '24CS005', 'Praveen Kumar', 5),
-      ('STU-06', '24CS006', 'Sangeetha R', 6),
-      ('STU-07', '24CS007', 'Vikram Aditya', 7),
-      ('STU-08', '24CS008', 'Nithya Sri', 8),
-    ];
-
-    for (final (id, reg, name, row) in sampleStudents) {
-      batch.insert('students', {
-        'id': id,
-        'register_number': reg,
-        'name': name,
-        'department': 'Computer Science',
-        'semester': 3,
-        'excel_row_index': row,
-      });
-    }
+    // Keep one clean sample student ready to test out of the box; no bulk dummy roster.
+    batch.insert('students', {
+      'id': 'STU-01',
+      'register_number': '24CS001',
+      'name': 'Sample Student 1',
+      'department': 'Computer Science',
+      'semester': 3,
+      'excel_row_index': 1,
+    });
 
     batch.insert('grace_rules', {
       'id': 'GR-DEFAULT',
       'institution_id': 'INST-001',
-      'name': 'Autonomous College Grace Rule (Max 5/subject, 10/sem)',
+      'name': 'College Grace Rule (Max 5/subject, 10/sem)',
       'pass_mark': 40.0,
       'max_grace_per_subject': 5.0,
       'max_total_grace_per_semester': 10.0,
@@ -149,70 +125,30 @@ class SqliteStorageRepository implements LocalStorageRepository {
 
     final now = DateTime.now();
     batch.insert('scan_sessions', {
-      'id': 'SES-DEMO-01',
-      'title': 'CS301 • End Sem Booklet Marks',
+      'id': 'SES-SAMPLE-01',
+      'title': 'Sample Session • CS301',
       'subject_id': 'SUB-CS301',
       'subject_name': 'Data Structures & Algorithms',
-      'exam_id': 'EXM-2026-NOV',
-      'exam_name': 'Nov/Dec 2026 End Semester',
-      'excel_file_path': 'CS301_EndSem_Marks.xlsx',
+      'exam_id': 'EXM-2026-01',
+      'exam_name': 'Sample Semester Exam 2026',
+      'excel_file_path': 'Sample_Mark_Sheet.xlsx',
       'sheet_name': 'Marks',
       'target_column': 'C',
       'value_type': ColumnValueType.number.name,
       'mode': ScanMode.booklet.name,
-      'total_expected': 8,
-      'scanned_count': 4,
+      'total_expected': 1,
+      'scanned_count': 0,
       'staff_id': 'USR-STAFF-01',
-      'staff_name': 'Dr. Kavitha S',
+      'staff_name': 'Staff',
       'is_dual_entry_second_pass': 0,
       'is_synced': 0,
-      'created_at': now.subtract(const Duration(hours: 2)).toIso8601String(),
-      'updated_at': now.subtract(const Duration(minutes: 15)).toIso8601String(),
+      'created_at': now.toIso8601String(),
+      'updated_at': now.toIso8601String(),
     });
-
-    final demoResults = [
-      ('RES-1', '24CS001', 'Aarav Krishnan', '86', 1, MarkSpecialStatus.normal, 0.96, [20.0, 22.0, 24.0, 20.0], 86.0),
-      ('RES-2', '24CS002', 'Divya Bharathi', '94', 2, MarkSpecialStatus.normal, 0.98, [24.0, 24.0, 23.0, 23.0], 94.0),
-      ('RES-3', '24CS003', 'Karthik Subramanian', '37', 3, MarkSpecialStatus.normal, 0.72, [10.0, 9.0, 10.0, 8.0], 37.0),
-      ('RES-4', '24CS004', 'Meenakshi Sundaram', 'AB', 4, MarkSpecialStatus.absent, 0.99, <double>[], null),
-    ];
-
-    for (final (id, reg, name, val, row, status, conf, qMarks, qSum) in demoResults) {
-      final digits = val
-          .split('')
-          .map((ch) => DigitConfidence(
-                character: ch,
-                confidence: (val == '37' && ch == '7') ? 0.64 : conf,
-              ).toJson())
-          .toList();
-      batch.insert('scan_results', {
-        'id': id,
-        'session_id': 'SES-DEMO-01',
-        'register_number': reg,
-        'student_name': name,
-        'booklet_barcode': 'BK-$reg-CS301',
-        'raw_ocr_text': val,
-        'confirmed_value': val,
-        'value_type': ColumnValueType.number.name,
-        'special_status': status.name,
-        'digit_confidences_json': jsonEncode(digits),
-        'overall_confidence': conf,
-        'cropped_image_path': '',
-        'excel_row_index': row,
-        'target_column': 'C',
-        'question_wise_marks_json': jsonEncode(qMarks),
-        'question_sum': qSum,
-        'has_total_mismatch': 0,
-        'has_dual_entry_mismatch': 0,
-        'dual_entry_other_value': null,
-        'is_encrypted_proof': 1,
-        'scanned_at': now.subtract(Duration(minutes: 20 - row)).toIso8601String(),
-      });
-    }
 
     final defaultTemplate = AreaTemplate(
       id: 'TPL-BOOKLET-TOTAL',
-      name: 'Standard Booklet Total Box',
+      name: 'Sample Booklet Total Box',
       subjectCode: 'CS301',
       targetColumn: 'C',
       valueType: ColumnValueType.number,
@@ -223,30 +159,6 @@ class SqliteStorageRepository implements LocalStorageRepository {
     batch.insert('area_templates', {
       'id': defaultTemplate.id,
       'json_data': jsonEncode(defaultTemplate.toJson()),
-    });
-
-    batch.insert('audit_entries', {
-      'id': 'AUD-1',
-      'session_id': 'SES-DEMO-01',
-      'register_number': '24CS003',
-      'subject_code': 'CS301',
-      'field_name': 'Mark (Col C)',
-      'old_value': '31',
-      'new_value': '37',
-      'changed_by_user_id': 'USR-STAFF-01',
-      'changed_by_user_name': 'Dr. Kavitha S',
-      'changed_by_role': 'Staff',
-      'reason': 'Low-confidence digit 7 corrected from OCR 1',
-      'timestamp': now.subtract(const Duration(minutes: 14)).toIso8601String(),
-    });
-
-    batch.insert('notifications', {
-      'id': 'NTF-1',
-      'title': 'CS301 Scanning in Progress',
-      'body': '4 / 8 answer booklets scanned offline by Dr. Kavitha S.',
-      'target_role': 'HOD',
-      'is_read': 0,
-      'created_at': now.subtract(const Duration(minutes: 10)).toIso8601String(),
     });
 
     await batch.commit(noResult: true);
@@ -817,4 +729,96 @@ class SqliteStorageRepository implements LocalStorageRepository {
       whereArgs: [id],
     );
   }
+
+  @override
+  Future<List<InstitutionConfig>> getInstitutions() async {
+    final db = await _dbHelper.database;
+    final rows = await db.query(
+      'institutions',
+      orderBy: 'is_active DESC, name ASC',
+    );
+    return rows.map(_rowToInstitution).toList();
+  }
+
+  @override
+  Future<InstitutionConfig?> getActiveInstitution() async {
+    final db = await _dbHelper.database;
+    final active = await db.query(
+      'institutions',
+      where: 'is_active = 1',
+      limit: 1,
+    );
+    if (active.isNotEmpty) {
+      return _rowToInstitution(active.first);
+    }
+    final all = await db.query('institutions', limit: 1);
+    if (all.isEmpty) return null;
+    return _rowToInstitution(all.first);
+  }
+
+  @override
+  Future<void> saveInstitution(
+    InstitutionConfig institution, {
+    bool setActive = false,
+  }) async {
+    final db = await _dbHelper.database;
+    if (setActive) {
+      await db.update('institutions', {'is_active': 0});
+    }
+    await db.insert(
+      'institutions',
+      {
+        'id': institution.id,
+        'name': institution.name,
+        'code': institution.code,
+        'address': institution.address,
+        'department': institution.department,
+        'default_pass_mark': institution.defaultPassMark,
+        'enable_dual_entry': institution.enableDualEntryForHighRisk ? 1 : 0,
+        'is_active': setActive ? 1 : 0,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  @override
+  Future<void> setActiveInstitution(String institutionId) async {
+    final db = await _dbHelper.database;
+    final batch = db.batch();
+    batch.update('institutions', {'is_active': 0});
+    batch.update(
+      'institutions',
+      {'is_active': 1},
+      where: 'id = ?',
+      whereArgs: [institutionId],
+    );
+    await batch.commit(noResult: true);
+  }
+
+  InstitutionConfig _rowToInstitution(Map<String, Object?> r) {
+    return InstitutionConfig(
+      id: r['id'] as String,
+      name: r['name'] as String,
+      code: r['code'] as String,
+      address: r['address'] as String,
+      department: (r['department'] as String?) ?? 'Computer Science',
+      defaultPassMark: (r['default_pass_mark'] as num?)?.toDouble() ?? 40.0,
+      enableDualEntryForHighRisk: (r['enable_dual_entry'] as int?) == 1,
+    );
+  }
+}
+
+/// SQLite-backed multi-college / multi-department tenancy adapter.
+class SqliteMultiInstitutionAdapter implements MultiInstitutionAdapter {
+  final LocalStorageRepository _storage;
+
+  SqliteMultiInstitutionAdapter(this._storage);
+
+  @override
+  Future<List<InstitutionConfig>> listInstitutions() =>
+      _storage.getInstitutions();
+
+  @override
+  Future<void> switchInstitution(String institutionId) =>
+      _storage.setActiveInstitution(institutionId);
 }

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
+import '../../core/widgets/top_pull_down_drawer.dart';
 import '../../data/services/ai_assistant_service.dart';
 import '../../data/services/auth_security_service.dart';
 import '../../domain/entities/reports.dart';
@@ -34,7 +35,12 @@ class ProfileSettingsScreen extends ConsumerWidget {
     return Scaffold(
       appBar: AppBar(title: Text(l10n.t('profile_title'))),
       body: ListView(
-        padding: const EdgeInsets.all(AppTheme.s16),
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s16,
+          AppTheme.s16,
+          AppTheme.s32,
+        ),
         children: [
           // 1. User Profile Header Card
           SmartCard(
@@ -61,13 +67,24 @@ class ProfileSettingsScreen extends ConsumerWidget {
                         user?.name ?? 'Staff User',
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
+                      const SizedBox(height: 2),
                       Text(
                         '${role.displayName} • ${user?.department ?? 'CSE'}',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${ws.activeInstitution?.code ?? settings.institutionCode} • ${ws.activeInstitution?.name ?? settings.institutionName}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurface.withValues(alpha: 0.6),
+                            ),
+                      ),
                     ],
                   ),
                 ),
+                const SizedBox(width: AppTheme.s8),
                 StatusPill(
                   label: role == Role.staff ? 'STAFF' : 'ADMIN',
                   color: role == Role.staff ? scheme.primary : scheme.secondary,
@@ -76,9 +93,11 @@ class ProfileSettingsScreen extends ConsumerWidget {
               ],
             ),
           ),
-          const SizedBox(height: AppTheme.s16),
 
-          // 2. Role & Access Permissions Matrix (Staff vs HOD vs Exam Cell)
+          // -----------------------------------------------------------------
+          // SECTION 1: ACCOUNT & GOVERNANCE
+          // -----------------------------------------------------------------
+          const _SettingsSectionHeader(title: 'ACCOUNT & GOVERNANCE'),
           SmartCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -99,7 +118,7 @@ class ProfileSettingsScreen extends ConsumerWidget {
                     ),
                     TextButton(
                       onPressed: () => _showRoleCheckSheet(context, ref, role),
-                      child: const Text('Check Roles'),
+                      child: const Text('Compare Roles'),
                     ),
                   ],
                 ),
@@ -141,9 +160,113 @@ class ProfileSettingsScreen extends ConsumerWidget {
               ],
             ),
           ),
-          const SizedBox(height: AppTheme.s16),
+          const SizedBox(height: AppTheme.s8),
+          SmartCard(
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.account_balance_outlined),
+                  title: const Text('College / Department Tenant'),
+                  subtitle: Text(
+                    '${ws.activeInstitution?.name ?? settings.institutionName} (${ws.activeInstitution?.code ?? settings.institutionCode})',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: Icon(
+                    perms.canApproveResults
+                        ? Icons.swap_horiz_rounded
+                        : Icons.lock_outline,
+                  ),
+                  onTap: () {
+                    if (!perms.canApproveResults) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Restricted: HOD or Exam Cell role required to switch or edit College Profile.',
+                          ),
+                        ),
+                      );
+                      return;
+                    }
+                    _showInstitutionDialog(context, ref);
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.admin_panel_settings_outlined),
+                  title: const Text('Workbook Access & Ownership'),
+                  subtitle: Text(
+                    ws.activeSheetPolicy == null
+                        ? 'Configure Edit / View Only / Restricted'
+                        : '${ws.activeSheetPolicy!.accessMode.label} • Owner: ${ws.activeSheetPolicy!.ownerName}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => showSheetAccessDialog(context, ref),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: Icon(
+                    perms.canConfigureGraceRules
+                        ? Icons.rule_folder_outlined
+                        : Icons.lock_person_outlined,
+                    color: perms.canConfigureGraceRules
+                        ? null
+                        : AppTheme.warning,
+                  ),
+                  title: Text(l10n.t('grace_rules')),
+                  subtitle: Text(
+                    perms.canConfigureGraceRules
+                        ? 'Max ${ws.graceRule.maxGracePerSubject.toStringAsFixed(0)}/subject • ${ws.graceRule.maxTotalGracePerSemester.toStringAsFixed(0)}/sem'
+                        : 'HOD / Exam Cell role required to edit',
+                  ),
+                  trailing: Icon(
+                    perms.canConfigureGraceRules
+                        ? Icons.chevron_right_rounded
+                        : Icons.lock_outline,
+                  ),
+                  onTap: () {
+                    if (!perms.canConfigureGraceRules) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Restricted: Only HOD or Exam Cell can modify college grace rules.',
+                          ),
+                        ),
+                      );
+                      return;
+                    }
+                    _showGraceDialog(context, ref);
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.history_edu_rounded),
+                  title: Text(l10n.t('audit_history')),
+                  subtitle: Text('${ws.auditEntries.length} logged changes'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => _showAuditSheet(context, ref),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.bookmarks_outlined),
+                  title: const Text('Saved Area & Table Templates'),
+                  subtitle: Text(
+                    '${ws.areaTemplates.length} area • ${ws.tableTemplates.length} table formats',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => _showTemplatesSheet(context, ref),
+                ),
+              ],
+            ),
+          ),
 
-          // 3. Appearance & Theme (White/Light, Dark, System + 5 Color Themes + Language)
+          // -----------------------------------------------------------------
+          // SECTION 2: APPEARANCE & LANGUAGE
+          // -----------------------------------------------------------------
+          const _SettingsSectionHeader(title: 'APPEARANCE & LANGUAGE'),
           SmartCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -228,12 +351,25 @@ class ProfileSettingsScreen extends ConsumerWidget {
                         ref.read(localeProvider.notifier).toggleLanguage(),
                   ),
                 ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  secondary: const Icon(Icons.text_fields_rounded),
+                  title: const Text('Large Thumb-Friendly Text'),
+                  subtitle: const Text('Boost text scale by 15% across screens'),
+                  value: settings.largeFontAccessibility,
+                  onChanged: (v) => ref
+                      .read(appSettingsProvider.notifier)
+                      .setLargeFontAccessibility(v),
+                ),
               ],
             ),
           ),
-          const SizedBox(height: AppTheme.s16),
 
-          // 4. Scanner & OCR Preferences
+          // -----------------------------------------------------------------
+          // SECTION 3: SCANNER & AI ASSISTANT
+          // -----------------------------------------------------------------
+          const _SettingsSectionHeader(title: 'SCANNER & AI ASSISTANT'),
           SmartCard(
             padding: EdgeInsets.zero,
             child: Column(
@@ -268,8 +404,10 @@ class ProfileSettingsScreen extends ConsumerWidget {
                 const Divider(height: 1),
                 SwitchListTile(
                   secondary: const Icon(Icons.center_focus_strong_outlined),
-                  title: const Text('Auto-Capture When Stable'),
-                  subtitle: const Text('Start camera with hands-free capture'),
+                  title: const Text('Auto-Capture Directly to Excel'),
+                  subtitle: const Text(
+                    'Automatically scan & save verified marks straight into Excel',
+                  ),
                   value: settings.autoCaptureDefault,
                   onChanged: (v) => ref
                       .read(appSettingsProvider.notifier)
@@ -285,32 +423,10 @@ class ProfileSettingsScreen extends ConsumerWidget {
                       .read(appSettingsProvider.notifier)
                       .setDarkHallDefault(v),
                 ),
-                const Divider(height: 1),
-                SwitchListTile(
-                  secondary: const Icon(Icons.enhanced_encryption_outlined),
-                  title: const Text('AES-256 Proof Encryption'),
-                  subtitle: const Text('Encrypt cropped booklet images on device'),
-                  value: settings.encryptProofImages,
-                  onChanged: (v) => ref
-                      .read(appSettingsProvider.notifier)
-                      .setEncryptProofImages(v),
-                ),
-                const Divider(height: 1),
-                SwitchListTile(
-                  secondary: const Icon(Icons.text_fields_rounded),
-                  title: const Text('Large Thumb-Friendly Text'),
-                  subtitle: const Text('Boost text scale by 15% across screens'),
-                  value: settings.largeFontAccessibility,
-                  onChanged: (v) => ref
-                      .read(appSettingsProvider.notifier)
-                      .setLargeFontAccessibility(v),
-                ),
               ],
             ),
           ),
-          const SizedBox(height: AppTheme.s16),
-
-          // 4B. MarkGPT AI Assistant & Cloud API Settings (ChatGPT / Gemini / Offline)
+          const SizedBox(height: AppTheme.s8),
           SmartCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -321,11 +437,11 @@ class ProfileSettingsScreen extends ConsumerWidget {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'MarkGPT AI Assistant & Cloud API',
+                        'MarkGPT AI Assistant',
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                     ),
-                    TextButton(
+                    TextButton.icon(
                       onPressed: () {
                         showModalBottomSheet(
                           context: context,
@@ -334,7 +450,8 @@ class ProfileSettingsScreen extends ConsumerWidget {
                           builder: (_) => const AiAssistantSheet(),
                         );
                       },
-                      child: const Text('Open Chat'),
+                      icon: const Icon(Icons.chat_bubble_outline, size: 16),
+                      label: const Text('Open Chat'),
                     ),
                   ],
                 ),
@@ -375,8 +492,10 @@ class ProfileSettingsScreen extends ConsumerWidget {
                   trailing: const Icon(Icons.edit_outlined),
                   onTap: () => _showAiKeyDialog(context, ref),
                 ),
+                const Divider(height: 1),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
+                  secondary: const Icon(Icons.record_voice_over_outlined),
                   title: const Text('AI Replies in Tamil (தமிழ்)'),
                   value: settings.aiReplyInTamil,
                   onChanged: (v) => ref
@@ -386,60 +505,25 @@ class ProfileSettingsScreen extends ConsumerWidget {
               ],
             ),
           ),
-          const SizedBox(height: AppTheme.s16),
 
-          // 4C. College / Institution Header & Auto-Sync Settings
+          // -----------------------------------------------------------------
+          // SECTION 4: SECURITY & PRIVACY
+          // -----------------------------------------------------------------
+          const _SettingsSectionHeader(title: 'SECURITY & PRIVACY'),
           SmartCard(
             padding: EdgeInsets.zero,
             child: Column(
               children: [
-                ListTile(
-                  leading: const Icon(Icons.account_balance_outlined),
-                  title: const Text('College / Institution Profile'),
-                  subtitle: Text(
-                    '${settings.institutionName} (${settings.institutionCode})',
-                  ),
-                  trailing: Icon(
-                    perms.canApproveResults
-                        ? Icons.edit_outlined
-                        : Icons.lock_outline,
-                  ),
-                  onTap: () {
-                    if (!perms.canApproveResults) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'Restricted: HOD or Exam Cell role required to edit College Profile.',
-                          ),
-                        ),
-                      );
-                      return;
-                    }
-                    _showInstitutionDialog(context, ref);
-                  },
-                ),
-                const Divider(height: 1),
                 SwitchListTile(
-                  secondary: const Icon(Icons.wifi_outlined),
-                  title: const Text('Auto-Sync Backup on Wi-Fi'),
-                  subtitle: const Text(
-                    'Upload queued encrypted results automatically online',
-                  ),
-                  value: settings.autoSyncOnWifi,
+                  secondary: const Icon(Icons.enhanced_encryption_outlined),
+                  title: const Text('AES-256 Proof Encryption'),
+                  subtitle: const Text('Encrypt cropped booklet images on device'),
+                  value: settings.encryptProofImages,
                   onChanged: (v) => ref
                       .read(appSettingsProvider.notifier)
-                      .setAutoSyncOnWifi(v),
+                      .setEncryptProofImages(v),
                 ),
-              ],
-            ),
-          ),
-          const SizedBox(height: AppTheme.s16),
-
-          // 5. Security & Mobile Biometrics
-          SmartCard(
-            padding: EdgeInsets.zero,
-            child: Column(
-              children: [
+                const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.lock_outline_rounded),
                   title: Text(l10n.t('security_lock')),
@@ -490,7 +574,7 @@ class ProfileSettingsScreen extends ConsumerWidget {
                 const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.phonelink_lock_rounded),
-                  title: const Text('Test Biometric / Lock App Now'),
+                  title: const Text('Lock App Now'),
                   subtitle: const Text('Preview fingerprint & PIN lock overlay'),
                   trailing: const Icon(Icons.play_arrow_rounded),
                   onTap: () {
@@ -501,9 +585,11 @@ class ProfileSettingsScreen extends ConsumerWidget {
               ],
             ),
           ),
-          const SizedBox(height: AppTheme.s16),
 
-          // 6. Cloud Backup (Google Drive / OneDrive) & Offline Sync Queue
+          // -----------------------------------------------------------------
+          // SECTION 5: CLOUD BACKUP & SYNC
+          // -----------------------------------------------------------------
+          const _SettingsSectionHeader(title: 'CLOUD BACKUP & SYNC'),
           SmartCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -551,79 +637,45 @@ class ProfileSettingsScreen extends ConsumerWidget {
                     ),
                   ],
                 ),
-              ],
-            ),
-          ),
-          const SizedBox(height: AppTheme.s16),
-
-          // 7. Templates, Grace Rules (Role-Guarded) & Audit History
-          SmartCard(
-            padding: EdgeInsets.zero,
-            child: Column(
-              children: [
-                ListTile(
-                  leading: const Icon(Icons.admin_panel_settings_outlined),
-                  title: const Text('Workbook Access & Ownership'),
-                  subtitle: Text(
-                    ws.activeSheetPolicy == null
-                        ? 'Configure Edit / View Only / Restricted'
-                        : '${ws.activeSheetPolicy!.accessMode.label} • Owner: ${ws.activeSheetPolicy!.ownerName}',
-                  ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => showSheetAccessDialog(context, ref),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.bookmarks_outlined),
-                  title: const Text('Saved Area & Table Templates'),
-                  subtitle: Text(
-                    '${ws.areaTemplates.length} area • ${ws.tableTemplates.length} table formats',
-                  ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => _showTemplatesSheet(context, ref),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: Icon(
-                    perms.canConfigureGraceRules
-                        ? Icons.rule_folder_outlined
-                        : Icons.lock_person_outlined,
-                    color: perms.canConfigureGraceRules
-                        ? null
-                        : AppTheme.warning,
-                  ),
-                  title: Text(l10n.t('grace_rules')),
-                  subtitle: Text(
-                    perms.canConfigureGraceRules
-                        ? 'Max ${ws.graceRule.maxGracePerSubject.toStringAsFixed(0)}/subject • ${ws.graceRule.maxTotalGracePerSemester.toStringAsFixed(0)}/sem'
-                        : 'HOD / Exam Cell role required to edit',
-                  ),
-                  trailing: Icon(
-                    perms.canConfigureGraceRules
-                        ? Icons.chevron_right_rounded
-                        : Icons.lock_outline,
-                  ),
-                  onTap: () {
-                    if (!perms.canConfigureGraceRules) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'Restricted: Only HOD or Exam Cell can modify college grace rules.',
-                          ),
+                const SizedBox(height: AppTheme.s8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextButton.icon(
+                        onPressed: () => _showCloudTokenDialog(
+                          context,
+                          ref,
+                          CloudProviderType.googleDrive,
                         ),
-                      );
-                      return;
-                    }
-                    _showGraceDialog(context, ref);
-                  },
+                        icon: const Icon(Icons.vpn_key_outlined, size: 16),
+                        label: const Text('Drive Token'),
+                      ),
+                    ),
+                    Expanded(
+                      child: TextButton.icon(
+                        onPressed: () => _showCloudTokenDialog(
+                          context,
+                          ref,
+                          CloudProviderType.oneDrive,
+                        ),
+                        icon: const Icon(Icons.vpn_key_outlined, size: 16),
+                        label: const Text('OneDrive Token'),
+                      ),
+                    ),
+                  ],
                 ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.history_edu_rounded),
-                  title: Text(l10n.t('audit_history')),
-                  subtitle: Text('${ws.auditEntries.length} logged changes'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => _showAuditSheet(context, ref),
+                const Divider(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  secondary: const Icon(Icons.wifi_outlined),
+                  title: const Text('Auto-Sync Backup on Wi-Fi'),
+                  subtitle: const Text(
+                    'Upload queued encrypted results automatically online',
+                  ),
+                  value: settings.autoSyncOnWifi,
+                  onChanged: (v) => ref
+                      .read(appSettingsProvider.notifier)
+                      .setAutoSyncOnWifi(v),
                 ),
               ],
             ),
@@ -659,62 +711,64 @@ class ProfileSettingsScreen extends ConsumerWidget {
     showModalBottomSheet(
       context: context,
       showDragHandle: true,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(AppTheme.s16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Role-Based Access Comparison',
-              style: Theme.of(ctx).textTheme.titleLarge,
-            ),
-            const SizedBox(height: AppTheme.s8),
-            const Text(
-              'Compare Staff vs HOD vs Exam Cell (Admin) permissions:',
-            ),
-            const SizedBox(height: AppTheme.s16),
-            ...Role.values.map((r) {
-              final p = r.permissions;
-              final isCurrent = r == activeRole;
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: SmartCard(
-                  borderColor: isCurrent
-                      ? Theme.of(ctx).colorScheme.primary
-                      : null,
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Text(
-                            r.displayName,
-                            style: Theme.of(ctx).textTheme.titleMedium,
-                          ),
-                          const Spacer(),
-                          if (isCurrent)
-                            StatusPill(
-                              label: 'ACTIVE',
-                              color: Theme.of(ctx).colorScheme.primary,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(AppTheme.s16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Role-Based Access Comparison',
+                style: Theme.of(ctx).textTheme.titleLarge,
+              ),
+              const SizedBox(height: AppTheme.s8),
+              const Text(
+                'Compare Staff vs HOD vs Exam Cell (Admin) permissions:',
+              ),
+              const SizedBox(height: AppTheme.s16),
+              ...Role.values.map((r) {
+                final p = r.permissions;
+                final isCurrent = r == activeRole;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: SmartCard(
+                    borderColor: isCurrent
+                        ? Theme.of(ctx).colorScheme.primary
+                        : null,
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Text(
+                              r.displayName,
+                              style: Theme.of(ctx).textTheme.titleMedium,
                             ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Scan: ${p.canScan ? "Yes" : "No"} • '
-                        'Approve: ${p.canApproveResults ? "Yes" : "No"} • '
-                        'Grace Rules: ${p.canConfigureGraceRules ? "Yes" : "No"} • '
-                        'Official PDF: ${p.canExportOfficialPdf ? "Yes" : "No"}',
-                        style: Theme.of(ctx).textTheme.bodySmall,
-                      ),
-                    ],
+                            const Spacer(),
+                            if (isCurrent)
+                              StatusPill(
+                                label: 'ACTIVE',
+                                color: Theme.of(ctx).colorScheme.primary,
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Scan: ${p.canScan ? "Yes" : "No"} • '
+                          'Approve: ${p.canApproveResults ? "Yes" : "No"} • '
+                          'Grace Rules: ${p.canConfigureGraceRules ? "Yes" : "No"} • '
+                          'Official PDF: ${p.canExportOfficialPdf ? "Yes" : "No"}',
+                          style: Theme.of(ctx).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              );
-            }),
-          ],
+                );
+              }),
+            ],
+          ),
         ),
       ),
     );
@@ -778,46 +832,73 @@ class ProfileSettingsScreen extends ConsumerWidget {
       text: ref.read(appSettingsProvider).aiModelName,
     );
 
-    final action = await showDialog<String>(
+    final action = await showMobileBottomSheet<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Cloud AI Key & Model'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: keyCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: 'OpenAI / Gemini API Key',
-                hintText: 'Stored encrypted in Android Keystore',
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: modelCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Model Name',
-                hintText: 'gpt-4o-mini or gemini-2.5-flash',
-              ),
-            ),
-          ],
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
         ),
-        actions: [
-          if (existing.isNotEmpty)
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, 'clear'),
-              child: const Text('Clear Key'),
-            ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, 'cancel'),
-            child: const Text('Cancel'),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Cloud AI Key & Model',
+                style: Theme.of(ctx).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: keyCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'OpenAI / Gemini API Key',
+                  hintText: 'Stored encrypted in Android Keystore',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: modelCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Model Name',
+                  hintText: 'gpt-4o-mini or gemini-2.5-flash',
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  if (existing.isNotEmpty) ...[
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, 'clear'),
+                      child: const Text(
+                        'Clear Key',
+                        style: TextStyle(color: AppTheme.danger),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(ctx, 'cancel'),
+                      child: const Text('Cancel'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton(
+                      onPressed: () => Navigator.pop(ctx, 'save'),
+                      child: const Text('Save'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, 'save'),
-            child: const Text('Save'),
-          ),
-        ],
+        ),
       ),
     );
 
@@ -845,52 +926,236 @@ class ProfileSettingsScreen extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
   ) async {
+    final ws = ref.read(workspaceProvider);
     final s = ref.read(appSettingsProvider);
-    final nameCtrl = TextEditingController(text: s.institutionName);
-    final codeCtrl = TextEditingController(text: s.institutionCode);
-    final addrCtrl = TextEditingController(text: s.institutionAddress);
+    final active = ws.activeInstitution;
+    final nameCtrl = TextEditingController(text: active?.name ?? s.institutionName);
+    final codeCtrl = TextEditingController(text: active?.code ?? s.institutionCode);
+    final deptCtrl = TextEditingController(
+      text: active?.department ?? 'Computer Science',
+    );
+    final addrCtrl = TextEditingController(
+      text: active?.address ?? s.institutionAddress,
+    );
 
-    final ok = await showDialog<bool>(
+    final action = await showMobileBottomSheet<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('College / Institution Profile'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: nameCtrl,
-              decoration: const InputDecoration(labelText: 'College Name'),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: codeCtrl,
-              decoration: const InputDecoration(labelText: 'Institution Code'),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: addrCtrl,
-              decoration: const InputDecoration(labelText: 'Address'),
-            ),
-          ],
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s8,
+            AppTheme.s16,
+            AppTheme.s24,
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Save'),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Multi-College / Tenant Switcher',
+                style: Theme.of(ctx).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 12),
+              if (ws.institutions.isNotEmpty) ...[
+                const Text(
+                  'Switch Active Institution / Campus:',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 6),
+                ...ws.institutions.map((inst) {
+                  final selected = inst.id == active?.id;
+                  return ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      selected
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_off,
+                      color: selected ? AppTheme.primary : null,
+                    ),
+                    title: Text(inst.name),
+                    subtitle: Text('${inst.code} • ${inst.department}'),
+                    onTap: () async {
+                      HapticFeedback.selectionClick();
+                      await ref
+                          .read(workspaceProvider.notifier)
+                          .switchInstitution(inst.id);
+                      if (ctx.mounted) Navigator.pop(ctx, 'switched');
+                    },
+                  );
+                }),
+                const Divider(),
+              ],
+              const Text(
+                'Update Active or Add New Tenant:',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(labelText: 'College Name'),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: codeCtrl,
+                decoration: const InputDecoration(labelText: 'Institution Code'),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: deptCtrl,
+                decoration: const InputDecoration(labelText: 'Department'),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: addrCtrl,
+                decoration: const InputDecoration(labelText: 'Address'),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  OutlinedButton(
+                    onPressed: () => Navigator.pop(ctx, 'cancel'),
+                    child: const Text('Cancel'),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(ctx, 'add_new'),
+                      child: const Text('+ Add New'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: () => Navigator.pop(ctx, 'update'),
+                      child: const Text('Save Active'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
-    if (ok == true) {
-      ref.read(appSettingsProvider.notifier).updateInstitution(
+
+    if (action == 'update') {
+      await ref.read(workspaceProvider.notifier).saveInstitutionProfile(
+            existingId: active?.id ?? 'INST-001',
             name: nameCtrl.text,
             code: codeCtrl.text,
+            department: deptCtrl.text,
             address: addrCtrl.text,
+            setActive: true,
           );
+    } else if (action == 'add_new') {
+      await ref.read(workspaceProvider.notifier).saveInstitutionProfile(
+            name: nameCtrl.text,
+            code: codeCtrl.text,
+            department: deptCtrl.text,
+            address: addrCtrl.text,
+            setActive: true,
+          );
+    }
+  }
+
+  Future<void> _showCloudTokenDialog(
+    BuildContext context,
+    WidgetRef ref,
+    CloudProviderType provider,
+  ) async {
+    final existing = await ref
+            .read(authSecurityServiceProvider)
+            .readCloudAccessToken(provider.name) ??
+        '';
+    if (!context.mounted) return;
+    final ctrl = TextEditingController(text: existing);
+    final action = await showMobileBottomSheet<String>(
+      context: context,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${provider.label} OAuth2 Token',
+                style: Theme.of(ctx).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: ctrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Bearer Access Token',
+                  hintText: 'Stored encrypted in Android Keystore',
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  if (existing.isNotEmpty) ...[
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, 'clear'),
+                      child: const Text(
+                        'Disconnect',
+                        style: TextStyle(color: AppTheme.danger),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(ctx, 'cancel'),
+                      child: const Text('Cancel'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton(
+                      onPressed: () => Navigator.pop(ctx, 'save'),
+                      child: const Text('Save Token'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (action == 'clear') {
+      await ref
+          .read(authSecurityServiceProvider)
+          .clearCloudAccessToken(provider.name);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${provider.label} OAuth token removed.')),
+        );
+      }
+    } else if (action == 'save') {
+      await ref
+          .read(authSecurityServiceProvider)
+          .saveCloudAccessToken(provider.name, ctrl.text);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.accent,
+            content: Text('${provider.label} OAuth token saved securely.'),
+          ),
+        );
+      }
     }
   }
 
@@ -904,9 +1169,10 @@ class ProfileSettingsScreen extends ConsumerWidget {
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        backgroundColor: AppTheme.accent,
+        backgroundColor:
+            summary.uploadedToCloud ? AppTheme.accent : AppTheme.primary,
         content: Text(
-          'Encrypted backup created & ${summary.syncedCount} items synced.',
+          '${summary.statusMessage} (${summary.syncedCount} synced)',
         ),
       ),
     );
@@ -914,27 +1180,55 @@ class ProfileSettingsScreen extends ConsumerWidget {
 
   Future<void> _showPinDialog(BuildContext context, WidgetRef ref) async {
     final ctrl = TextEditingController();
-    final pin = await showDialog<String>(
+    final pin = await showMobileBottomSheet<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Set New PIN'),
-        content: TextField(
-          controller: ctrl,
-          keyboardType: TextInputType.number,
-          obscureText: true,
-          maxLength: 6,
-          decoration: const InputDecoration(labelText: '4-6 digit PIN'),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Set New PIN',
+                style: Theme.of(ctx).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: ctrl,
+                autofocus: true,
+                keyboardType: TextInputType.number,
+                obscureText: true,
+                maxLength: 6,
+                decoration: const InputDecoration(labelText: '4-6 digit PIN'),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Cancel'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton(
+                      onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+                      child: const Text('Save PIN'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            child: const Text('Save PIN'),
-          ),
-        ],
+        ),
       ),
     );
     if (pin != null && pin.length >= 4) {
@@ -955,38 +1249,60 @@ class ProfileSettingsScreen extends ConsumerWidget {
     final perSemCtrl = TextEditingController(
       text: rule.maxTotalGracePerSemester.toStringAsFixed(0),
     );
-    final ok = await showDialog<bool>(
+    final ok = await showMobileBottomSheet<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Configure Grace Marks'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: perSubCtrl,
-              keyboardType: TextInputType.number,
-              decoration:
-                  const InputDecoration(labelText: 'Max Grace per Subject'),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: perSemCtrl,
-              keyboardType: TextInputType.number,
-              decoration:
-                  const InputDecoration(labelText: 'Max Grace per Semester'),
-            ),
-          ],
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Configure Grace Marks',
+                style: Theme.of(ctx).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: perSubCtrl,
+                keyboardType: TextInputType.number,
+                decoration:
+                    const InputDecoration(labelText: 'Max Grace per Subject'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: perSemCtrl,
+                keyboardType: TextInputType.number,
+                decoration:
+                    const InputDecoration(labelText: 'Max Grace per Semester'),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('Cancel'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: const Text('Save'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Save'),
-          ),
-        ],
+        ),
       ),
     );
     if (ok == true) {
@@ -1001,26 +1317,81 @@ class ProfileSettingsScreen extends ConsumerWidget {
 
   void _showAuditSheet(BuildContext context, WidgetRef ref) {
     final audits = ref.read(workspaceProvider).auditEntries;
-    showModalBottomSheet(
+    showMobileBottomSheet(
       context: context,
-      showDragHandle: true,
-      builder: (ctx) => ListView.builder(
-        padding: const EdgeInsets.all(AppTheme.s16),
-        itemCount: audits.length,
-        itemBuilder: (context, index) {
-          final a = audits[index];
-          return ListTile(
-            leading: Icon(
-              Icons.edit_note_rounded,
-              color: Theme.of(ctx).colorScheme.primary,
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppTheme.s16,
+                4,
+                AppTheme.s16,
+                AppTheme.s8,
+              ),
+              child: Text(
+                'Edit Audit History',
+                style: Theme.of(ctx).textTheme.titleLarge,
+              ),
             ),
-            title: Text(
-              '${a.registerNumber} • ${a.fieldName}: ${a.oldValue} → ${a.newValue}',
+            const Divider(height: 1),
+            if (audits.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(32),
+                child: Center(child: Text('No audit changes logged yet.')),
+              )
+            else
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.all(AppTheme.s16),
+                  itemCount: audits.length,
+                  itemBuilder: (context, index) {
+                    final a = audits[index];
+                    return ListTile(
+                      leading: Icon(
+                        Icons.edit_note_rounded,
+                        color: Theme.of(ctx).colorScheme.primary,
+                      ),
+                      title: Text(
+                        '${a.registerNumber} • ${a.fieldName}: ${a.oldValue} → ${a.newValue}',
+                      ),
+                      subtitle: Text(
+                        '${a.changedByUserName} (${a.changedByRole}) • ${a.reason}',
+                      ),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsSectionHeader extends StatelessWidget {
+  final String title;
+
+  const _SettingsSectionHeader({required this.title});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 20, 4, 8),
+      child: Text(
+        title,
+        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.9,
+              color: scheme.primary,
             ),
-            subtitle:
-                Text('${a.changedByUserName} (${a.changedByRole}) • ${a.reason}'),
-          );
-        },
       ),
     );
   }

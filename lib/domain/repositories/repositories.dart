@@ -52,6 +52,15 @@ abstract class LocalStorageRepository {
   Future<void> addNotification(AppNotification notification);
   Future<void> markAllNotificationsRead();
 
+  // Multi-institution tenancy
+  Future<List<InstitutionConfig>> getInstitutions();
+  Future<InstitutionConfig?> getActiveInstitution();
+  Future<void> saveInstitution(
+    InstitutionConfig institution, {
+    bool setActive = false,
+  });
+  Future<void> setActiveInstitution(String institutionId);
+
   // Offline Sync queue
   Future<List<SyncQueueItem>> getPendingSyncItems();
   Future<void> enqueueSyncItem(SyncQueueItem item);

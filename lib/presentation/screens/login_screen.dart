@@ -19,7 +19,7 @@ class LoginScreen extends ConsumerStatefulWidget {
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
   Role _selectedRole = Role.staff;
-  final _nameController = TextEditingController(text: 'Dr. Kavitha S');
+  final _nameController = TextEditingController();
   final _deptController = TextEditingController(text: 'Computer Science');
   final _pinController = TextEditingController(text: '1234');
   BiometricCapability? _bioCapability;
@@ -60,9 +60,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       }
     }
 
+    final resolvedName = _nameController.text.trim().isEmpty
+        ? '${_selectedRole.displayName} User'
+        : _nameController.text.trim();
     final success = await ref.read(authProvider.notifier).login(
           role: _selectedRole,
-          name: _nameController.text,
+          name: resolvedName,
           department: _deptController.text,
           pin: _pinController.text,
           skipPinViaBiometric: biometric,
@@ -126,59 +129,65 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               const SizedBox(height: AppTheme.s24),
 
               // Role Selector Cards (Flipkart/Swiggy card style)
-              Row(
-                children: Role.values.map((role) {
-                  final selected = _selectedRole == role;
-                  final icon = switch (role) {
-                    Role.staff => Icons.badge_rounded,
-                    Role.hod => Icons.supervisor_account_rounded,
-                    Role.examCell => Icons.admin_panel_settings_rounded,
-                  };
-                  return Expanded(
-                    child: Padding(
-                      padding: EdgeInsets.only(
-                        right: role != Role.examCell ? AppTheme.s8 : 0,
-                      ),
-                      child: SmartCard(
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          setState(() => _selectedRole = role);
-                        },
-                        color: selected
-                            ? scheme.primary.withValues(alpha: 0.1)
-                            : scheme.surface,
-                        borderColor:
-                            selected ? scheme.primary : scheme.outlineVariant,
-                        padding: const EdgeInsets.symmetric(
-                          vertical: 14,
-                          horizontal: 8,
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: Role.values.map((role) {
+                    final selected = _selectedRole == role;
+                    final icon = switch (role) {
+                      Role.staff => Icons.badge_rounded,
+                      Role.hod => Icons.supervisor_account_rounded,
+                      Role.examCell => Icons.admin_panel_settings_rounded,
+                    };
+                    return Expanded(
+                      child: Padding(
+                        padding: EdgeInsets.only(
+                          right: role != Role.examCell ? AppTheme.s8 : 0,
                         ),
-                        child: Column(
-                          children: [
-                            Icon(
-                              icon,
-                              color: selected
-                                  ? scheme.primary
-                                  : scheme.onSurface.withValues(alpha: 0.65),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              l10n.isTamil
-                                  ? role.displayNameTamil
-                                  : role.displayName,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13,
-                                color: selected ? scheme.primary : null,
+                        child: SmartCard(
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() => _selectedRole = role);
+                          },
+                          color: selected
+                              ? scheme.primary.withValues(alpha: 0.1)
+                              : scheme.surface,
+                          borderColor:
+                              selected ? scheme.primary : scheme.outlineVariant,
+                          padding: const EdgeInsets.symmetric(
+                            vertical: 14,
+                            horizontal: 8,
+                          ),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                icon,
+                                color: selected
+                                    ? scheme.primary
+                                    : scheme.onSurface.withValues(alpha: 0.65),
                               ),
-                            ),
-                          ],
+                              const SizedBox(height: 6),
+                              Text(
+                                l10n.isTamil
+                                    ? role.displayNameTamil
+                                    : role.displayName,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13,
+                                  color: selected ? scheme.primary : null,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                  );
-                }).toList(),
+                    );
+                  }).toList(),
+                ),
               ),
               const SizedBox(height: AppTheme.s16),
 
@@ -216,6 +225,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 controller: _nameController,
                 decoration: InputDecoration(
                   labelText: l10n.t('enter_name'),
+                  hintText: 'e.g. Faculty Name',
                   prefixIcon: const Icon(Icons.person_outline_rounded),
                 ),
               ),

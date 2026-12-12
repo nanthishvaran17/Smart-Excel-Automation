@@ -79,6 +79,7 @@ class AuthSecurityService implements AuthRepository {
   static const _sheetPoliciesKey = 'sms_sheet_access_policies_v1';
   static const _biometricEnabledKey = 'sms_biometric_lock_enabled_v1';
   static const _aiApiKeyStorageKey = 'sms_cloud_ai_api_key_v1';
+  static const _cloudOAuthTokenPrefix = 'sms_cloud_oauth_token_v1_';
 
   final FlutterSecureStorage _secureStorage;
   final LocalAuthentication _localAuth;
@@ -396,5 +397,23 @@ class AuthSecurityService implements AuthRepository {
 
   Future<void> clearAiApiKey() async {
     await _deleteSecret(_aiApiKeyStorageKey);
+  }
+
+  /// Stores an OAuth2 Bearer access token for Google Drive or OneDrive backup.
+  Future<void> saveCloudAccessToken(String providerName, String token) async {
+    final trimmed = token.trim();
+    if (trimmed.isEmpty) {
+      await _deleteSecret('$_cloudOAuthTokenPrefix$providerName');
+      return;
+    }
+    await _writeSecret('$_cloudOAuthTokenPrefix$providerName', trimmed);
+  }
+
+  Future<String?> readCloudAccessToken(String providerName) async {
+    return _readSecret('$_cloudOAuthTokenPrefix$providerName');
+  }
+
+  Future<void> clearCloudAccessToken(String providerName) async {
+    await _deleteSecret('$_cloudOAuthTokenPrefix$providerName');
   }
 }

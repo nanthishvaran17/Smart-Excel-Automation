@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
@@ -12,8 +14,73 @@ import '../../domain/entities/reports.dart';
 import '../../domain/entities/scanning.dart';
 
 /// Generates official college result PDF sheets with header, analytics summary,
-/// student mark table, and Staff / HOD / Controller of Examinations signature blocks.
+/// tamper-proof SHA-256 QR verification seal, student mark table, and
+/// Staff / HOD / Controller of Examinations signature blocks.
 class PdfReportService {
+  /// Computes a deterministic SHA-256 verification digest across institution,
+  /// session metadata, and sorted student marks for tamper detection.
+  static String computeVerificationDigest({
+    required InstitutionConfig institution,
+    required ScanSession session,
+    required List<ScanResult> results,
+  }) {
+    final sorted = [...results]
+      ..sort((a, b) => a.registerNumber.compareTo(b.registerNumber));
+    final canonical = StringBuffer()
+      ..write('${institution.code}|${session.id}|${session.subjectName}|')
+      ..write('${session.examName}|${session.targetColumn}|');
+    for (final r in sorted) {
+      canonical.write(
+        '${r.registerNumber.toUpperCase()}:${r.confirmedValue.trim()}:${r.specialStatus.code};',
+      );
+    }
+    return sha256.convert(utf8.encode(canonical.toString())).toString();
+  }
+
+  /// Builds the JSON payload encoded inside the PDF verification QR code.
+  static String buildVerificationPayload({
+    required InstitutionConfig institution,
+    required ScanSession session,
+    required List<ScanResult> results,
+  }) {
+    final digest = computeVerificationDigest(
+      institution: institution,
+      session: session,
+      results: results,
+    );
+    return jsonEncode({
+      'app': 'SmartMarkScan',
+      'inst': institution.code,
+      'session': session.id,
+      'subject': session.subjectName,
+      'col': session.targetColumn,
+      'count': results.length,
+      'sha256': digest,
+    });
+  }
+
+  /// Verifies a scanned PDF QR JSON payload against the active dataset.
+  static bool verifyPdfPayloadJson({
+    required String qrJson,
+    required InstitutionConfig institution,
+    required ScanSession session,
+    required List<ScanResult> results,
+  }) {
+    try {
+      final decoded = jsonDecode(qrJson) as Map<String, dynamic>;
+      final expected = computeVerificationDigest(
+        institution: institution,
+        session: session,
+        results: results,
+      );
+      return decoded['sha256'] == expected &&
+          decoded['inst'] == institution.code &&
+          decoded['session'] == session.id;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<Uint8List> buildResultSheetPdf({
     required InstitutionConfig institution,
     required ScanSession session,
@@ -21,6 +88,17 @@ class PdfReportService {
     required ClassAnalytics analytics,
   }) async {
     final doc = pw.Document();
+    final digest = computeVerificationDigest(
+      institution: institution,
+      session: session,
+      results: results,
+    );
+    final qrPayload = buildVerificationPayload(
+      institution: institution,
+      session: session,
+      results: results,
+    );
+    final shortSeal = digest.substring(0, 12).toUpperCase();
 
     doc.addPage(
       pw.MultiPage(
@@ -48,12 +126,12 @@ class PdfReportService {
                 ),
                 pw.SizedBox(height: 3),
                 pw.Text(
-                  '${institution.address} • Institution Code: ${institution.code}',
+                  '${institution.address} | Institution Code: ${institution.code}',
                   style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey700),
                 ),
                 pw.SizedBox(height: 6),
                 pw.Text(
-                  'OFFICIAL MARK STATEMENT • ${session.examName}',
+                  'OFFICIAL MARK STATEMENT | ${session.examName}',
                   style: pw.TextStyle(
                     fontSize: 11,
                     fontWeight: pw.FontWeight.bold,
@@ -129,14 +207,65 @@ class PdfReportService {
           ),
           pw.SizedBox(height: 36),
 
-          // Official Signatures
+          // Official Signatures + Tamper-Proof QR Seal
           pw.Row(
             mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: pw.CrossAxisAlignment.end,
             children: [
               _signatureBlock('Evaluated By (Staff)', session.staffName),
               _signatureBlock('Head of Department (HOD)', 'Verified & Approved'),
               _signatureBlock('Controller of Examinations', 'Official Seal'),
             ],
+          ),
+          pw.SizedBox(height: 20),
+          pw.Container(
+            padding: const pw.EdgeInsets.all(8),
+            decoration: pw.BoxDecoration(
+              border: pw.Border.all(color: PdfColors.grey300),
+              borderRadius: pw.BorderRadius.circular(6),
+              color: PdfColors.grey50,
+            ),
+            child: pw.Row(
+              children: [
+                pw.BarcodeWidget(
+                  barcode: pw.Barcode.qrCode(),
+                  data: qrPayload,
+                  width: 58,
+                  height: 58,
+                ),
+                pw.SizedBox(width: 10),
+                pw.Expanded(
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Text(
+                        'TAMPER-PROOF SHA-256 VERIFICATION SEAL: $shortSeal',
+                        style: pw.TextStyle(
+                          fontSize: 8.5,
+                          fontWeight: pw.FontWeight.bold,
+                          color: PdfColors.indigo900,
+                        ),
+                      ),
+                      pw.SizedBox(height: 2),
+                      pw.Text(
+                        'Scan QR inside Smart Mark Scan to verify mark integrity offline against ${institution.code} (${session.id}).',
+                        style: const pw.TextStyle(
+                          fontSize: 7.5,
+                          color: PdfColors.grey700,
+                        ),
+                      ),
+                      pw.Text(
+                        'Digest: $digest',
+                        style: const pw.TextStyle(
+                          fontSize: 6.5,
+                          color: PdfColors.grey600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
 import '../../core/widgets/shimmer_loader.dart';
+import '../../core/widgets/top_pull_down_drawer.dart';
 import '../../domain/entities/scanning.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
@@ -31,10 +32,14 @@ class HomeScreen extends ConsumerWidget {
           children: [
             Text(
               '${l10n.t('greeting')} ${auth.user?.name ?? 'Staff'}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.titleLarge,
             ),
             Text(
               '${auth.user?.role.displayName ?? 'Staff'} • ${auth.user?.department ?? 'CSE'} • Offline Ready',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: scheme.onSurface.withValues(alpha: 0.65),
                   ),
@@ -209,7 +214,7 @@ class HomeScreen extends ConsumerWidget {
               const ShimmerLoader(height: 110)
             else
               SizedBox(
-                height: 126,
+                height: 142,
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   itemCount: workspace.sessions.length,
@@ -267,9 +272,13 @@ class HomeScreen extends ConsumerWidget {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  l10n.t('recent_sessions'),
-                  style: Theme.of(context).textTheme.titleLarge,
+                Expanded(
+                  child: Text(
+                    l10n.t('recent_sessions'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
                 ),
                 TextButton(
                   onPressed: () {
@@ -363,55 +372,83 @@ class HomeScreen extends ConsumerWidget {
 
   void _showNotificationsSheet(BuildContext context, WidgetRef ref) {
     final notifications = ref.read(workspaceProvider).notifications;
-    showModalBottomSheet(
+    showTopPullDownDrawer<void>(
       context: context,
-      showDragHandle: true,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(AppTheme.s16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppTheme.s16,
+              AppTheme.s8,
+              AppTheme.s8,
+              AppTheme.s8,
+            ),
+            child: Row(
               children: [
-                Text(
-                  'HOD & Exam Cell Alerts',
-                  style: Theme.of(ctx).textTheme.titleLarge,
+                const Icon(
+                  Icons.notifications_active_outlined,
+                  color: AppTheme.primary,
                 ),
-                TextButton(
-                  onPressed: () async {
-                    await ref
-                        .read(storageRepositoryProvider)
-                        .markAllNotificationsRead();
-                    await ref.read(workspaceProvider.notifier).loadAll();
-                    if (ctx.mounted) Navigator.pop(ctx);
-                  },
-                  child: const Text('Mark all read'),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'HOD & Exam Cell Alerts',
+                    style: Theme.of(ctx).textTheme.titleLarge,
+                  ),
+                ),
+                if (notifications.isNotEmpty)
+                  TextButton(
+                    onPressed: () async {
+                      HapticFeedback.selectionClick();
+                      await ref
+                          .read(storageRepositoryProvider)
+                          .markAllNotificationsRead();
+                      await ref.read(workspaceProvider.notifier).loadAll();
+                      if (ctx.mounted) Navigator.pop(ctx);
+                    },
+                    child: const Text('Mark all read'),
+                  ),
+                IconButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  icon: const Icon(Icons.close_rounded),
                 ),
               ],
             ),
-            const SizedBox(height: AppTheme.s8),
-            if (notifications.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(24),
-                child: Center(child: Text('No alerts yet.')),
-              )
-            else
-              ...notifications.take(5).map(
-                    (n) => ListTile(
-                      leading: Icon(
-                        n.isRead
-                            ? Icons.mark_email_read_outlined
-                            : Icons.notifications_active_rounded,
-                        color: n.isRead ? Colors.grey : AppTheme.primary,
-                      ),
-                      title: Text(n.title),
-                      subtitle: Text(n.body),
+          ),
+          const Divider(height: 1),
+          if (notifications.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(28),
+              child: Center(child: Text('No alerts yet.')),
+            )
+          else
+            Flexible(
+              child: ListView.separated(
+                shrinkWrap: true,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppTheme.s8,
+                  vertical: AppTheme.s8,
+                ),
+                itemCount: notifications.length,
+                separatorBuilder: (_, __) => const Divider(height: 1),
+                itemBuilder: (_, idx) {
+                  final n = notifications[idx];
+                  return ListTile(
+                    leading: Icon(
+                      n.isRead
+                          ? Icons.mark_email_read_outlined
+                          : Icons.notifications_active_rounded,
+                      color: n.isRead ? Colors.grey : AppTheme.primary,
                     ),
-                  ),
-          ],
-        ),
+                    title: Text(n.title),
+                    subtitle: Text(n.body),
+                  );
+                },
+              ),
+            ),
+        ],
       ),
     );
   }

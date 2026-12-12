@@ -144,17 +144,19 @@ class _SplashOnboardingScreenState
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  SegmentedButton<String>(
-                    segments: const [
-                      ButtonSegment(value: 'en', label: Text('English')),
-                      ButtonSegment(value: 'ta', label: Text('தமிழ்')),
-                    ],
-                    selected: {locale.languageCode},
-                    onSelectionChanged: (val) {
-                      ref
-                          .read(localeProvider.notifier)
-                          .setLocale(Locale(val.first));
-                    },
+                  Flexible(
+                    child: SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(value: 'en', label: Text('English')),
+                        ButtonSegment(value: 'ta', label: Text('தமிழ்')),
+                      ],
+                      selected: {locale.languageCode},
+                      onSelectionChanged: (val) {
+                        ref
+                            .read(localeProvider.notifier)
+                            .setLocale(Locale(val.first));
+                      },
+                    ),
                   ),
                   TextButton(
                     onPressed: _finishOnboarding,

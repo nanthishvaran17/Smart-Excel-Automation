@@ -1,9 +1,13 @@
-import 'package:file_picker/file_picker.dart';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
+import '../../core/widgets/top_pull_down_drawer.dart';
+import '../../data/services/excel_service.dart';
 import '../../data/services/google_sheets_service.dart';
 import '../../domain/entities/academic.dart';
 import '../../domain/entities/governance.dart';
@@ -11,7 +15,9 @@ import '../../domain/entities/scanning.dart';
 import '../../domain/entities/templates.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
+import '../widgets/excel_preview_sheet.dart';
 import '../widgets/sheet_access_dialog.dart';
+import 'template_designer_screen.dart';
 
 class SetupScreen extends ConsumerStatefulWidget {
   final ScanMode? initialMode;
@@ -29,6 +35,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
   String _selectedColumn = 'C';
   ColumnValueType _valueType = ColumnValueType.number;
   bool _isDualEntrySecondPass = false;
+  bool _isLoadingExcel = false;
   String? _excelPath;
   String _sheetName = 'Marks';
 
@@ -44,21 +51,21 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
   }
 
   Future<void> _pickNormalExcelFile() async {
-    await ref.read(permissionServiceProvider).ensureStoragePermission();
-    final picked = await FilePicker.pickFile(
-      type: FileType.custom,
-      allowedExtensions: const ['xlsx'],
-    );
-    if (picked != null && picked.path != null) {
-      final path = picked.path!;
-      await ref.read(workspaceProvider.notifier).disconnectGoogleSheet();
-      await ref.read(workspaceProvider.notifier).loadWorkbookFromPath(path);
-      if (!mounted) return;
-      final preview = ref.read(workspaceProvider).excelPreview;
-      setState(() {
-        _excelPath = path;
-        _sheetName = preview?.activeSheet ?? 'Marks';
-      });
+    if (_isLoadingExcel) return;
+    setState(() => _isLoadingExcel = true);
+    try {
+      final preview = await pickAndUploadExcelWorkbook(context, ref);
+      if (preview != null && mounted) {
+        setState(() {
+          _excelPath = preview.filePath;
+          _sheetName = preview.activeSheet;
+          if (preview.suggestedMarkColumnLetter != null) {
+            _selectedColumn = preview.suggestedMarkColumnLetter!;
+          }
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _isLoadingExcel = false);
     }
   }
 
@@ -66,146 +73,171 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
     final l10n = AppLocalizations.of(context);
     final googleCfg = ref.read(workspaceProvider).googleExcelConfig;
 
-    final choice = await showDialog<String>(
+    final choice = await showMobileBottomSheet<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Row(
-          children: [
-            const Icon(Icons.table_view_rounded, color: AppTheme.primary),
-            const SizedBox(width: 10),
-            Expanded(child: Text(l10n.t('choose_excel_source'))),
-          ],
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              l10n.t('excel_source_prompt'),
-              style: Theme.of(ctx).textTheme.bodyMedium,
-            ),
-            const SizedBox(height: AppTheme.s16),
-            SmartCard(
-              onTap: () => Navigator.pop(ctx, 'normal'),
-              padding: const EdgeInsets.all(12),
-              child: Row(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
                 children: [
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: AppTheme.primary.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Icon(
-                      Icons.folder_open_rounded,
-                      color: AppTheme.primary,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
+                  const Icon(Icons.table_view_rounded, color: AppTheme.primary),
+                  const SizedBox(width: 10),
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          l10n.t('normal_excel'),
-                          style: Theme.of(ctx).textTheme.titleMedium,
-                        ),
-                        Text(
-                          l10n.t('normal_excel_sub'),
-                          style: Theme.of(ctx).textTheme.bodySmall,
-                        ),
-                      ],
+                    child: Text(
+                      l10n.t('choose_excel_source'),
+                      style: Theme.of(ctx).textTheme.titleLarge,
                     ),
                   ),
-                  const Icon(Icons.chevron_right_rounded),
                 ],
               ),
-            ),
-            const SizedBox(height: AppTheme.s8),
-            SmartCard(
-              borderColor: AppTheme.accent.withValues(alpha: 0.6),
-              onTap: () => Navigator.pop(ctx, 'google'),
-              padding: const EdgeInsets.all(12),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: AppTheme.accent.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Icon(
-                      Icons.cloud_sync_rounded,
-                      color: AppTheme.accent,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          l10n.t('google_excel'),
-                          style: Theme.of(ctx).textTheme.titleMedium,
-                        ),
-                        Text(
-                          googleCfg != null
-                              ? 'Connected: ${googleCfg.googleEmail}'
-                              : l10n.t('google_excel_sub'),
-                          style: Theme.of(ctx).textTheme.bodySmall,
-                        ),
-                      ],
-                    ),
-                  ),
-                  const Icon(Icons.chevron_right_rounded),
-                ],
+              const SizedBox(height: 6),
+              Text(
+                l10n.t('excel_source_prompt'),
+                style: Theme.of(ctx).textTheme.bodyMedium,
               ),
-            ),
-            const SizedBox(height: AppTheme.s8),
-            SmartCard(
-              onTap: () => Navigator.pop(ctx, 'sample'),
-              padding: const EdgeInsets.all(12),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF7C3AED).withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(12),
+              const SizedBox(height: AppTheme.s16),
+              SmartCard(
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  Navigator.pop(ctx, 'normal');
+                },
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppTheme.primary.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(
+                        Icons.folder_open_rounded,
+                        color: AppTheme.primary,
+                      ),
                     ),
-                    child: const Icon(
-                      Icons.table_chart_outlined,
-                      color: Color(0xFF7C3AED),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            l10n.t('normal_excel'),
+                            style: Theme.of(ctx).textTheme.titleMedium,
+                          ),
+                          Text(
+                            l10n.t('normal_excel_sub'),
+                            style: Theme.of(ctx).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          l10n.t('create_sample_excel'),
-                          style: Theme.of(ctx).textTheme.titleMedium,
-                        ),
-                        Text(
-                          'Generate offline demo sheet (CS301)',
-                          style: Theme.of(ctx).textTheme.bodySmall,
-                        ),
-                      ],
-                    ),
-                  ),
-                  const Icon(Icons.chevron_right_rounded),
-                ],
+                    const Icon(Icons.chevron_right_rounded),
+                  ],
+                ),
               ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
+              const SizedBox(height: AppTheme.s8),
+              SmartCard(
+                borderColor: AppTheme.accent.withValues(alpha: 0.6),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  Navigator.pop(ctx, 'google');
+                },
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppTheme.accent.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(
+                        Icons.cloud_sync_rounded,
+                        color: AppTheme.accent,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            l10n.t('google_excel'),
+                            style: Theme.of(ctx).textTheme.titleMedium,
+                          ),
+                          Text(
+                            googleCfg != null
+                                ? 'Connected: ${googleCfg.googleEmail}'
+                                : l10n.t('google_excel_sub'),
+                            style: Theme.of(ctx).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right_rounded),
+                  ],
+                ),
+              ),
+              const SizedBox(height: AppTheme.s8),
+              SmartCard(
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  Navigator.pop(ctx, 'sample');
+                },
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF7C3AED).withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(
+                        Icons.table_chart_outlined,
+                        color: Color(0xFF7C3AED),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            l10n.t('create_sample_excel'),
+                            style: Theme.of(ctx).textTheme.titleMedium,
+                          ),
+                          Text(
+                            'Generate 1-row sample Excel (24CS001)',
+                            style: Theme.of(ctx).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right_rounded),
+                  ],
+                ),
+              ),
+              const SizedBox(height: AppTheme.s16),
+              SizedBox(
+                width: double.infinity,
+                child: TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Cancel'),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
 
@@ -241,9 +273,10 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
     bool allowOfflineMirror = false;
     bool isBusy = false;
 
-    await showDialog<void>(
+    await showMobileBottomSheet<void>(
       context: context,
-      barrierDismissible: false,
+      isDismissible: false,
+      enableDrag: false,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
           Future<void> connectCloud() async {
@@ -328,19 +361,38 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
             }
           }
 
-          return AlertDialog(
-            title: const Row(
-              children: [
-                Icon(Icons.cloud_sync_rounded, color: AppTheme.accent),
-                SizedBox(width: 8),
-                Expanded(child: Text('Connect Google Account Excel')),
-              ],
+          return ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.86,
             ),
-            content: SingleChildScrollView(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(
+                AppTheme.s16,
+                AppTheme.s8,
+                AppTheme.s16,
+                AppTheme.s24,
+              ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.cloud_sync_rounded, color: AppTheme.accent),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Connect Google Account Excel',
+                          style: Theme.of(ctx).textTheme.titleLarge,
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: isBusy ? null : () => Navigator.pop(ctx),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
                   Text(
                     'Enter your Google account email and the Google Sheet link or ID. '
                     'Public/shared sheets download directly; private sheets can use an OAuth token or offline mirror.',
@@ -440,44 +492,55 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                       ),
                     ),
                   ],
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      if (existing != null) ...[
+                        TextButton(
+                          onPressed: isBusy
+                              ? null
+                              : () async {
+                                  await ref
+                                      .read(workspaceProvider.notifier)
+                                      .disconnectGoogleSheet();
+                                  if (ctx.mounted) Navigator.pop(ctx);
+                                },
+                          child: const Text(
+                            'Disconnect',
+                            style: TextStyle(color: AppTheme.danger),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: isBusy ? null : () => Navigator.pop(ctx),
+                          child: const Text('Cancel'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: 2,
+                        child: FilledButton.icon(
+                          onPressed: isBusy ? null : connectCloud,
+                          icon: isBusy
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(Icons.cloud_download_rounded),
+                          label: Text(isBusy ? 'Connecting...' : 'Connect & Load'),
+                        ),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
-            actions: [
-              if (existing != null)
-                TextButton(
-                  onPressed: isBusy
-                      ? null
-                      : () async {
-                          await ref
-                              .read(workspaceProvider.notifier)
-                              .disconnectGoogleSheet();
-                          if (ctx.mounted) Navigator.pop(ctx);
-                        },
-                  child: const Text(
-                    'Disconnect',
-                    style: TextStyle(color: AppTheme.danger),
-                  ),
-                ),
-              TextButton(
-                onPressed: isBusy ? null : () => Navigator.pop(ctx),
-                child: const Text('Cancel'),
-              ),
-              FilledButton.icon(
-                onPressed: isBusy ? null : connectCloud,
-                icon: isBusy
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Icon(Icons.cloud_download_rounded),
-                label: Text(isBusy ? 'Connecting...' : 'Connect & Load'),
-              ),
-            ],
           );
         },
       ),
@@ -533,24 +596,49 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
     final ctrl = TextEditingController(
       text: '${_selectedSubject?.code ?? 'SUB'} Col $_selectedColumn',
     );
-    final name = await showDialog<String>(
+    final name = await showMobileBottomSheet<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Save Area & Column Template'),
-        content: TextField(
-          controller: ctrl,
-          decoration: const InputDecoration(labelText: 'Template Name'),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            child: const Text('Save'),
-          ),
-        ],
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Save Area & Column Template',
+              style: Theme.of(ctx).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              decoration: const InputDecoration(labelText: 'Template Name'),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Cancel'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+                    child: const Text('Save'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
     if (name != null && name.isNotEmpty) {
@@ -634,11 +722,24 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                   const SizedBox(height: AppTheme.s8),
                 ],
                 if (preview != null) ...[
-                  StatusPill(
-                    label:
-                        '${preview.fileName} • ${preview.registerToRowIndex.length} students matched',
-                    color: AppTheme.accent,
-                    icon: Icons.check_circle_outline,
+                  Row(
+                    children: [
+                      Expanded(
+                        child: StatusPill(
+                          label:
+                              '${preview.fileName} • ${preview.registerToRowIndex.length} students matched',
+                          color: AppTheme.accent,
+                          icon: Icons.check_circle_outline,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      TextButton.icon(
+                        onPressed: () =>
+                            showExcelWorkbookPreviewSheet(context, preview),
+                        icon: const Icon(Icons.visibility_outlined, size: 18),
+                        label: const Text('Preview'),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: AppTheme.s8),
                 ],
@@ -666,26 +767,52 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                   const SizedBox(height: AppTheme.s8),
                 ],
                 if (preview != null && preview.sheetNames.length > 1) ...[
-                  DropdownButtonFormField<String>(
-                    initialValue: preview.sheetNames.contains(_sheetName)
+                  MobilePickerField(
+                    label: 'Worksheet Tab',
+                    prefixIcon: Icons.tab_outlined,
+                    valueText: preview.sheetNames.contains(_sheetName)
                         ? _sheetName
                         : preview.sheetNames.first,
-                    decoration: const InputDecoration(
-                      labelText: 'Worksheet Tab',
-                      prefixIcon: Icon(Icons.tab_outlined),
-                    ),
-                    items: preview.sheetNames
-                        .map(
-                          (s) => DropdownMenuItem(value: s, child: Text(s)),
-                        )
-                        .toList(),
-                    onChanged: (sheet) async {
-                      if (sheet == null) return;
-                      setState(() => _sheetName = sheet);
-                      if (_excelPath != null) {
-                        await ref
-                            .read(workspaceProvider.notifier)
-                            .loadWorkbookFromPath(_excelPath!);
+                    onTap: () async {
+                      final sheet = await showMobilePickerSheet<String>(
+                        context: context,
+                        title: 'Select Worksheet Tab',
+                        headerIcon: Icons.tab_outlined,
+                        selectedValue: _sheetName,
+                        options: preview.sheetNames
+                            .map(
+                              (s) => MobilePickerOption<String>(
+                                value: s,
+                                label: s,
+                              ),
+                            )
+                            .toList(),
+                      );
+                      if (sheet == null || !mounted) return;
+                      setState(() {
+                        _sheetName = sheet;
+                        _isLoadingExcel = true;
+                      });
+                      try {
+                        if (_excelPath != null) {
+                          final updated = await ref
+                              .read(workspaceProvider.notifier)
+                              .loadWorkbookFromPath(
+                                _excelPath!,
+                                preferredSheet: sheet,
+                              );
+                          if (mounted) {
+                            setState(() {
+                              _sheetName = updated.activeSheet;
+                              if (updated.suggestedMarkColumnLetter != null) {
+                                _selectedColumn =
+                                    updated.suggestedMarkColumnLetter!;
+                              }
+                            });
+                          }
+                        }
+                      } finally {
+                        if (mounted) setState(() => _isLoadingExcel = false);
                       }
                     },
                   ),
@@ -704,9 +831,22 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                   children: [
                     Expanded(
                       child: OutlinedButton.icon(
-                        onPressed: _pickNormalExcelFile,
-                        icon: const Icon(Icons.upload_file_rounded),
-                        label: const Text('Local .xlsx'),
+                        onPressed:
+                            _isLoadingExcel ? null : _pickNormalExcelFile,
+                        icon: _isLoadingExcel
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.upload_file_rounded),
+                        label: Text(
+                          _isLoadingExcel ? 'Loading...' : 'Local .xlsx / .csv',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     ),
                     const SizedBox(width: AppTheme.s8),
@@ -734,56 +874,87 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: AppTheme.s8),
-                SegmentedButton<ScanMode>(
-                  segments: const [
-                    ButtonSegment(
-                      value: ScanMode.booklet,
-                      label: Text('Booklet'),
-                      icon: Icon(Icons.menu_book_rounded),
-                    ),
-                    ButtonSegment(
-                      value: ScanMode.table,
-                      label: Text('Table'),
-                      icon: Icon(Icons.grid_on_rounded),
-                    ),
-                    ButtonSegment(
-                      value: ScanMode.singleValue,
-                      label: Text('Single'),
-                      icon: Icon(Icons.pin_rounded),
-                    ),
-                  ],
-                  selected: {_mode},
-                  onSelectionChanged: (v) => setState(() => _mode = v.first),
+                SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<ScanMode>(
+                    segments: const [
+                      ButtonSegment(
+                        value: ScanMode.booklet,
+                        label: Text('Booklet'),
+                        icon: Icon(Icons.menu_book_rounded),
+                      ),
+                      ButtonSegment(
+                        value: ScanMode.table,
+                        label: Text('Table'),
+                        icon: Icon(Icons.grid_on_rounded),
+                      ),
+                      ButtonSegment(
+                        value: ScanMode.singleValue,
+                        label: Text('Single'),
+                        icon: Icon(Icons.pin_rounded),
+                      ),
+                    ],
+                    selected: {_mode},
+                    onSelectionChanged: (v) {
+                      HapticFeedback.selectionClick();
+                      setState(() => _mode = v.first);
+                    },
+                  ),
                 ),
                 const SizedBox(height: AppTheme.s16),
-                DropdownButtonFormField<Subject>(
-                  initialValue: _selectedSubject,
-                  isExpanded: true,
-                  decoration: InputDecoration(labelText: l10n.t('select_subject')),
-                  items: ws.subjects
-                      .map(
-                        (s) => DropdownMenuItem(
-                          value: s,
-                          child: Text('${s.code} - ${s.name}'),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (s) => setState(() => _selectedSubject = s),
+                MobilePickerField(
+                  label: l10n.t('select_subject'),
+                  prefixIcon: Icons.book_outlined,
+                  valueText: _selectedSubject != null
+                      ? '${_selectedSubject!.code} - ${_selectedSubject!.name}'
+                      : 'Choose Subject',
+                  onTap: () async {
+                    final s = await showMobilePickerSheet<Subject>(
+                      context: context,
+                      title: l10n.t('select_subject'),
+                      headerIcon: Icons.book_outlined,
+                      selectedValue: _selectedSubject,
+                      options: ws.subjects
+                          .map(
+                            (sub) => MobilePickerOption<Subject>(
+                              value: sub,
+                              label: '${sub.code} - ${sub.name}',
+                              subtitle:
+                                  'Max ${sub.maxMarks.toInt()} • Pass ${sub.passMarks.toInt()}',
+                            ),
+                          )
+                          .toList(),
+                    );
+                    if (s != null && mounted) {
+                      setState(() => _selectedSubject = s);
+                    }
+                  },
                 ),
                 const SizedBox(height: AppTheme.s16),
-                DropdownButtonFormField<Exam>(
-                  initialValue: _selectedExam,
-                  isExpanded: true,
-                  decoration: InputDecoration(labelText: l10n.t('select_exam')),
-                  items: ws.exams
-                      .map(
-                        (e) => DropdownMenuItem(
-                          value: e,
-                          child: Text(e.name),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (e) => setState(() => _selectedExam = e),
+                MobilePickerField(
+                  label: l10n.t('select_exam'),
+                  prefixIcon: Icons.event_note_outlined,
+                  valueText: _selectedExam?.name ?? 'Choose Exam',
+                  onTap: () async {
+                    final e = await showMobilePickerSheet<Exam>(
+                      context: context,
+                      title: l10n.t('select_exam'),
+                      headerIcon: Icons.event_note_outlined,
+                      selectedValue: _selectedExam,
+                      options: ws.exams
+                          .map(
+                            (ex) => MobilePickerOption<Exam>(
+                              value: ex,
+                              label: ex.name,
+                              subtitle: '${ex.examType} • ${ex.academicYear}',
+                            ),
+                          )
+                          .toList(),
+                    );
+                    if (e != null && mounted) {
+                      setState(() => _selectedExam = e);
+                    }
+                  },
                 ),
               ],
             ),
@@ -798,54 +969,61 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                 Row(
                   children: [
                     Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: _selectedColumn,
-                        isExpanded: true,
-                        decoration: InputDecoration(
-                          labelText: l10n.t('select_column'),
-                        ),
-                        items: List.generate(26, (idx) {
-                          final col = String.fromCharCode(65 + idx);
-                          final header = (preview != null && idx < preview.headers.length)
-                              ? preview.headers[idx].trim()
-                              : '';
-                          final label = header.isEmpty
-                              ? 'Column $col'
-                              : 'Col $col • $header';
-                          return DropdownMenuItem(
-                            value: col,
-                            child: Text(
-                              label,
-                              overflow: TextOverflow.ellipsis,
+                      child: MobilePickerField(
+                        label: l10n.t('select_column'),
+                        valueText: 'Col $_selectedColumn',
+                        onTap: () async {
+                          final v = await showMobilePickerSheet<String>(
+                            context: context,
+                            title: l10n.t('select_column'),
+                            headerIcon: Icons.view_column_outlined,
+                            selectedValue: _selectedColumn,
+                            options: List.generate(
+                              math.max(26, preview?.headers.length ?? 26),
+                              (idx) {
+                                final col = ExcelService.indexToColumnLetter(idx);
+                                final header = (preview != null &&
+                                        idx < preview.headers.length)
+                                    ? preview.headers[idx].trim()
+                                    : '';
+                                return MobilePickerOption<String>(
+                                  value: col,
+                                  label: header.isEmpty
+                                      ? 'Column $col'
+                                      : 'Col $col • $header',
+                                );
+                              },
                             ),
                           );
-                        }),
-                        onChanged: (v) {
-                          if (v != null) setState(() => _selectedColumn = v);
+                          if (v != null && mounted) {
+                            setState(() => _selectedColumn = v);
+                          }
                         },
                       ),
                     ),
                     const SizedBox(width: AppTheme.s8),
                     Expanded(
-                      child: DropdownButtonFormField<ColumnValueType>(
-                        initialValue: _valueType,
-                        isExpanded: true,
-                        decoration: InputDecoration(
-                          labelText: l10n.t('value_type'),
-                        ),
-                        items: ColumnValueType.values
-                            .map(
-                              (t) => DropdownMenuItem(
-                                value: t,
-                                child: Text(
-                                  t.label,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (v) {
-                          if (v != null) setState(() => _valueType = v);
+                      child: MobilePickerField(
+                        label: l10n.t('value_type'),
+                        valueText: _valueType.label,
+                        onTap: () async {
+                          final v = await showMobilePickerSheet<ColumnValueType>(
+                            context: context,
+                            title: l10n.t('value_type'),
+                            headerIcon: Icons.tune_rounded,
+                            selectedValue: _valueType,
+                            options: ColumnValueType.values
+                                .map(
+                                  (t) => MobilePickerOption<ColumnValueType>(
+                                    value: t,
+                                    label: t.label,
+                                  ),
+                                )
+                                .toList(),
+                          );
+                          if (v != null && mounted) {
+                            setState(() => _valueType = v);
+                          }
                         },
                       ),
                     ),
@@ -897,10 +1075,41 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
             const SizedBox(height: AppTheme.s16),
           ],
 
-          OutlinedButton.icon(
-            onPressed: _saveTemplateDialog,
-            icon: const Icon(Icons.bookmark_add_outlined),
-            label: Text(l10n.t('save_as_template')),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _saveTemplateDialog,
+                  icon: const Icon(Icons.bookmark_add_outlined),
+                  label: Text(
+                    l10n.t('save_as_template'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+              const SizedBox(width: AppTheme.s8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => TemplateDesignerScreen(
+                          initialSubjectCode: _selectedSubject?.code ?? 'CS301',
+                          initialColumn: _selectedColumn,
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.crop_free_rounded),
+                  label: const Text(
+                    'Design Front-Page',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: AppTheme.s16),
           FilledButton.icon(

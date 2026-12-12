@@ -4,7 +4,7 @@ import 'package:sqflite/sqflite.dart';
 /// SQLite offline database helper for Smart Mark Scan.
 class LocalDatabase {
   static const _dbName = 'smart_mark_scan.db';
-  static const _dbVersion = 1;
+  static const _dbVersion = 2;
 
   Database? _database;
   final String? customPath;
@@ -200,8 +200,30 @@ class LocalDatabase {
             queued_at TEXT NOT NULL
           )
         ''');
+
+        await _createInstitutionsTable(db);
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await _createInstitutionsTable(db);
+        }
       },
     );
+  }
+
+  Future<void> _createInstitutionsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS institutions (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        code TEXT NOT NULL,
+        address TEXT NOT NULL,
+        department TEXT NOT NULL,
+        default_pass_mark REAL NOT NULL,
+        enable_dual_entry INTEGER NOT NULL,
+        is_active INTEGER NOT NULL
+      )
+    ''');
   }
 
   Future<void> close() async {

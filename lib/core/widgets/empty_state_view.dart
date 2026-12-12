@@ -9,6 +9,7 @@ class EmptyStateView extends StatelessWidget {
   final String subtitle;
   final String? actionLabel;
   final VoidCallback? onAction;
+  final Widget? action;
 
   const EmptyStateView({
     super.key,
@@ -17,6 +18,7 @@ class EmptyStateView extends StatelessWidget {
     required this.subtitle,
     this.actionLabel,
     this.onAction,
+    this.action,
   });
 
   @override
@@ -51,7 +53,10 @@ class EmptyStateView extends StatelessWidget {
                     color: scheme.onSurface.withValues(alpha: 0.7),
                   ),
             ),
-            if (actionLabel != null && onAction != null) ...[
+            if (action != null) ...[
+              const SizedBox(height: AppTheme.s16),
+              action!,
+            ] else if (actionLabel != null && onAction != null) ...[
               const SizedBox(height: AppTheme.s16),
               FilledButton(
                 onPressed: onAction,

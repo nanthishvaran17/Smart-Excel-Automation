@@ -52,7 +52,16 @@ class TableDetectorService {
   static DetectedTableGrid _detectGridInIsolate(Uint8List imageBytes) {
     final decoded = img.decodeImage(imageBytes);
     if (decoded == null) {
-      return defaultSampleGrid();
+      return const DetectedTableGrid(
+        rowDividers: [0.08, 0.50, 0.90],
+        colDividers: [0.06, 0.34, 0.72, 0.94],
+        cells: [
+          ['', '', ''],
+        ],
+        cellConfidences: [
+          [0.0, 0.0, 0.0],
+        ],
+      );
     }
 
     final gray = img.grayscale(decoded);
@@ -130,24 +139,16 @@ class TableDetectorService {
     );
   }
 
-  /// Provides an editable sample detected mark-sheet table for quick staff testing.
+  /// Provides one clean editable sample row for quick staff testing.
   static DetectedTableGrid defaultSampleGrid() {
     return const DetectedTableGrid(
-      rowDividers: [0.08, 0.25, 0.42, 0.59, 0.76, 0.92],
+      rowDividers: [0.08, 0.45, 0.85],
       colDividers: [0.06, 0.34, 0.72, 0.94],
       cells: [
-        ['24CS005', 'Praveen Kumar', '81'],
-        ['24CS006', 'Sangeetha R', '74'],
-        ['24CS007', 'Vikram Aditya', '91'],
-        ['24CS008', 'Nithya Sri', '67'],
-        ['24CS009', 'Harish K', '38'],
+        ['24CS001', 'Sample Student 1', '85'],
       ],
       cellConfidences: [
         [0.98, 0.97, 0.95],
-        [0.98, 0.96, 0.71], // 74 has low-confidence digit
-        [0.97, 0.95, 0.96],
-        [0.98, 0.96, 0.69], // 67 has low-confidence 7
-        [0.95, 0.92, 0.89],
       ],
     );
   }
