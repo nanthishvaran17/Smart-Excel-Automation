@@ -1,0 +1,241 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/theme/app_theme.dart';
+import '../l10n/app_localizations.dart';
+import '../providers/app_providers.dart';
+import 'login_screen.dart';
+
+class SplashOnboardingScreen extends ConsumerStatefulWidget {
+  const SplashOnboardingScreen({super.key});
+
+  @override
+  ConsumerState<SplashOnboardingScreen> createState() =>
+      _SplashOnboardingScreenState();
+}
+
+class _SplashOnboardingScreenState
+    extends ConsumerState<SplashOnboardingScreen> {
+  final PageController _pageController = PageController();
+  bool _showSplash = true;
+  int _pageIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    Future.delayed(const Duration(milliseconds: 900), () async {
+      await ref.read(authProvider.notifier).restoreSession();
+      if (!mounted) return;
+      setState(() => _showSplash = false);
+    });
+  }
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  void _finishOnboarding() {
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final locale = ref.watch(localeProvider);
+    final scheme = Theme.of(context).colorScheme;
+
+    if (_showSplash) {
+      return Scaffold(
+        backgroundColor: AppTheme.primary,
+        body: Center(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0.85, end: 1.0),
+            duration: const Duration(milliseconds: 600),
+            curve: Curves.easeOutBack,
+            builder: (context, scale, child) {
+              return Transform.scale(scale: scale, child: child);
+            },
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 92,
+                  height: 92,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(24),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.18),
+                        blurRadius: 24,
+                        offset: const Offset(0, 10),
+                      ),
+                    ],
+                  ),
+                  child: const Icon(
+                    Icons.document_scanner_rounded,
+                    size: 48,
+                    color: AppTheme.primary,
+                  ),
+                ),
+                const SizedBox(height: AppTheme.s24),
+                Text(
+                  l10n.t('app_name'),
+                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                        color: Colors.white,
+                      ),
+                ),
+                const SizedBox(height: AppTheme.s8),
+                Text(
+                  'Offline OCR • Excel Automation',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: Colors.white.withValues(alpha: 0.85),
+                      ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    final slides = [
+      (
+        Icons.crop_free_rounded,
+        l10n.t('slide1_title'),
+        l10n.t('slide1_desc'),
+        AppTheme.primary,
+      ),
+      (
+        Icons.table_chart_rounded,
+        l10n.t('slide2_title'),
+        l10n.t('slide2_desc'),
+        AppTheme.accent,
+      ),
+      (
+        Icons.verified_user_rounded,
+        l10n.t('slide3_title'),
+        l10n.t('slide3_desc'),
+        const Color(0xFF7C3AED),
+      ),
+    ];
+
+    return Scaffold(
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(AppTheme.s24),
+          child: Column(
+            children: [
+              // First-launch English / Tamil switcher + Skip
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'en', label: Text('English')),
+                      ButtonSegment(value: 'ta', label: Text('தமிழ்')),
+                    ],
+                    selected: {locale.languageCode},
+                    onSelectionChanged: (val) {
+                      ref
+                          .read(localeProvider.notifier)
+                          .setLocale(Locale(val.first));
+                    },
+                  ),
+                  TextButton(
+                    onPressed: _finishOnboarding,
+                    child: Text(l10n.t('skip')),
+                  ),
+                ],
+              ),
+              Expanded(
+                child: PageView.builder(
+                  controller: _pageController,
+                  itemCount: slides.length,
+                  onPageChanged: (i) => setState(() => _pageIndex = i),
+                  itemBuilder: (context, index) {
+                    final (icon, title, desc, color) = slides[index];
+                    return Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Container(
+                          width: 140,
+                          height: 140,
+                          decoration: BoxDecoration(
+                            color: color.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(36),
+                          ),
+                          child: Icon(icon, size: 72, color: color),
+                        ),
+                        const SizedBox(height: AppTheme.s32),
+                        Text(
+                          title,
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.headlineMedium,
+                        ),
+                        const SizedBox(height: AppTheme.s16),
+                        Text(
+                          desc,
+                          textAlign: TextAlign.center,
+                          style:
+                              Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                    fontSize: 15,
+                                    color: scheme.onSurface.withValues(alpha: 0.72),
+                                  ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+              // Page dots
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: List.generate(
+                  slides.length,
+                  (i) => AnimatedContainer(
+                    duration: const Duration(milliseconds: 220),
+                    margin: const EdgeInsets.symmetric(horizontal: 4),
+                    width: _pageIndex == i ? 24 : 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: _pageIndex == i
+                          ? scheme.primary
+                          : scheme.outlineVariant,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: AppTheme.s24),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: () {
+                    if (_pageIndex < slides.length - 1) {
+                      _pageController.nextPage(
+                        duration: const Duration(milliseconds: 280),
+                        curve: Curves.easeOutCubic,
+                      );
+                    } else {
+                      _finishOnboarding();
+                    }
+                  },
+                  child: Text(
+                    _pageIndex == slides.length - 1
+                        ? l10n.t('get_started')
+                        : l10n.t('next'),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

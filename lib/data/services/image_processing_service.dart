@@ -1,0 +1,340 @@
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:image/image.dart' as img;
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../../domain/entities/scanning.dart';
+import 'auth_security_service.dart';
+
+class ImageQualityReport {
+  final double sharpnessScore; // 0..1
+  final double brightnessScore; // 0..1
+  final double skewAngleDegrees;
+  final bool wasAutoEnhanced;
+
+  const ImageQualityReport({
+    required this.sharpnessScore,
+    required this.brightnessScore,
+    required this.skewAngleDegrees,
+    required this.wasAutoEnhanced,
+  });
+
+  bool get isLowLight => brightnessScore < 0.35;
+  bool get isBlurry => sharpnessScore < 0.30;
+}
+
+class ProcessedScanImage {
+  final Uint8List enhancedBytes;
+  final Uint8List croppedRegionBytes;
+  final NormalizedRect detectedDocumentBounds;
+  final ImageQualityReport quality;
+
+  const ProcessedScanImage({
+    required this.enhancedBytes,
+    required this.croppedRegionBytes,
+    required this.detectedDocumentBounds,
+    required this.quality,
+  });
+}
+
+/// Isolate-backed computer vision & photo-quality pipeline:
+/// auto-crop, deskew, low-light/shadow correction, blur sharpening, and encrypted proof storage.
+class ImageProcessingService {
+  final AuthSecurityService _securityService;
+
+  ImageProcessingService(this._securityService);
+
+  /// Runs heavy image enhancement & region cropping in a background isolate
+  /// so the camera preview stays at 60fps.
+  Future<ProcessedScanImage> processForOcr({
+    required Uint8List sourceBytes,
+    required NormalizedRect selectedArea,
+    bool autoFixLowLight = true,
+    bool autoSharpen = true,
+    bool autoDeskew = true,
+  }) {
+    return Isolate.run(() {
+      return _processInIsolate(
+        sourceBytes: sourceBytes,
+        selectedArea: selectedArea,
+        autoFixLowLight: autoFixLowLight,
+        autoSharpen: autoSharpen,
+        autoDeskew: autoDeskew,
+      );
+    });
+  }
+
+  static ProcessedScanImage _processInIsolate({
+    required Uint8List sourceBytes,
+    required NormalizedRect selectedArea,
+    required bool autoFixLowLight,
+    required bool autoSharpen,
+    required bool autoDeskew,
+  }) {
+    final decoded = img.decodeImage(sourceBytes);
+    if (decoded == null) {
+      throw ArgumentError('Unable to decode captured image bytes.');
+    }
+
+    // 1. Estimate brightness & sharpness before enhancement
+    final brightness = _estimateBrightness(decoded);
+    final sharpness = _estimateSharpness(decoded);
+    final skew = autoDeskew ? _estimateSkewDegrees(decoded) : 0.0;
+
+    var working = decoded;
+
+    // 2. Deskew small tilt angles (-12..+12 deg)
+    if (autoDeskew && skew.abs() > 0.6 && skew.abs() <= 15.0) {
+      working = img.copyRotate(working, angle: -skew);
+    }
+
+    // 3. Auto-fix low light & shadow unevenness
+    var enhanced = false;
+    if (autoFixLowLight && brightness < 0.45) {
+      working = img.adjustColor(
+        working,
+        brightness: 1.22,
+        contrast: 1.25,
+        gamma: 0.82,
+      );
+      enhanced = true;
+    } else {
+      working = img.adjustColor(working, contrast: 1.12);
+      enhanced = true;
+    }
+
+    // 4. Sharpen mildly blurry captures (3x3 unsharp kernel)
+    if (autoSharpen && sharpness < 0.55) {
+      working = img.convolution(
+        working,
+        filter: [
+          0, -1, 0,
+          -1, 5, -1,
+          0, -1, 0,
+        ],
+      );
+      enhanced = true;
+    }
+
+    // 5. Auto-detect booklet document boundary via edge energy projection
+    final docBounds = _detectDocumentBounds(working);
+
+    // 6. Crop exact selected area for OCR and proof archive
+    final cropX =
+        (selectedArea.left * working.width).round().clamp(0, working.width - 2);
+    final cropY =
+        (selectedArea.top * working.height).round().clamp(0, working.height - 2);
+    final cropW = (selectedArea.width * working.width)
+        .round()
+        .clamp(2, working.width - cropX);
+    final cropH = (selectedArea.height * working.height)
+        .round()
+        .clamp(2, working.height - cropY);
+
+    final cropped = img.copyCrop(
+      working,
+      x: cropX,
+      y: cropY,
+      width: cropW,
+      height: cropH,
+    );
+
+    final enhancedJpg = Uint8List.fromList(img.encodeJpg(working, quality: 92));
+    final croppedJpg = Uint8List.fromList(img.encodeJpg(cropped, quality: 94));
+
+    return ProcessedScanImage(
+      enhancedBytes: enhancedJpg,
+      croppedRegionBytes: croppedJpg,
+      detectedDocumentBounds: docBounds,
+      quality: ImageQualityReport(
+        sharpnessScore: sharpness,
+        brightnessScore: brightness,
+        skewAngleDegrees: skew,
+        wasAutoEnhanced: enhanced,
+      ),
+    );
+  }
+
+  /// Generates a clean synthetic booklet sample PNG in memory for offline/emulator testing.
+  static Uint8List generateSampleBookletImage({
+    required String registerNumber,
+    required String markText,
+  }) {
+    final canvas = img.Image(width: 800, height: 1000);
+    img.fill(canvas, color: img.ColorRgb8(248, 249, 252));
+    // Outer booklet border
+    img.drawRect(
+      canvas,
+      x1: 40,
+      y1: 40,
+      x2: 760,
+      y2: 960,
+      color: img.ColorRgb8(30, 58, 138),
+      thickness: 4,
+    );
+    // Mark box region matching NormalizedRect.defaultBookletBox
+    img.drawRect(
+      canvas,
+      x1: 112,
+      y1: 340,
+      x2: 688,
+      y2: 560,
+      color: img.ColorRgb8(15, 23, 42),
+      thickness: 3,
+    );
+    img.drawString(
+      canvas,
+      'REG: $registerNumber',
+      font: img.arial24,
+      x: 130,
+      y: 160,
+      color: img.ColorRgb8(15, 23, 42),
+    );
+    img.drawString(
+      canvas,
+      'TOTAL MARK: $markText',
+      font: img.arial48,
+      x: 160,
+      y: 420,
+      color: img.ColorRgb8(15, 23, 42),
+    );
+    return Uint8List.fromList(img.encodePng(canvas));
+  }
+
+  /// Saves cropped proof image on-device (AES-256 encrypted `.enc` + optional preview).
+  Future<String> saveProofImage({
+    required Uint8List croppedBytes,
+    required String sessionId,
+    required String registerNumber,
+    bool encryptProof = true,
+  }) async {
+    final dir = await getApplicationDocumentsDirectory();
+    final proofDir = Directory(p.join(dir.path, 'proofs', sessionId));
+    if (!await proofDir.exists()) {
+      await proofDir.create(recursive: true);
+    }
+    final safeReg = registerNumber.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+
+    if (encryptProof) {
+      final cipherBytes = await _securityService.encryptBytes(croppedBytes);
+      final file = File(p.join(proofDir.path, '${safeReg}_$stamp.jpg.enc'));
+      await file.writeAsBytes(cipherBytes, flush: true);
+      return file.path;
+    } else {
+      final file = File(p.join(proofDir.path, '${safeReg}_$stamp.jpg'));
+      await file.writeAsBytes(croppedBytes, flush: true);
+      return file.path;
+    }
+  }
+
+  /// Loads and decrypts an encrypted proof image for preview in Files/Search.
+  Future<Uint8List?> loadProofImage(String path) async {
+    if (path.isEmpty) return null;
+    final file = File(path);
+    if (!await file.exists()) return null;
+    final raw = await file.readAsBytes();
+    if (path.endsWith('.enc')) {
+      return _securityService.decryptBytes(raw);
+    }
+    return raw;
+  }
+
+  static double _estimateBrightness(img.Image image) {
+    final stepX = math.max(1, image.width ~/ 32);
+    final stepY = math.max(1, image.height ~/ 32);
+    var totalLuma = 0.0;
+    var count = 0;
+    for (var y = 0; y < image.height; y += stepY) {
+      for (var x = 0; x < image.width; x += stepX) {
+        final pixel = image.getPixel(x, y);
+        totalLuma += (0.299 * pixel.r + 0.587 * pixel.g + 0.114 * pixel.b) / 255.0;
+        count++;
+      }
+    }
+    return count == 0 ? 0.5 : (totalLuma / count).clamp(0.0, 1.0);
+  }
+
+  static double _estimateSharpness(img.Image image) {
+    final stepX = math.max(2, image.width ~/ 48);
+    final stepY = math.max(2, image.height ~/ 48);
+    var gradSum = 0.0;
+    var count = 0;
+    for (var y = stepY; y < image.height - stepY; y += stepY) {
+      for (var x = stepX; x < image.width - stepX; x += stepX) {
+        final c = image.getPixel(x, y).luminanceNormalized;
+        final rx = image.getPixel(x + 1, y).luminanceNormalized;
+        final dy = image.getPixel(x, y + 1).luminanceNormalized;
+        gradSum += (c - rx).abs() + (c - dy).abs();
+        count++;
+      }
+    }
+    if (count == 0) return 0.5;
+    return ((gradSum / count) * 6.0).clamp(0.0, 1.0);
+  }
+
+  static double _estimateSkewDegrees(img.Image image) {
+    // Lightweight gradient orientation histogram across sampled edge pixels
+    final stepX = math.max(2, image.width ~/ 40);
+    final stepY = math.max(2, image.height ~/ 40);
+    var angleAccum = 0.0;
+    var weightSum = 0.0;
+    for (var y = 2; y < image.height - 2; y += stepY) {
+      for (var x = 2; x < image.width - 2; x += stepX) {
+        final gx = image.getPixel(x + 1, y).luminanceNormalized -
+            image.getPixel(x - 1, y).luminanceNormalized;
+        final gy = image.getPixel(x, y + 1).luminanceNormalized -
+            image.getPixel(x, y - 1).luminanceNormalized;
+        final mag = math.sqrt(gx * gx + gy * gy);
+        if (mag > 0.18) {
+          var deg = math.atan2(gy, gx) * 180 / math.pi;
+          // Normalize near horizontal/vertical lines (-15..+15 deg)
+          deg = ((deg + 45) % 90) - 45;
+          if (deg.abs() <= 15) {
+            angleAccum += deg * mag;
+            weightSum += mag;
+          }
+        }
+      }
+    }
+    return weightSum == 0 ? 0.0 : (angleAccum / weightSum).clamp(-15.0, 15.0);
+  }
+
+  static NormalizedRect _detectDocumentBounds(img.Image image) {
+    // Project edge density to estimate inner paper boundary
+    final w = image.width;
+    final h = image.height;
+    var minX = w;
+    var maxX = 0;
+    var minY = h;
+    var maxY = 0;
+    final stepX = math.max(2, w ~/ 64);
+    final stepY = math.max(2, h ~/ 64);
+    for (var y = stepY; y < h - stepY; y += stepY) {
+      for (var x = stepX; x < w - stepX; x += stepX) {
+        final diff = (image.getPixel(x, y).luminanceNormalized -
+                image.getPixel(x - stepX, y).luminanceNormalized)
+            .abs();
+        if (diff > 0.14) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX <= minX || maxY <= minY) {
+      return const NormalizedRect(left: 0.05, top: 0.08, width: 0.90, height: 0.84);
+    }
+    return NormalizedRect(
+      left: (minX / w).clamp(0.02, 0.4),
+      top: (minY / h).clamp(0.02, 0.4),
+      width: ((maxX - minX) / w).clamp(0.3, 0.96),
+      height: ((maxY - minY) / h).clamp(0.3, 0.96),
+    );
+  }
+}
