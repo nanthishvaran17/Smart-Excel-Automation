@@ -1,4 +1,4 @@
-/// Academic entities: Subject, Exam, Student, Booklet, and InstitutionConfig.
+// Academic entities: Subject, Exam, Student, Booklet, and InstitutionConfig.
 
 class InstitutionConfig {
   final String id;

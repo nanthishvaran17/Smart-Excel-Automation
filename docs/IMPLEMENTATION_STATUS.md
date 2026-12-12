@@ -1,7 +1,7 @@
 # Implementation Status & Verification Checklist
 
 ## Completed Source Implementation
-- **Android & Project Configuration:** `pubspec.yaml`, `analysis_options.yaml`, `android/` Gradle Kotlin DSL (`minSdk = 24`, `FlutterFragmentActivity` for `local_auth`, Camera/Storage/Biometric permissions, ML Kit OCR & Barcode dependencies).
+- **Android & Project Configuration:** `pubspec.yaml`, `analysis_options.yaml`, `android/` Gradle Kotlin DSL (`minSdk = 24`, Gradle `9.5.0`, AGP `9.3.1`, Kotlin `2.4.20`, `FlutterFragmentActivity` for `local_auth`, Camera/Storage/Biometric permissions, ML Kit OCR & Barcode dependencies).
 - **Domain Layer (`lib/domain/`):**
   - All 14 entities (`User`, `Role`, `Subject`, `Exam`, `Student`, `Booklet`, `ScanSession`, `ScanResult`, `TableTemplate`, `AreaTemplate`, `ExcelMapping`, `AuditEntry`, `RevaluationRecord`, `GraceRule`) + `InstitutionConfig` & `ClassAnalytics`.
   - `ValidationEngine` covering all 6 column value types (`number`, `text`, `registerNo`, `date`, `attendance`, `grade`), auto-total check, duplicate detection, and dual-entry mismatch comparison.
@@ -21,12 +21,14 @@
   - English (`en`) and Tamil (`ta`) localizations (`AppLocalizations`).
   - All 10 screens + 5-tab `MainShell`.
 - **Tests (`test/`):**
-  - `validation_engine_test.dart`, `result_engine_test.dart`, `ocr_excel_security_test.dart`, `widget_ui_test.dart`.
+  - `validation_engine_test.dart`, `result_engine_test.dart`, `ocr_excel_security_test.dart`, `image_table_cv_test.dart`, `widget_ui_test.dart`.
 
-## Pending Runtime Verification (Blocked on Current Host)
-Because Windows Smart App Control (`SmartAppControlState: On`) on this machine blocks `dart.exe` (`NotSigned`) under Device Guard policy, the following runtime commands could not be executed locally and remain pending in a permitted Flutter environment:
-1. `flutter pub get`
-2. `flutter analyze`
-3. `flutter test`
-4. `flutter build apk --release`
-5. On-device / emulator screenshots & physical handwritten/low-light OCR accuracy benchmarking.
+## Verified Checks (WSL2 Ubuntu • Flutter 3.50.3 • Dart 3.14.3)
+- `flutter pub get` — resolved and fetched 161 dependencies cleanly.
+- `flutter analyze --no-fatal-infos` — **0 errors, 0 warnings** (23 `info` notices for `package:flutter/material.dart` deprecation in Flutter 3.50.3).
+- `flutter test --reporter expanded` — **18/18 tests passed**, including:
+  - Column validation (`number`, `text`, `registerNo`, `date`, `attendance`, `grade`), auto-total check, duplicate & dual-entry mismatch detection
+  - Grace marks, SGPA/CGPA, arrear detection & class analytics
+  - OCR handwriting correction, `.xlsx` decode/auto-mapping, AES-256 encryption & PIN verification
+  - Isolate low-light/tilted/blurry image enhancement & table grid detection
+  - Responsive `LoginScreen` (`360x640`, `412x915`, `800x1280`) and live English ↔ Tamil & Light ↔ Dark switching in `ProfileSettingsScreen`

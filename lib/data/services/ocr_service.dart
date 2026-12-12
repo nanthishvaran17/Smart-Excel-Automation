@@ -50,7 +50,7 @@ class OcrService {
     final scanner = DocumentScanner(options: options);
     try {
       final result = await scanner.scanDocument();
-      return result.images;
+      return result.images ?? const [];
     } finally {
       await scanner.close();
     }

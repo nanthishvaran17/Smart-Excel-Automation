@@ -176,7 +176,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   spacing: 8,
                   runSpacing: 6,
                   children: [
-                    StatusPill(
+                    const StatusPill(
                       label: 'Scan & OCR',
                       color: AppTheme.accent,
                       icon: Icons.check_circle_outline,

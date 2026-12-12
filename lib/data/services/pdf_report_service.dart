@@ -88,7 +88,7 @@ class PdfReportService {
                 _stat('Fail', '${analytics.failCount}'),
                 _stat('Absent', '${analytics.absentCount}'),
                 _stat('Avg', analytics.classAverage.toStringAsFixed(1)),
-                _stat('Topper', '${analytics.highestMark.toStringAsFixed(0)}'),
+                _stat('Topper', analytics.highestMark.toStringAsFixed(0)),
               ],
             ),
           ),

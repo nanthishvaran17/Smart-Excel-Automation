@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
@@ -489,9 +488,10 @@ class _ScanScreenState extends ConsumerState<ScanScreen> {
                     IconButton.filledTonal(
                       tooltip: 'Undo last Excel save',
                       onPressed: () async {
+                        final messenger = ScaffoldMessenger.of(context);
                         await excelSvc.undoLastWrite();
                         if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
+                          messenger.showSnackBar(
                             const SnackBar(content: Text('Undid last Excel write')),
                           );
                         }

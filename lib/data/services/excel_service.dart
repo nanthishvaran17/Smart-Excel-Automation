@@ -116,7 +116,7 @@ class ExcelService {
         TextCellValue(s.registerNumber),
         TextCellValue(s.name),
         TextCellValue(''),
-        IntCellValue(22),
+        const IntCellValue(22),
         TextCellValue(''),
         TextCellValue('P'),
       ]);

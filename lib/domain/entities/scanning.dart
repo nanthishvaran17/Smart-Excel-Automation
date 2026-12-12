@@ -1,5 +1,5 @@
-/// Scanning entities: ScanMode, ColumnValueType, ScanSession, ScanResult,
-/// DigitConfidence, and NormalizedRect.
+// Scanning entities: ScanMode, ColumnValueType, ScanSession, ScanResult,
+// DigitConfidence, and NormalizedRect.
 
 enum ScanMode {
   booklet,

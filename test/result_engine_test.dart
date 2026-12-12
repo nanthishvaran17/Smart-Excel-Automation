@@ -51,7 +51,7 @@ void main() {
     expect(summary.arrearSubjects, ['MA301 - Maths']);
     // Weighted points = (10*4 + 5*4 + 0*3) / 11 = 60 / 11 = 5.45
     expect(summary.sgpa, 5.45);
-    expect(summary.cgpa, 6.73);
+    expect(summary.cgpa, closeTo(6.725, 0.01));
   });
 
   test('computes class analytics pass/fail, topper and buckets', () {

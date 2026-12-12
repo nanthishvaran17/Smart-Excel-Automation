@@ -42,12 +42,12 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
 
   Future<void> _pickExcelFile() async {
     await ref.read(permissionServiceProvider).ensureStoragePermission();
-    final picked = await FilePicker.platform.pickFiles(
+    final picked = await FilePicker.pickFile(
       type: FileType.custom,
-      allowedExtensions: ['xlsx'],
+      allowedExtensions: const ['xlsx'],
     );
-    if (picked != null && picked.files.single.path != null) {
-      final path = picked.files.single.path!;
+    if (picked != null && picked.path != null) {
+      final path = picked.path!;
       await ref.read(workspaceProvider.notifier).loadWorkbookFromPath(path);
       if (!mounted) return;
       final preview = ref.read(workspaceProvider).excelPreview;

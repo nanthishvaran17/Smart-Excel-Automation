@@ -1,4 +1,3 @@
-import '../entities/academic.dart';
 import '../entities/governance.dart';
 import '../entities/scanning.dart';
 

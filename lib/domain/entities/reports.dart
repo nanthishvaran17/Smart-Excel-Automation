@@ -1,4 +1,4 @@
-/// Analytics, Student Result Summaries, Notifications & Cloud Sync Queue.
+// Analytics, Student Result Summaries, Notifications & Cloud Sync Queue.
 
 class ClassAnalytics {
   final int totalStudents;

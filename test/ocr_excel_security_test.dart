@@ -10,6 +10,8 @@ import 'package:smart_mark_scan/domain/entities/scanning.dart';
 import 'package:smart_mark_scan/domain/services/validation_engine.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('OcrService applies handwriting correction and flags ambiguous digits', () {
     final ocr = OcrService(ValidationEngine());
 
@@ -38,7 +40,7 @@ void main() {
     sheet.appendRow([
       TextCellValue('24CS001'),
       TextCellValue('Aarav'),
-      IntCellValue(86),
+      const IntCellValue(86),
     ]);
     final bytes = Uint8List.fromList(book.save()!);
 

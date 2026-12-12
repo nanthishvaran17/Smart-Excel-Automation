@@ -30,16 +30,16 @@ dependencies:
   # Camera, Image & OpenCV processing
   camera: ^0.11.0+2
   image_picker: ^1.1.2
-  image: ^4.5.4
+  image: ^4.3.0
   opencv_dart: ^2.2.1
 
   # Excel, CSV & PDF Reports
   excel: ^4.0.6
   csv: ^6.0.0
-  pdf: ^3.13.1
-  printing: ^5.15.1
+  pdf: ^3.11.3
+  printing: ^5.14.2
   file_picker: ^13.6.1
-  share_plus: ^10.1.4
+  share_plus: ^13.0.0
   permission_handler: ^11.3.1
 
   # Security & Encryption

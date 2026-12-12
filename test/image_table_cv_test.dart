@@ -1,0 +1,62 @@
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
+import 'package:smart_mark_scan/data/services/auth_security_service.dart';
+import 'package:smart_mark_scan/data/services/image_processing_service.dart';
+import 'package:smart_mark_scan/data/services/table_detector_service.dart';
+import 'package:smart_mark_scan/domain/entities/scanning.dart';
+
+void main() {
+  test('ImageProcessingService enhances low-light, tilted, and blurry samples in isolate', () async {
+    final service = ImageProcessingService(AuthSecurityService());
+
+    // Create a dark, tilted synthetic booklet sample
+    final sample = ImageProcessingService.generateSampleBookletImage(
+      registerNumber: '24CS005',
+      markText: '81',
+    );
+    final decoded = img.decodeImage(sample)!;
+    final darkTilted = img.adjustColor(
+      img.copyRotate(decoded, angle: 3.5),
+      brightness: 0.45,
+    );
+    final darkBytes = Uint8List.fromList(img.encodeJpg(darkTilted));
+
+    final processed = await service.processForOcr(
+      sourceBytes: darkBytes,
+      selectedArea: NormalizedRect.defaultBookletBox,
+      autoFixLowLight: true,
+      autoSharpen: true,
+      autoDeskew: true,
+    );
+
+    expect(processed.enhancedBytes, isNotEmpty);
+    expect(processed.croppedRegionBytes, isNotEmpty);
+    expect(processed.quality.wasAutoEnhanced, isTrue);
+    expect(processed.quality.brightnessScore, lessThan(0.55));
+  });
+
+  test('TableDetectorService detects grid lines and appends multi-page rows', () async {
+    final detector = TableDetectorService();
+
+    // Draw a synthetic 3x2 bordered table
+    final canvas = img.Image(width: 400, height: 300);
+    img.fill(canvas, color: img.ColorRgb8(255, 255, 255));
+    for (final y in [20, 100, 180, 260]) {
+      img.drawLine(canvas, x1: 20, y1: y, x2: 380, y2: y, color: img.ColorRgb8(0, 0, 0), thickness: 3);
+    }
+    for (final x in [20, 200, 380]) {
+      img.drawLine(canvas, x1: x, y1: 20, x2: x, y2: 260, color: img.ColorRgb8(0, 0, 0), thickness: 3);
+    }
+    final bytes = Uint8List.fromList(img.encodePng(canvas));
+
+    final grid = await detector.detectTableGrid(bytes);
+    expect(grid.rowCount, greaterThanOrEqualTo(2));
+    expect(grid.colCount, greaterThanOrEqualTo(2));
+
+    final sample = TableDetectorService.defaultSampleGrid();
+    final merged = detector.appendMultiPageRows(existing: sample, nextPage: sample);
+    expect(merged.cells.length, sample.cells.length * 2);
+  });
+}

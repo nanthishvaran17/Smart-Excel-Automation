@@ -213,9 +213,12 @@ class ReportsScreen extends ConsumerWidget {
                 onPressed: session == null
                     ? null
                     : () async {
-                        await Share.shareXFiles([
-                          XFile(session.excelFilePath),
-                        ], text: '${session.title} Excel Sheet');
+                        await SharePlus.instance.share(
+                          ShareParams(
+                            files: [XFile(session.excelFilePath)],
+                            text: '${session.title} Excel Sheet',
+                          ),
+                        );
                       },
                 icon: const Icon(Icons.share_outlined),
                 label: Text(l10n.t('export_excel')),

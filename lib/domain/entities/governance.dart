@@ -1,5 +1,5 @@
-/// Governance & Result Processing entities:
-/// AuditEntry, RevaluationRecord, GraceRule, DualEntryMismatch.
+// Governance & Result Processing entities:
+// AuditEntry, RevaluationRecord, GraceRule, DualEntryMismatch.
 
 class AuditEntry {
   final String id;

@@ -39,5 +39,6 @@ android/captures/
 android/gradlew
 android/gradlew.bat
 android/key.properties
+android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
 *.jks
 *.keystore
