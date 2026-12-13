@@ -61,16 +61,16 @@ class SheetAccessService {
     final ownerEmail = (fallbackOwnerEmail != null &&
             fallbackOwnerEmail.trim().isNotEmpty)
         ? fallbackOwnerEmail.trim()
-        : (currentUser?.email ?? 'staff@college.edu.in');
+        : (currentUser?.email ?? 'owner@gmail.com');
 
     final created = SheetAccessPolicy(
       sheetKey: sheetKey,
       sheetLabel: sheetLabel,
       accessMode: defaultMode,
-      ownerId: currentUser?.id ?? 'USR-STAFF-01',
-      ownerName: currentUser?.name ?? 'Staff User',
+      ownerId: currentUser?.id ?? 'USR-LOCAL-01',
+      ownerName: currentUser?.name ?? 'Sheet Owner',
       ownerEmail: ownerEmail,
-      ownerRole: currentUser?.role ?? Role.staff,
+      ownerRole: currentUser?.role ?? Role.owner,
       updatedAt: DateTime.now(),
     );
     all[sheetKey] = created;
@@ -94,7 +94,7 @@ class SheetAccessService {
   }) async {
     if (!current.canManagePolicy(actor)) {
       throw StateError(
-        'Only the sheet owner (${current.ownerName}), HOD, or Exam Cell can change sheet access.',
+        'Only the sheet owner (${current.ownerName}) can change sheet access.',
       );
     }
     return savePolicy(
@@ -111,11 +111,11 @@ class SheetAccessService {
     required User? actor,
     required String newOwnerName,
     required String newOwnerEmail,
-    required Role newOwnerRole,
+    Role newOwnerRole = Role.owner,
   }) async {
     if (!current.canManagePolicy(actor)) {
       throw StateError(
-        'Only the sheet owner (${current.ownerName}), HOD, or Exam Cell can transfer ownership.',
+        'Only the sheet owner (${current.ownerName}) can transfer ownership.',
       );
     }
     final cleanName = newOwnerName.trim();

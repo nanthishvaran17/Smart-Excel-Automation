@@ -7,31 +7,26 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/theme/app_theme.dart';
-
 import '../../data/datasources/local_database.dart';
 import '../../data/repositories/local_storage_repository.dart';
 import '../../data/repositories/sync_backup_repository.dart';
-import '../../data/services/ai_assistant_service.dart';
 import '../../data/services/auth_security_service.dart';
 import '../../data/services/excel_service.dart';
+import '../../data/services/google_auth_service.dart';
 import '../../data/services/google_sheets_service.dart';
 import '../../data/services/image_processing_service.dart';
 import '../../data/services/ocr_service.dart';
-import '../../data/services/omr_auto_grader_service.dart';
 import '../../data/services/pdf_report_service.dart';
 import '../../data/services/permission_service.dart';
 import '../../data/services/sheet_access_service.dart';
 import '../../data/services/table_detector_service.dart';
 import '../../data/services/tts_voice_service.dart';
-import '../../domain/entities/academic.dart';
 import '../../domain/entities/governance.dart';
 import '../../domain/entities/reports.dart';
 import '../../domain/entities/scanning.dart';
 import '../../domain/entities/templates.dart';
 import '../../domain/entities/user.dart';
 import '../../domain/repositories/repositories.dart';
-import '../../domain/services/future_hooks.dart';
-import '../../domain/services/result_engine.dart';
 import '../../domain/services/validation_engine.dart';
 
 // ---------------------------------------------------------------------------
@@ -52,10 +47,6 @@ final authSecurityServiceProvider = Provider<AuthSecurityService>((ref) {
 
 final validationEngineProvider = Provider<ValidationEngine>((ref) {
   return ValidationEngine();
-});
-
-final resultEngineProvider = Provider<ResultEngine>((ref) {
-  return ResultEngine();
 });
 
 final imageProcessingServiceProvider = Provider<ImageProcessingService>((ref) {
@@ -81,6 +72,10 @@ final googleSheetsServiceProvider = Provider<GoogleSheetsService>((ref) {
   );
 });
 
+final googleAuthServiceProvider = Provider<GoogleAuthService>((ref) {
+  return GoogleAuthService(ref.watch(authSecurityServiceProvider));
+});
+
 final sheetAccessServiceProvider = Provider<SheetAccessService>((ref) {
   return SheetAccessService(ref.watch(authSecurityServiceProvider));
 });
@@ -104,25 +99,8 @@ final syncBackupRepositoryProvider = Provider<SyncBackupRepository>((ref) {
   );
 });
 
-final aiAssistantServiceProvider = Provider<AiAssistantService>((ref) {
-  return AiAssistantService();
-});
-
-final omrAutoGraderServiceProvider = Provider<OmrAutoGraderService>((ref) {
-  return OmrAutoGraderService();
-});
-
-final performancePredictorProvider =
-    Provider<WeightedTrendPerformancePredictor>((ref) {
-  return WeightedTrendPerformancePredictor();
-});
-
-final multiInstitutionAdapterProvider = Provider<MultiInstitutionAdapter>((ref) {
-  return SqliteMultiInstitutionAdapter(ref.watch(storageRepositoryProvider));
-});
-
 // ---------------------------------------------------------------------------
-// App Preferences: Theme & Locale & Institution
+// App Preferences: Theme, Locale & Scanner Settings
 // ---------------------------------------------------------------------------
 
 class LocaleNotifier extends Notifier<Locale> {
@@ -172,64 +150,45 @@ final colorPaletteProvider =
 class AppSettingsState {
   final bool autoVoiceConfirm;
   final bool autoCaptureDefault;
+  final bool skipPopupQuickConvert;
   final bool darkHallDefault;
   final bool autoFixLowLight;
   final bool encryptProofImages;
   final bool autoSyncOnWifi;
   final bool largeFontAccessibility;
-  final AiProviderMode aiProviderMode;
-  final String aiModelName;
-  final bool aiReplyInTamil;
-  final String institutionName;
-  final String institutionCode;
-  final String institutionAddress;
 
   const AppSettingsState({
-    this.autoVoiceConfirm = true,
+    this.autoVoiceConfirm = false,
     this.autoCaptureDefault = false,
+    this.skipPopupQuickConvert = false,
     this.darkHallDefault = false,
     this.autoFixLowLight = true,
     this.encryptProofImages = true,
     this.autoSyncOnWifi = true,
     this.largeFontAccessibility = false,
-    this.aiProviderMode = AiProviderMode.offlineSmart,
-    this.aiModelName = 'gpt-4o-mini',
-    this.aiReplyInTamil = false,
-    this.institutionName = 'Sri Murugan Autonomous College of Engineering',
-    this.institutionCode = 'SMCE-4120',
-    this.institutionAddress = 'Coimbatore, Tamil Nadu 641014',
   });
 
   AppSettingsState copyWith({
     bool? autoVoiceConfirm,
     bool? autoCaptureDefault,
+    bool? skipPopupQuickConvert,
     bool? darkHallDefault,
     bool? autoFixLowLight,
     bool? encryptProofImages,
     bool? autoSyncOnWifi,
     bool? largeFontAccessibility,
-    AiProviderMode? aiProviderMode,
-    String? aiModelName,
-    bool? aiReplyInTamil,
-    String? institutionName,
-    String? institutionCode,
-    String? institutionAddress,
   }) {
     return AppSettingsState(
       autoVoiceConfirm: autoVoiceConfirm ?? this.autoVoiceConfirm,
       autoCaptureDefault: autoCaptureDefault ?? this.autoCaptureDefault,
+      skipPopupQuickConvert:
+          skipPopupQuickConvert ?? this.skipPopupQuickConvert,
       darkHallDefault: darkHallDefault ?? this.darkHallDefault,
       autoFixLowLight: autoFixLowLight ?? this.autoFixLowLight,
       encryptProofImages: encryptProofImages ?? this.encryptProofImages,
       autoSyncOnWifi: autoSyncOnWifi ?? this.autoSyncOnWifi,
       largeFontAccessibility:
           largeFontAccessibility ?? this.largeFontAccessibility,
-      aiProviderMode: aiProviderMode ?? this.aiProviderMode,
-      aiModelName: aiModelName ?? this.aiModelName,
-      aiReplyInTamil: aiReplyInTamil ?? this.aiReplyInTamil,
-      institutionName: institutionName ?? this.institutionName,
-      institutionCode: institutionCode ?? this.institutionCode,
-      institutionAddress: institutionAddress ?? this.institutionAddress,
     );
   }
 }
@@ -243,6 +202,9 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
 
   void setAutoCaptureDefault(bool v) =>
       state = state.copyWith(autoCaptureDefault: v);
+
+  void setSkipPopupQuickConvert(bool v) =>
+      state = state.copyWith(skipPopupQuickConvert: v);
 
   void setDarkHallDefault(bool v) =>
       state = state.copyWith(darkHallDefault: v);
@@ -258,54 +220,12 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
 
   void setLargeFontAccessibility(bool v) =>
       state = state.copyWith(largeFontAccessibility: v);
-
-  void setAiProviderMode(AiProviderMode mode) {
-    final defaultModel = mode == AiProviderMode.googleGemini
-        ? 'gemini-2.5-flash'
-        : (mode == AiProviderMode.openAiChatGpt
-            ? 'gpt-4o-mini'
-            : 'on-device-exam-ai');
-    state = state.copyWith(aiProviderMode: mode, aiModelName: defaultModel);
-  }
-
-  void setAiModelName(String model) =>
-      state = state.copyWith(aiModelName: model.trim());
-
-  void setAiReplyInTamil(bool v) =>
-      state = state.copyWith(aiReplyInTamil: v);
-
-  void updateInstitution({
-    required String name,
-    required String code,
-    required String address,
-  }) {
-    state = state.copyWith(
-      institutionName: name.trim().isEmpty ? state.institutionName : name.trim(),
-      institutionCode: code.trim().isEmpty ? state.institutionCode : code.trim(),
-      institutionAddress:
-          address.trim().isEmpty ? state.institutionAddress : address.trim(),
-    );
-  }
 }
 
 final appSettingsProvider =
     NotifierProvider<AppSettingsNotifier, AppSettingsState>(
   AppSettingsNotifier.new,
 );
-
-final institutionProvider = Provider<InstitutionConfig>((ref) {
-  final ws = ref.watch(workspaceProvider);
-  if (ws.activeInstitution != null) {
-    return ws.activeInstitution!;
-  }
-  final settings = ref.watch(appSettingsProvider);
-  return InstitutionConfig(
-    id: 'INST-001',
-    name: settings.institutionName,
-    code: settings.institutionCode,
-    address: settings.institutionAddress,
-  );
-});
 
 // ---------------------------------------------------------------------------
 // Auth & Navigation State
@@ -322,7 +242,7 @@ class AuthState {
   const AuthState({
     this.user,
     this.isLoading = false,
-    this.biometricLockEnabled = true,
+    this.biometricLockEnabled = false,
     this.isAppLocked = false,
     this.isPromptingBiometric = false,
     this.errorMessage,
@@ -370,44 +290,42 @@ class AuthNotifier extends Notifier<AuthState> {
     }
   }
 
-  Future<bool> login({
-    required Role role,
+  Future<bool> loginOffline({
     required String name,
-    required String department,
-    required String pin,
-    bool skipPinViaBiometric = false,
+    String email = '',
   }) async {
     final lockEnabled = state.biometricLockEnabled;
     state = AuthState(
       isLoading: true,
       biometricLockEnabled: lockEnabled,
     );
-    final auth = ref.read(authSecurityServiceProvider);
-
-    if (!skipPinViaBiometric) {
-      final validPin = await auth.verifyPin(pin);
-      if (!validPin) {
-        state = AuthState(
-          isLoading: false,
-          biometricLockEnabled: lockEnabled,
-          errorMessage: 'Incorrect PIN. Default demo PIN is 1234.',
-        );
-        return false;
-      }
-    }
-
     await ref.read(storageRepositoryProvider).initialize();
-    final user = await auth.loginWithRole(
-      role: role,
-      name: name,
-      department: department,
-    );
+    final user = await ref.read(authSecurityServiceProvider).loginUser(
+          name: name,
+          email: email,
+          role: Role.owner,
+        );
     state = AuthState(
       user: user,
       biometricLockEnabled: lockEnabled,
       isAppLocked: false,
     );
     return true;
+  }
+
+  Future<void> loginWithGoogleSession(GoogleAccountSession session) async {
+    final lockEnabled = state.biometricLockEnabled;
+    await ref.read(storageRepositoryProvider).initialize();
+    final user = await ref.read(authSecurityServiceProvider).loginUser(
+          name: session.displayName ?? session.email.split('@').first,
+          email: session.email,
+          role: Role.owner,
+        );
+    state = AuthState(
+      user: user,
+      biometricLockEnabled: lockEnabled,
+      isAppLocked: false,
+    );
   }
 
   Future<BiometricAuthOutcome> unlockWithBiometric(String reason) async {
@@ -465,51 +383,36 @@ final navIndexProvider = NotifierProvider<NavIndexNotifier, int>(
 );
 
 // ---------------------------------------------------------------------------
-// Workspace Data & Active Scanning Session State
+// Workspace Data & Active Scan-to-Sheet State
 // ---------------------------------------------------------------------------
 
 class ScanWorkspaceState {
   final bool isLoading;
-  final List<InstitutionConfig> institutions;
-  final InstitutionConfig? activeInstitution;
-  final List<Subject> subjects;
-  final List<Exam> exams;
-  final List<Student> students;
   final List<ScanSession> sessions;
   final ScanSession? activeSession;
   final List<ScanResult> activeSessionResults;
   final List<AreaTemplate> areaTemplates;
   final List<TableTemplate> tableTemplates;
   final List<AuditEntry> auditEntries;
-  final List<RevaluationRecord> revaluations;
-  final GraceRule graceRule;
-  final List<AppNotification> notifications;
   final int pendingSyncCount;
   final NormalizedRect selectedArea;
   final DetectedTableGrid activeTableGrid;
   final ExcelWorkbookPreview? excelPreview;
   final GoogleExcelAccountConfig? googleExcelConfig;
+  final GoogleAccountSession? googleAccount;
   final SheetAccessPolicy? activeSheetPolicy;
   final String? statusBanner;
 
   const ScanWorkspaceState({
     this.isLoading = true,
-    this.institutions = const [],
-    this.activeInstitution,
-    this.subjects = const [],
-    this.exams = const [],
-    this.students = const [],
     this.sessions = const [],
     this.activeSession,
     this.activeSessionResults = const [],
     this.areaTemplates = const [],
     this.tableTemplates = const [],
     this.auditEntries = const [],
-    this.revaluations = const [],
-    this.graceRule = const GraceRule(id: 'GR-DEFAULT', name: 'Default Rule'),
-    this.notifications = const [],
     this.pendingSyncCount = 0,
-    this.selectedArea = NormalizedRect.defaultBookletBox,
+    this.selectedArea = NormalizedRect.defaultTableBox,
     this.activeTableGrid = const DetectedTableGrid(
       rowDividers: [0.08, 0.25, 0.42, 0.59, 0.76, 0.92],
       colDividers: [0.06, 0.34, 0.72, 0.94],
@@ -518,6 +421,7 @@ class ScanWorkspaceState {
     ),
     this.excelPreview,
     this.googleExcelConfig,
+    this.googleAccount,
     this.activeSheetPolicy,
     this.statusBanner,
   });
@@ -526,45 +430,31 @@ class ScanWorkspaceState {
 
   ScanWorkspaceState copyWith({
     bool? isLoading,
-    List<InstitutionConfig>? institutions,
-    InstitutionConfig? activeInstitution,
-    List<Subject>? subjects,
-    List<Exam>? exams,
-    List<Student>? students,
     List<ScanSession>? sessions,
     ScanSession? activeSession,
     List<ScanResult>? activeSessionResults,
     List<AreaTemplate>? areaTemplates,
     List<TableTemplate>? tableTemplates,
     List<AuditEntry>? auditEntries,
-    List<RevaluationRecord>? revaluations,
-    GraceRule? graceRule,
-    List<AppNotification>? notifications,
     int? pendingSyncCount,
     NormalizedRect? selectedArea,
     DetectedTableGrid? activeTableGrid,
     ExcelWorkbookPreview? excelPreview,
     GoogleExcelAccountConfig? googleExcelConfig,
     bool clearGoogleExcelConfig = false,
+    GoogleAccountSession? googleAccount,
+    bool clearGoogleAccount = false,
     SheetAccessPolicy? activeSheetPolicy,
     String? statusBanner,
   }) {
     return ScanWorkspaceState(
       isLoading: isLoading ?? this.isLoading,
-      institutions: institutions ?? this.institutions,
-      activeInstitution: activeInstitution ?? this.activeInstitution,
-      subjects: subjects ?? this.subjects,
-      exams: exams ?? this.exams,
-      students: students ?? this.students,
       sessions: sessions ?? this.sessions,
       activeSession: activeSession ?? this.activeSession,
       activeSessionResults: activeSessionResults ?? this.activeSessionResults,
       areaTemplates: areaTemplates ?? this.areaTemplates,
       tableTemplates: tableTemplates ?? this.tableTemplates,
       auditEntries: auditEntries ?? this.auditEntries,
-      revaluations: revaluations ?? this.revaluations,
-      graceRule: graceRule ?? this.graceRule,
-      notifications: notifications ?? this.notifications,
       pendingSyncCount: pendingSyncCount ?? this.pendingSyncCount,
       selectedArea: selectedArea ?? this.selectedArea,
       activeTableGrid: activeTableGrid ?? this.activeTableGrid,
@@ -572,6 +462,8 @@ class ScanWorkspaceState {
       googleExcelConfig: clearGoogleExcelConfig
           ? null
           : (googleExcelConfig ?? this.googleExcelConfig),
+      googleAccount:
+          clearGoogleAccount ? null : (googleAccount ?? this.googleAccount),
       activeSheetPolicy: activeSheetPolicy ?? this.activeSheetPolicy,
       statusBanner: statusBanner,
     );
@@ -593,18 +485,10 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     final storage = ref.read(storageRepositoryProvider);
     await storage.initialize();
 
-    final subjects = await storage.getSubjects();
-    final exams = await storage.getExams();
-    final students = await storage.getStudents();
     final sessions = await storage.getSessions();
-    final institutions = await storage.getInstitutions();
-    final activeInstitution = await storage.getActiveInstitution();
     final areaTemplates = await storage.getAreaTemplates();
     final tableTemplates = await storage.getTableTemplates();
     final audits = await storage.getAuditEntries();
-    final revals = await storage.getRevaluationRecords();
-    final grace = await storage.getGraceRule();
-    final notifications = await storage.getNotifications();
     final pendingSync = await storage.getPendingSyncItems();
 
     final previousActiveId = state.activeSession?.id;
@@ -616,24 +500,21 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
         : (sessions.isNotEmpty ? sessions.first : null);
     final excelSvc = ref.read(excelServiceProvider);
 
-    // Ensure sample workbook exists on disk so Booklet/Table saves work out of the box
-    String sampleExcelPath;
+    String starterExcelPath;
     try {
-      sampleExcelPath = await excelSvc.createSampleCollegeWorkbook(
-        students: students,
-      );
+      starterExcelPath = await excelSvc.createStarterWorkbook();
       if (active != null &&
           !active.excelFilePath.contains('/') &&
           !active.excelFilePath.contains('\\')) {
-        active = active.copyWith(excelFilePath: sampleExcelPath);
+        active = active.copyWith(excelFilePath: starterExcelPath);
         await storage.saveSession(active);
       }
     } catch (_) {
-      sampleExcelPath = active?.excelFilePath ?? 'Sample_Mark_Sheet.xlsx';
+      starterExcelPath = active?.excelFilePath ?? 'Quick_Scan_Sheet.xlsx';
     }
 
     final existingPreviewPath = state.excelPreview?.filePath;
-    String targetWorkbookPath = sampleExcelPath;
+    String targetWorkbookPath = starterExcelPath;
     String? preferredSheet;
     if (existingPreviewPath != null &&
         await File(existingPreviewPath).exists()) {
@@ -652,7 +533,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       );
     } catch (_) {
       try {
-        preview = await excelSvc.inspectWorkbook(sampleExcelPath);
+        preview = await excelSvc.inspectWorkbook(starterExcelPath);
       } catch (_) {
         preview = null;
       }
@@ -661,8 +542,17 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     final results = active == null
         ? <ScanResult>[]
         : await storage.getResultsForSession(active.id);
-    final googleCfg = await ref.read(googleSheetsServiceProvider).loadSavedConfig();
-    final activePath = preview?.filePath ?? active?.excelFilePath ?? sampleExcelPath;
+    final googleAccount =
+        await ref.read(googleAuthServiceProvider).tryAutoSilentSignIn();
+    var googleCfg = await ref.read(googleSheetsServiceProvider).loadSavedConfig();
+    if (googleCfg != null &&
+        googleAccount != null &&
+        googleAccount.accessToken.isNotEmpty &&
+        googleCfg.accessToken != googleAccount.accessToken) {
+      googleCfg = googleCfg.copyWith(accessToken: googleAccount.accessToken);
+      await ref.read(googleSheetsServiceProvider).saveConfig(googleCfg);
+    }
+    final activePath = preview?.filePath ?? active?.excelFilePath ?? starterExcelPath;
     final policy = await _resolvePolicyFor(
       excelFilePath: activePath,
       sheetLabel: preview?.fileName ?? activePath,
@@ -671,23 +561,16 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
 
     state = state.copyWith(
       isLoading: false,
-      institutions: institutions,
-      activeInstitution: activeInstitution,
-      subjects: subjects,
-      exams: exams,
-      students: students,
       sessions: sessions,
       activeSession: active,
       activeSessionResults: results,
       areaTemplates: areaTemplates,
       tableTemplates: tableTemplates,
       auditEntries: audits,
-      revaluations: revals,
-      graceRule: grace,
-      notifications: notifications,
       pendingSyncCount: pendingSync.length,
       excelPreview: preview,
       googleExcelConfig: googleCfg,
+      googleAccount: googleAccount,
       activeSheetPolicy: policy,
     );
   }
@@ -754,44 +637,33 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       activeSession: updated,
       selectedArea: mode == ScanMode.table
           ? NormalizedRect.defaultTableBox
-          : NormalizedRect.defaultBookletBox,
+          : NormalizedRect.defaultDocumentBox,
     );
   }
 
   Future<ScanSession> createOrActivateSession({
-    required Subject subject,
-    required Exam exam,
+    required String title,
     required String excelFilePath,
     required String sheetName,
     required String targetColumn,
+    String keyColumnLetter = 'A',
     required ColumnValueType valueType,
     required ScanMode mode,
-    bool isDualEntrySecondPass = false,
   }) async {
     final user = ref.read(authProvider).user;
     final now = DateTime.now();
-    final matchedPreviewCount =
-        (state.excelPreview?.filePath == excelFilePath &&
-                state.excelPreview!.registerToRowIndex.isNotEmpty)
-            ? state.excelPreview!.registerToRowIndex.length
-            : state.students.length;
     final session = ScanSession(
       id: 'SES-${_uuid.v4().substring(0, 8).toUpperCase()}',
-      title: '${subject.code} • ${exam.name}',
-      subjectId: subject.id,
-      subjectName: subject.name,
-      examId: exam.id,
-      examName: exam.name,
+      title: title.trim().isEmpty ? 'Quick Scan Sheet' : title.trim(),
       excelFilePath: excelFilePath,
       sheetName: sheetName,
       targetColumn: targetColumn,
+      keyColumnLetter: keyColumnLetter,
       valueType: valueType,
       mode: mode,
-      totalExpected: matchedPreviewCount,
       scannedCount: 0,
-      staffId: user?.id ?? 'USR-STAFF-01',
-      staffName: user?.name ?? 'Staff User',
-      isDualEntrySecondPass: isDualEntrySecondPass,
+      ownerId: user?.id ?? 'USR-LOCAL-01',
+      ownerName: user?.name ?? 'User',
       isSynced: false,
       createdAt: now,
       updatedAt: now,
@@ -803,65 +675,99 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     return session;
   }
 
-  Future<void> _syncStudentsFromWorkbook(
-    String filePath, {
-    String? preferredSheet,
+  /// Creates a brand-new workbook (and creates a real Google Sheet if signed in
+  /// with Google Drive/Sheets scope & online), then binds it as active!
+  Future<ExcelWorkbookPreview> createNewSheetWorkbook({
+    required String title,
+    String sheetName = 'Sheet1',
+    List<String> headers = const ['Column A', 'Column B', 'Column C'],
+    List<List<String>> initialRows = const [],
+    bool createOnGoogleIfSignedIn = true,
   }) async {
-    try {
-      final user = ref.read(authProvider).user;
-      final extracted =
-          await ref.read(excelServiceProvider).extractStudentsFromWorkbook(
-                filePath,
-                preferredSheet: preferredSheet,
-                department: user?.department ?? 'Computer Science',
-              );
-      if (extracted.isNotEmpty) {
-        await ref.read(storageRepositoryProvider).upsertStudents(extracted);
-        final allStudents =
-            await ref.read(storageRepositoryProvider).getStudents();
-        state = state.copyWith(students: allStudents);
+    final account = state.googleAccount;
+    if (createOnGoogleIfSignedIn &&
+        account != null &&
+        account.hasDriveAccess) {
+      try {
+        final outcome = await ref
+            .read(googleSheetsServiceProvider)
+            .createGoogleSpreadsheet(
+              googleEmail: account.email,
+              accessToken: account.accessToken,
+              title: title,
+              sheetName: sheetName,
+              headers: headers,
+            );
+        await createOrActivateSession(
+          title: title,
+          excelFilePath: outcome.config.localMirrorPath,
+          sheetName: outcome.preview.activeSheet,
+          targetColumn:
+              outcome.preview.suggestedTargetColumnLetter ?? 'A',
+          keyColumnLetter: outcome.preview.keyColumnLetter,
+          valueType: ColumnValueType.text,
+          mode: state.activeSession?.mode ?? ScanMode.table,
+        );
+        state = state.copyWith(
+          excelPreview: outcome.preview,
+          googleExcelConfig: outcome.config,
+        );
+        return outcome.preview;
+      } catch (_) {
+        // Offline or API error: seamlessly create local .xlsx instead.
       }
-    } catch (_) {}
+    }
+
+    await disconnectGoogleSheet();
+    final path = await ref.read(excelServiceProvider).createNewWorkbook(
+          title: title,
+          sheetName: sheetName,
+          headers: headers,
+          initialRows: initialRows,
+        );
+    final preview = await loadWorkbookFromPath(path, preferredSheet: sheetName);
+    await createOrActivateSession(
+      title: title,
+      excelFilePath: path,
+      sheetName: preview.activeSheet,
+      targetColumn: preview.suggestedTargetColumnLetter ?? 'A',
+      keyColumnLetter: preview.keyColumnLetter,
+      valueType: ColumnValueType.text,
+      mode: state.activeSession?.mode ?? ScanMode.table,
+    );
+    return preview;
   }
 
-  Future<int> importStudentsFromFile(
-    String? filePath, {
-    Uint8List? bytes,
-    String? fileName,
+  Future<ExcelWorkbookPreview> addSheetTabAndSelect({
+    required String tabName,
+    List<String> headers = const [],
   }) async {
-    final user = ref.read(authProvider).user;
-    final dept = user?.department ?? 'Computer Science';
-    final excelSvc = ref.read(excelServiceProvider);
-    final resolvedName = (fileName ?? filePath ?? '').toLowerCase();
-    final List<Student> imported;
-    if (resolvedName.endsWith('.csv')) {
-      final Uint8List rawBytes;
-      if (bytes != null && bytes.isNotEmpty) {
-        rawBytes = bytes;
-      } else if (filePath != null && filePath.isNotEmpty) {
-        rawBytes = await File(filePath).readAsBytes();
-      } else {
-        return 0;
-      }
-      final raw = utf8.decode(rawBytes, allowMalformed: true);
-      imported = excelSvc.extractStudentsFromCsv(raw, department: dept);
-    } else if (bytes != null && bytes.isNotEmpty) {
-      imported = excelSvc.extractStudentsFromBytes(
-        bytes: bytes,
-        department: dept,
+    final path =
+        state.excelPreview?.filePath ?? state.activeSession?.excelFilePath;
+    if (path == null || path.isEmpty) {
+      return createNewSheetWorkbook(
+        title: 'Quick_Scan_Sheet',
+        sheetName: tabName,
+        headers: headers,
       );
-    } else if (filePath != null && filePath.isNotEmpty) {
-      imported = await excelSvc.extractStudentsFromWorkbook(
-        filePath,
-        department: dept,
-      );
-    } else {
-      return 0;
     }
-    if (imported.isEmpty) return 0;
-    await ref.read(storageRepositoryProvider).upsertStudents(imported);
+    await ref.read(excelServiceProvider).createNewSheetTab(
+          filePath: path,
+          newSheetName: tabName,
+          headers: headers,
+        );
+    final preview = await loadWorkbookFromPath(path, preferredSheet: tabName);
+    final active = state.activeSession;
+    if (active != null) {
+      await ref.read(storageRepositoryProvider).saveSession(
+            active.copyWith(
+              sheetName: preview.activeSheet,
+              updatedAt: DateTime.now(),
+            ),
+          );
+    }
     await loadAll();
-    return imported.length;
+    return preview;
   }
 
   Future<ExcelWorkbookPreview> loadWorkbookFromPath(
@@ -873,21 +779,24 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       filePath,
       preferredSheet: preferredSheet,
     );
-    await _syncStudentsFromWorkbook(
-      filePath,
-      preferredSheet: preview.activeSheet,
-    );
     final policy = await _resolvePolicyFor(
       excelFilePath: filePath,
       sheetLabel: preview.fileName,
       googleCfg: state.googleExcelConfig,
     );
     state = state.copyWith(excelPreview: preview, activeSheetPolicy: policy);
+    final active = state.activeSession;
+    if (active != null && active.excelFilePath == filePath) {
+      await ref.read(storageRepositoryProvider).saveSession(
+            active.copyWith(
+              sheetName: preview.activeSheet,
+              updatedAt: DateTime.now(),
+            ),
+          );
+    }
     return preview;
   }
 
-  /// Persists a user-picked `.xlsx` or `.csv` file into app storage, loads its
-  /// sheets/headers/students, and optionally binds it to the active session.
   Future<ExcelWorkbookPreview> uploadWorkbookFromPickedFile({
     String? sourcePath,
     Uint8List? bytes,
@@ -906,11 +815,9 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       final updated = state.activeSession!.copyWith(
         excelFilePath: persistedPath,
         sheetName: preview.activeSheet,
-        targetColumn:
-            preview.suggestedMarkColumnLetter ?? state.activeSession!.targetColumn,
-        totalExpected: preview.registerToRowIndex.isNotEmpty
-            ? preview.registerToRowIndex.length
-            : state.students.length,
+        targetColumn: preview.suggestedTargetColumnLetter ??
+            state.activeSession!.targetColumn,
+        keyColumnLetter: preview.keyColumnLetter,
         updatedAt: DateTime.now(),
       );
       await ref.read(storageRepositoryProvider).saveSession(updated);
@@ -935,20 +842,27 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
               accessToken: accessToken,
               appsScriptWebhookUrl: appsScriptWebhookUrl,
             );
-    await _syncStudentsFromWorkbook(
-      outcome.config.localMirrorPath,
-      preferredSheet: outcome.preview.activeSheet,
-    );
     final policy = await _resolvePolicyFor(
       excelFilePath: outcome.config.localMirrorPath,
       sheetLabel: outcome.preview.fileName,
       googleCfg: outcome.config,
     );
+    final active = state.activeSession;
+    if (active != null) {
+      await ref.read(storageRepositoryProvider).saveSession(
+            active.copyWith(
+              excelFilePath: outcome.config.localMirrorPath,
+              sheetName: outcome.preview.activeSheet,
+              updatedAt: DateTime.now(),
+            ),
+          );
+    }
     state = state.copyWith(
       excelPreview: outcome.preview,
       googleExcelConfig: outcome.config,
       activeSheetPolicy: policy,
     );
+    await loadAll();
     return outcome;
   }
 
@@ -963,7 +877,6 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
         await ref.read(googleSheetsServiceProvider).createLinkedOfflineMirror(
               googleEmail: googleEmail,
               sheetUrlOrId: sheetUrlOrId,
-              students: state.students,
               preferredSheetName: preferredSheetName,
               accessToken: accessToken,
               appsScriptWebhookUrl: appsScriptWebhookUrl,
@@ -998,14 +911,12 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
           AuditEntry(
             id: 'AUD-${_uuid.v4().substring(0, 8)}',
             sessionId: state.activeSession?.id ?? 'SHEET-ACCESS',
-            registerNumber: currentPolicy.sheetLabel,
-            subjectCode: state.activeSession?.subjectId ?? 'WORKBOOK',
+            recordKey: currentPolicy.sheetLabel,
             fieldName: 'Sheet Access',
             oldValue: currentPolicy.accessMode.label,
             newValue: updated.accessMode.label,
             changedByUserId: user?.id ?? 'USR-OWNER',
             changedByUserName: user?.name ?? 'Owner',
-            changedByRole: user?.role.displayName ?? 'Staff',
             reason: 'Updated workbook access level',
             timestamp: DateTime.now(),
           ),
@@ -1017,7 +928,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
   Future<void> transferActiveSheetOwnership({
     required String newOwnerName,
     required String newOwnerEmail,
-    required Role newOwnerRole,
+    Role newOwnerRole = Role.owner,
   }) async {
     final currentPolicy = state.activeSheetPolicy;
     if (currentPolicy == null) return;
@@ -1034,14 +945,12 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
           AuditEntry(
             id: 'AUD-${_uuid.v4().substring(0, 8)}',
             sessionId: state.activeSession?.id ?? 'SHEET-OWNER',
-            registerNumber: currentPolicy.sheetLabel,
-            subjectCode: state.activeSession?.subjectId ?? 'WORKBOOK',
+            recordKey: currentPolicy.sheetLabel,
             fieldName: 'Sheet Ownership',
             oldValue: '${currentPolicy.ownerName} (${currentPolicy.ownerEmail})',
             newValue: '${updated.ownerName} (${updated.ownerEmail})',
             changedByUserId: user?.id ?? 'USR-OWNER',
             changedByUserName: user?.name ?? 'Owner',
-            changedByRole: user?.role.displayName ?? 'Staff',
             reason: 'Transferred workbook ownership',
             timestamp: DateTime.now(),
           ),
@@ -1057,48 +966,64 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
 
   Future<void> saveAreaTemplate({
     required String name,
-    required String subjectCode,
     required String targetColumn,
     required ColumnValueType valueType,
-    double maxMarks = 100,
+  }) async {
+    await saveCustomAreaTemplate(
+      name: name,
+      targetColumn: targetColumn,
+      valueType: valueType,
+      area: state.selectedArea,
+      applyImmediately: false,
+    );
+  }
+
+  Future<void> saveCustomAreaTemplate({
+    required String name,
+    required String targetColumn,
+    required ColumnValueType valueType,
+    required NormalizedRect area,
+    bool applyImmediately = true,
   }) async {
     final tpl = AreaTemplate(
       id: 'TPL-${_uuid.v4().substring(0, 6).toUpperCase()}',
       name: name,
-      subjectCode: subjectCode,
       targetColumn: targetColumn,
       valueType: valueType,
-      area: state.selectedArea,
-      maxMarks: maxMarks,
+      area: area,
       createdAt: DateTime.now(),
     );
     await ref.read(storageRepositoryProvider).saveAreaTemplate(tpl);
+    if (applyImmediately) {
+      state = state.copyWith(selectedArea: area);
+    }
     await loadAll();
   }
 
-  /// Persists a confirmed scan result into SQLite, writes into the Excel sheet,
-  /// saves encrypted proof image, records audit log & handwriting correction,
-  /// checks dual-entry & notifies HOD when batch completes.
-  Future<ScanResult> confirmAndSaveScanResult({
-    required String registerNumber,
+  /// Converts a scanned entry (single value OR multi-column values) directly
+  /// into the chosen Excel / Google Sheet, saves proof, and logs edit history.
+  Future<ScanResult> convertScanToSheet({
+    required String rowKey,
+    String rowLabel = '',
     required String rawOcrText,
     required String confirmedValue,
-    required MarkSpecialStatus specialStatus,
     required List<DigitConfidence> digitConfidences,
     required double overallConfidence,
     required Uint8List? croppedProofBytes,
-    String? bookletBarcode,
-    List<double> questionWiseMarks = const [],
-    double? questionSum,
+    String? barcodeValue,
+    String? overrideSheetName,
+    String? overrideTargetColumn,
+    ColumnValueType? overrideValueType,
+    Map<String, String> multiColumnValues = const {},
+    bool matchByKey = false,
   }) async {
     final storage = ref.read(storageRepositoryProvider);
     final excelSvc = ref.read(excelServiceProvider);
     final imgSvc = ref.read(imageProcessingServiceProvider);
     final syncRepo = ref.read(syncBackupRepositoryProvider);
-    final validation = ref.read(validationEngineProvider);
     final session = state.activeSession;
     if (session == null) {
-      throw StateError('No active scan session. Please select or set up a sheet first.');
+      throw StateError('No active sheet. Select or create an Excel sheet first.');
     }
     final user = ref.read(authProvider).user;
     final policy = state.activeSheetPolicy;
@@ -1106,114 +1031,102 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       throw StateError(policy.editDeniedReason(user));
     }
 
-    final student = await storage.findStudentByRegisterNumber(registerNumber);
-    final studentName = student?.name ?? 'Student $registerNumber';
+    final targetSheet = overrideSheetName?.trim().isNotEmpty == true
+        ? overrideSheetName!.trim()
+        : session.sheetName;
+    final targetCol = overrideTargetColumn?.trim().isNotEmpty == true
+        ? overrideTargetColumn!.trim().toUpperCase()
+        : session.targetColumn;
+    final valType = overrideValueType ?? session.valueType;
 
     var proofPath = '';
     if (croppedProofBytes != null && croppedProofBytes.isNotEmpty) {
       try {
+        final settings = ref.read(appSettingsProvider);
         proofPath = await imgSvc.saveProofImage(
           croppedBytes: croppedProofBytes,
           sessionId: session.id,
-          registerNumber: registerNumber,
-          encryptProof: true,
+          recordKey: rowKey.isNotEmpty ? rowKey : 'SCAN',
+          encryptProof: settings.encryptProofImages,
         );
       } catch (_) {
         proofPath = '';
       }
     }
 
-    int? writtenRow = student?.excelRowIndex;
-    final matchedRegCol = (state.excelPreview?.filePath == session.excelFilePath)
-        ? state.excelPreview?.registerColumnLetter
-        : null;
+    int? writtenRow;
+    final keyCol = (state.excelPreview?.filePath == session.excelFilePath)
+        ? (state.excelPreview?.keyColumnLetter ?? session.keyColumnLetter)
+        : session.keyColumnLetter;
+    final labelCol = (state.excelPreview?.filePath == session.excelFilePath)
+        ? state.excelPreview?.labelColumnLetter
+        : 'B';
+
     try {
-      writtenRow = await excelSvc.writeCellByRegisterNumber(
-        filePath: session.excelFilePath,
-        sheetName: session.sheetName,
-        registerNumber: registerNumber,
-        targetColumnLetter: session.targetColumn,
-        value: confirmedValue,
-        valueType: session.valueType,
-        registerColumnLetter: matchedRegCol,
-        fallbackRowIndex: student?.excelRowIndex,
-      );
+      if (multiColumnValues.isNotEmpty) {
+        writtenRow = await excelSvc.appendColumnValuesRow(
+          filePath: session.excelFilePath,
+          sheetName: targetSheet,
+          columnValues: multiColumnValues,
+          columnTypes: {targetCol: valType},
+        );
+      } else {
+        writtenRow = await excelSvc.writeCellByKeyOrAppend(
+          filePath: session.excelFilePath,
+          sheetName: targetSheet,
+          rowKey: rowKey,
+          rowLabel: rowLabel,
+          targetColumnLetter: targetCol,
+          value: confirmedValue,
+          valueType: valType,
+          keyColumnLetter: keyCol,
+          labelColumnLetter: labelCol,
+          matchByKey: matchByKey && rowKey.trim().isNotEmpty,
+        );
+      }
     } catch (_) {
       if (await File(session.excelFilePath).exists()) {
         rethrow;
       }
-      // Keep SQLite source-of-truth intact if no local workbook is mounted
     }
 
-    // Best-effort live push to linked Google Sheet if credentials/webhook exist
-    final googleCfg = state.googleExcelConfig;
-    if (googleCfg != null &&
-        session.excelFilePath == googleCfg.localMirrorPath &&
-        googleCfg.supportsLiveWriteBack) {
-      try {
-        await ref.read(googleSheetsServiceProvider).pushCellUpdateToGoogleSheet(
-              config: googleCfg,
-              registerNumber: registerNumber,
-              studentName: studentName,
-              targetColumnLetter: session.targetColumn,
-              value: confirmedValue,
-              excelRowIndex: writtenRow,
-            );
-      } catch (_) {}
-    }
-
-    final totalMismatch = validation.hasAutoTotalMismatch(
-      questionWiseMarks: questionWiseMarks,
-      writtenTotal: double.tryParse(confirmedValue),
+    await _pushLiveToGoogleIfConnected(
+      filePath: session.excelFilePath,
+      sheetName: targetSheet,
+      rowKey: rowKey,
+      rowLabel: rowLabel,
+      targetColumn: targetCol,
+      confirmedValue: confirmedValue,
+      writtenRow: writtenRow,
+      keyCol: keyCol,
+      multiColumnValues: multiColumnValues,
     );
-
-    // Check if another session for same subject has a first-pass value (Dual Entry)
-    var dualMismatch = false;
-    String? otherVal;
-    for (final s in state.sessions) {
-      if (s.id != session.id && s.subjectId == session.subjectId) {
-        final otherResults = await storage.getResultsForSession(s.id);
-        final match = otherResults.where(
-          (r) => r.registerNumber.toUpperCase() == registerNumber.toUpperCase(),
-        );
-        if (match.isNotEmpty &&
-            match.first.confirmedValue != confirmedValue) {
-          dualMismatch = true;
-          otherVal = match.first.confirmedValue;
-        }
-      }
-    }
 
     final result = ScanResult(
       id: 'RES-${_uuid.v4().substring(0, 8).toUpperCase()}',
       sessionId: session.id,
-      registerNumber: registerNumber.toUpperCase(),
-      studentName: studentName,
-      bookletBarcode: bookletBarcode,
+      rowKey: rowKey.trim().isEmpty ? 'ROW-${(writtenRow ?? 0) + 1}' : rowKey.trim(),
+      rowLabel: rowLabel.trim(),
+      barcodeValue: barcodeValue,
       rawOcrText: rawOcrText,
       confirmedValue: confirmedValue,
-      valueType: session.valueType,
-      specialStatus: specialStatus,
+      valueType: valType,
       digitConfidences: digitConfidences,
       overallConfidence: overallConfidence,
       croppedImagePath: proofPath,
       excelRowIndex: writtenRow,
-      targetColumn: session.targetColumn,
-      questionWiseMarks: questionWiseMarks,
-      questionSum: questionSum,
-      hasTotalMismatch: totalMismatch,
-      hasDualEntryMismatch: dualMismatch,
-      dualEntryOtherValue: otherVal,
-      isEncryptedProof: true,
+      targetColumn: targetCol,
+      extraColumnValues: multiColumnValues,
+      isEncryptedProof: ref.read(appSettingsProvider).encryptProofImages,
       scannedAt: DateTime.now(),
     );
 
     await storage.saveScanResult(result);
 
-    // Learn staff handwriting correction if edited from raw OCR
-    if (rawOcrText.trim().isNotEmpty && rawOcrText.trim() != confirmedValue.trim()) {
-      await storage.recordHandwritingCorrection(
-        staffId: user?.id ?? session.staffId,
+    if (rawOcrText.trim().isNotEmpty &&
+        rawOcrText.trim() != confirmedValue.trim()) {
+      await storage.recordOcrCorrection(
+        userId: user?.id ?? session.ownerId,
         rawOcr: rawOcrText.trim(),
         correctedValue: confirmedValue.trim(),
       );
@@ -1221,46 +1134,124 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
         AuditEntry(
           id: 'AUD-${_uuid.v4().substring(0, 8)}',
           sessionId: session.id,
-          registerNumber: registerNumber.toUpperCase(),
-          subjectCode: session.subjectId,
-          fieldName: 'Col ${session.targetColumn}',
+          recordKey: result.rowKey,
+          fieldName: 'Col $targetCol',
           oldValue: rawOcrText.trim(),
           newValue: confirmedValue.trim(),
-          changedByUserId: user?.id ?? session.staffId,
-          changedByUserName: user?.name ?? session.staffName,
-          changedByRole: user?.role.displayName ?? 'Staff',
-          reason: 'Verified & corrected during OCR review',
+          changedByUserId: user?.id ?? session.ownerId,
+          changedByUserName: user?.name ?? session.ownerName,
+          reason: 'Edited before converting to sheet',
           timestamp: DateTime.now(),
         ),
       );
     }
 
     final updatedResults = await storage.getResultsForSession(session.id);
-    final updatedSession = session.copyWith(
-      scannedCount: updatedResults.length,
-      isSynced: false,
-      updatedAt: DateTime.now(),
+    await storage.saveSession(
+      session.copyWith(
+        sheetName: targetSheet,
+        targetColumn: targetCol,
+        scannedCount: updatedResults.length,
+        isSynced: false,
+        updatedAt: DateTime.now(),
+      ),
     );
-    await storage.saveSession(updatedSession);
     await syncRepo.queueForSync(payloadType: 'result', referenceId: result.id);
-
-    // Notify HOD if session reached 100% completion
-    if (updatedResults.length >= updatedSession.totalExpected &&
-        updatedSession.totalExpected > 0) {
-      await storage.addNotification(
-        AppNotification(
-          id: 'NTF-${_uuid.v4().substring(0, 6)}',
-          title: '${updatedSession.subjectName} Entry Complete',
-          body:
-              'All ${updatedResults.length} booklets scanned & saved to Excel by ${updatedSession.staffName}. Ready for HOD approval.',
-          targetRole: 'HOD',
-          createdAt: DateTime.now(),
-        ),
-      );
-    }
-
     await loadAll();
     return result;
+  }
+
+  Future<void> _pushLiveToGoogleIfConnected({
+    required String filePath,
+    required String sheetName,
+    required String rowKey,
+    required String rowLabel,
+    required String targetColumn,
+    required String confirmedValue,
+    required int? writtenRow,
+    required String keyCol,
+    Map<String, String> multiColumnValues = const {},
+  }) async {
+    final googleCfg = state.googleExcelConfig;
+    if (googleCfg == null || filePath != googleCfg.localMirrorPath) return;
+
+    final authSvc = ref.read(googleAuthServiceProvider);
+    final cachedAccToken = state.googleAccount?.accessToken;
+    var freshToken = (cachedAccToken != null && cachedAccToken.isNotEmpty)
+        ? cachedAccToken
+        : await authSvc.getValidAccessToken();
+    final driveOverride =
+        (authSvc.currentSession?.hasDriveAccess == true) ? null : freshToken;
+
+    if (!googleCfg.isDriveXlsxFile &&
+        (googleCfg.supportsLiveWriteBack ||
+            (freshToken != null && freshToken.isNotEmpty))) {
+      try {
+        final cfgForTab = googleCfg.copyWith(sheetName: sheetName);
+        if (multiColumnValues.isNotEmpty) {
+          final maxCol = multiColumnValues.keys
+              .map(ExcelService.columnLetterToIndex)
+              .fold<int>(0, (a, b) => a > b ? a : b);
+          final rowList = List<String>.filled(maxCol + 1, '');
+          for (final entry in multiColumnValues.entries) {
+            rowList[ExcelService.columnLetterToIndex(entry.key)] = entry.value;
+          }
+          await ref.read(googleSheetsServiceProvider).appendRowsToGoogleSheet(
+                config: cfgForTab,
+                rows: [rowList],
+                overrideAccessToken: freshToken,
+              );
+        } else {
+          await ref.read(googleSheetsServiceProvider).pushCellUpdateToGoogleSheet(
+                config: cfgForTab,
+                rowKey: rowKey,
+                rowLabel: rowLabel,
+                targetColumnLetter: targetColumn,
+                value: confirmedValue,
+                excelRowIndex: writtenRow,
+                keyColumnLetter: keyCol,
+                overrideAccessToken: freshToken,
+                onRefreshToken: (expired) async {
+                  final refreshed = await authSvc.getValidAccessToken(
+                    forceRefreshAfter401: true,
+                    expiredToken: expired,
+                  );
+                  if (refreshed != null && refreshed.isNotEmpty) {
+                    freshToken = refreshed;
+                    final curAcc = state.googleAccount;
+                    if (curAcc != null) {
+                      final updatedAcc = curAcc.copyWith(accessToken: refreshed);
+                      final updatedCfg = googleCfg.copyWith(accessToken: refreshed);
+                      await ref
+                          .read(googleSheetsServiceProvider)
+                          .saveConfig(updatedCfg);
+                      state = state.copyWith(
+                        googleAccount: updatedAcc,
+                        googleExcelConfig: updatedCfg,
+                      );
+                    }
+                  }
+                  return refreshed;
+                },
+              );
+        }
+      } catch (_) {}
+    } else if (googleCfg.isDriveXlsxFile &&
+        ref.read(appSettingsProvider).autoSyncOnWifi &&
+        freshToken != null &&
+        freshToken.isNotEmpty) {
+      try {
+        final file = File(filePath);
+        if (await file.exists()) {
+          await authSvc.uploadWorkbookToDrive(
+            fileName: state.excelPreview?.fileName ?? 'Smart_Scan_Sheet.xlsx',
+            xlsxBytes: await file.readAsBytes(),
+            existingDriveFileId: googleCfg.spreadsheetId,
+            overrideToken: driveOverride,
+          );
+        }
+      } catch (_) {}
+    }
   }
 
   Future<void> deleteResultAndUndo(ScanResult result) async {
@@ -1273,8 +1264,9 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     await ref.read(excelServiceProvider).undoLastWrite();
     final session = state.activeSession;
     if (session != null) {
-      final remaining =
-          await ref.read(storageRepositoryProvider).getResultsForSession(session.id);
+      final remaining = await ref
+          .read(storageRepositoryProvider)
+          .getResultsForSession(session.id);
       await ref.read(storageRepositoryProvider).saveSession(
             session.copyWith(
               scannedCount: remaining.length,
@@ -1292,7 +1284,9 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
   Future<int> saveTableGridToExcel({
     required DetectedTableGrid grid,
     required Map<int, ColumnRule> columnMapping,
-    required int registerColIndex,
+    int? keyColIndex,
+    bool matchExistingByKey = false,
+    String? overrideSheetName,
   }) async {
     final session = state.activeSession;
     if (session == null) return 0;
@@ -1304,19 +1298,23 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
 
     final excelSvc = ref.read(excelServiceProvider);
     final storage = ref.read(storageRepositoryProvider);
+    final targetSheet = overrideSheetName?.trim().isNotEmpty == true
+        ? overrideSheetName!.trim()
+        : session.sheetName;
 
     var written = 0;
-    final matchedRegCol = (state.excelPreview?.filePath == session.excelFilePath)
-        ? state.excelPreview?.registerColumnLetter
+    final matchedKeyCol = (state.excelPreview?.filePath == session.excelFilePath)
+        ? state.excelPreview?.keyColumnLetter
         : null;
     try {
       written = await excelSvc.writeTableRows(
         filePath: session.excelFilePath,
-        sheetName: session.sheetName,
+        sheetName: targetSheet,
         tableRows: grid.cells,
         columnMapping: columnMapping,
-        registerSourceColumnIndex: registerColIndex,
-        registerExcelColumnLetter: matchedRegCol,
+        keySourceColumnIndex: keyColIndex,
+        keyExcelColumnLetter: matchedKeyCol,
+        matchExistingByKey: matchExistingByKey,
       );
     } catch (_) {
       if (await File(session.excelFilePath).exists()) {
@@ -1327,56 +1325,51 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
           .length;
     }
 
-    // Also persist each non-empty row into SQLite so Files search & Analytics reflect immediately
-    final markEntry = columnMapping.entries.where(
-      (e) => e.value.valueType == ColumnValueType.number,
-    );
-    final nameEntry = columnMapping.entries.where(
-      (e) => e.value.valueType == ColumnValueType.text,
-    );
-    final markColIdx = markEntry.isNotEmpty
-        ? markEntry.first.key
-        : (grid.colCount > 1 ? grid.colCount - 1 : 0);
-    final nameColIdx = nameEntry.isNotEmpty ? nameEntry.first.key : null;
+    // Save summary entries into SQLite for search & history
+    final firstCol = columnMapping.isNotEmpty
+        ? columnMapping.entries.first
+        : null;
+    final lastCol = columnMapping.isNotEmpty
+        ? columnMapping.entries.last
+        : null;
 
     for (var i = 0; i < grid.cells.length; i++) {
       final row = grid.cells[i];
       if (row.isEmpty || row.every((c) => c.trim().isEmpty)) continue;
-      final reg = registerColIndex < row.length && row[registerColIndex].trim().isNotEmpty
-          ? row[registerColIndex].trim()
-          : 'ROW-${i + 1}';
-      final student = await storage.findStudentByRegisterNumber(reg);
-      final val = markColIdx < row.length ? row[markColIdx].trim() : '';
-      final parsedName = (nameColIdx != null &&
-              nameColIdx < row.length &&
-              row[nameColIdx].trim().isNotEmpty)
-          ? row[nameColIdx].trim()
-          : null;
+      final keyVal = (keyColIndex != null &&
+              keyColIndex < row.length &&
+              row[keyColIndex].trim().isNotEmpty)
+          ? row[keyColIndex].trim()
+          : (firstCol != null && firstCol.key < row.length
+              ? row[firstCol.key].trim()
+              : 'ROW-${i + 1}');
+      final mainVal = (lastCol != null && lastCol.key < row.length)
+          ? row[lastCol.key].trim()
+          : row.where((c) => c.trim().isNotEmpty).join(' | ');
+      final labelVal = row.length > 1 ? row[1].trim() : '';
       final conf = (i < grid.cellConfidences.length &&
-              markColIdx < grid.cellConfidences[i].length)
-          ? grid.cellConfidences[i][markColIdx]
+              grid.cellConfidences[i].isNotEmpty)
+          ? grid.cellConfidences[i].reduce((a, b) => a + b) /
+              grid.cellConfidences[i].length
           : 0.9;
 
       await storage.saveScanResult(
         ScanResult(
           id: 'TBL-${_uuid.v4().substring(0, 8)}',
           sessionId: session.id,
-          registerNumber: reg.toUpperCase(),
-          studentName: student?.name ?? parsedName ?? 'Student $reg',
-          rawOcrText: val,
-          confirmedValue: val,
-          valueType: session.valueType,
-          specialStatus: val.toUpperCase() == 'AB'
-              ? MarkSpecialStatus.absent
-              : MarkSpecialStatus.normal,
-          digitConfidences: val
+          rowKey: keyVal.isEmpty ? 'ROW-${i + 1}' : keyVal,
+          rowLabel: labelVal,
+          rawOcrText: row.join(' | '),
+          confirmedValue: mainVal,
+          valueType: lastCol?.value.valueType ?? ColumnValueType.text,
+          digitConfidences: mainVal
               .split('')
               .map((c) => DigitConfidence(character: c, confidence: conf))
               .toList(),
-          overallConfidence: conf,
+          overallConfidence: double.parse(conf.toStringAsFixed(2)),
           croppedImagePath: '',
-          excelRowIndex: student?.excelRowIndex ?? (i + 1),
-          targetColumn: session.targetColumn,
+          excelRowIndex: i + 1,
+          targetColumn: lastCol?.value.excelColumnLetter ?? session.targetColumn,
           scannedAt: DateTime.now(),
         ),
       );
@@ -1385,11 +1378,61 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     final updatedResults = await storage.getResultsForSession(session.id);
     await storage.saveSession(
       session.copyWith(
+        sheetName: targetSheet,
         scannedCount: updatedResults.length,
         isSynced: false,
         updatedAt: DateTime.now(),
       ),
     );
+
+    // Live push to Google Sheets or Drive .xlsx
+    final googleCfg = state.googleExcelConfig;
+    if (googleCfg != null && session.excelFilePath == googleCfg.localMirrorPath) {
+      try {
+        final authSvc = ref.read(googleAuthServiceProvider);
+        final token = state.googleAccount?.accessToken ??
+            await authSvc.getValidAccessToken();
+        final driveOverride =
+            (authSvc.currentSession?.hasDriveAccess == true) ? null : token;
+        if (!googleCfg.isDriveXlsxFile &&
+            token != null &&
+            token.isNotEmpty) {
+          final maxCol = columnMapping.values
+              .map((r) => ExcelService.columnLetterToIndex(r.excelColumnLetter))
+              .fold<int>(0, (a, b) => a > b ? a : b);
+          final mappedRows = <List<String>>[];
+          for (final row in grid.cells) {
+            if (row.every((c) => c.trim().isEmpty)) continue;
+            final out = List<String>.filled(maxCol + 1, '');
+            for (final e in columnMapping.entries) {
+              if (e.key < row.length) {
+                out[ExcelService.columnLetterToIndex(e.value.excelColumnLetter)] =
+                    row[e.key].trim();
+              }
+            }
+            mappedRows.add(out);
+          }
+          await ref.read(googleSheetsServiceProvider).appendRowsToGoogleSheet(
+                config: googleCfg.copyWith(sheetName: targetSheet),
+                rows: mappedRows,
+                overrideAccessToken: token,
+              );
+        } else if (googleCfg.isDriveXlsxFile &&
+            ref.read(appSettingsProvider).autoSyncOnWifi &&
+            token != null &&
+            token.isNotEmpty) {
+          final file = File(session.excelFilePath);
+          if (await file.exists()) {
+            await authSvc.uploadWorkbookToDrive(
+              fileName: state.excelPreview?.fileName ?? 'Smart_Scan_Sheet.xlsx',
+              xlsxBytes: await file.readAsBytes(),
+              existingDriveFileId: googleCfg.spreadsheetId,
+              overrideToken: driveOverride,
+            );
+          }
+        }
+      } catch (_) {}
+    }
 
     await loadAll();
     return written;
@@ -1405,9 +1448,9 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       excelMapping: ExcelMapping(
         id: 'MAP-${_uuid.v4().substring(0, 6)}',
         filePath: session?.excelFilePath ?? '',
-        sheetName: session?.sheetName ?? 'Marks',
-        registerNoColumn: 'A',
-        studentNameColumn: 'B',
+        sheetName: session?.sheetName ?? 'Sheet1',
+        keyColumn: 'A',
+        labelColumn: 'B',
         detectedColumnToExcel: mapping,
       ),
       createdAt: DateTime.now(),
@@ -1416,148 +1459,202 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     await loadAll();
   }
 
-  Future<void> updateGraceRule(GraceRule rule) async {
-    await ref.read(storageRepositoryProvider).saveGraceRule(rule);
-    await loadAll();
+  Future<GoogleAccountSession> signInGoogleAccount() async {
+    final session =
+        await ref.read(googleAuthServiceProvider).signInInteractive();
+    var updatedCfg = state.googleExcelConfig;
+    if (updatedCfg != null && session.accessToken.isNotEmpty) {
+      updatedCfg = updatedCfg.copyWith(
+        googleEmail: session.email,
+        accessToken: session.accessToken,
+      );
+      await ref.read(googleSheetsServiceProvider).saveConfig(updatedCfg);
+    }
+    state = state.copyWith(
+      googleAccount: session,
+      googleExcelConfig: updatedCfg,
+    );
+    return session;
   }
 
-  Future<void> addRevaluation({
-    required String registerNumber,
-    required String studentName,
-    required String subjectCode,
-    required String subjectName,
-    required double oldMark,
-    required double newMark,
-    required String reason,
-  }) async {
-    final user = ref.read(authProvider).user;
-    final record = RevaluationRecord(
-      id: 'REV-${_uuid.v4().substring(0, 6)}',
-      registerNumber: registerNumber,
-      studentName: studentName,
-      subjectCode: subjectCode,
-      subjectName: subjectName,
-      oldMark: oldMark,
-      newMark: newMark,
-      reason: reason,
-      reviewedBy: user?.name ?? 'HOD',
-      reviewedAt: DateTime.now(),
+  Future<GoogleAccountSession> authorizeGoogleDriveAndSheets() async {
+    final session =
+        await ref.read(googleAuthServiceProvider).authorizeDriveAndSheets();
+    var updatedCfg = state.googleExcelConfig;
+    if (updatedCfg != null && session.accessToken.isNotEmpty) {
+      updatedCfg = updatedCfg.copyWith(
+        googleEmail: session.email,
+        accessToken: session.accessToken,
+      );
+      await ref.read(googleSheetsServiceProvider).saveConfig(updatedCfg);
+    }
+    state = state.copyWith(
+      googleAccount: session,
+      googleExcelConfig: updatedCfg,
     );
-    await ref.read(storageRepositoryProvider).saveRevaluationRecord(record);
-    await ref.read(storageRepositoryProvider).addAuditEntry(
-          AuditEntry(
-            id: 'AUD-${_uuid.v4().substring(0, 8)}',
-            sessionId: state.activeSession?.id ?? 'REVAL',
-            registerNumber: registerNumber,
-            subjectCode: subjectCode,
-            fieldName: 'Revaluation Mark',
-            oldValue: oldMark.toStringAsFixed(0),
-            newValue: newMark.toStringAsFixed(0),
-            changedByUserId: user?.id ?? 'USR-HOD-01',
-            changedByUserName: user?.name ?? 'HOD',
-            changedByRole: user?.role.displayName ?? 'HOD',
-            reason: reason,
-            timestamp: DateTime.now(),
-          ),
+    return session;
+  }
+
+  Future<void> saveGoogleWebClientId(String clientId) {
+    return ref.read(googleAuthServiceProvider).saveWebClientId(clientId);
+  }
+
+  Future<String?> readGoogleWebClientId() {
+    return ref.read(googleAuthServiceProvider).readConfiguredWebClientId();
+  }
+
+  Future<void> signOutGoogleAccount() async {
+    await ref.read(googleAuthServiceProvider).signOut();
+    state = state.copyWith(clearGoogleAccount: true);
+  }
+
+  Future<List<GoogleDriveFileEntry>> listMyDriveWorkbooks({
+    String? searchQuery,
+  }) async {
+    final authSvc = ref.read(googleAuthServiceProvider);
+    final driveOverride = (authSvc.currentSession?.hasDriveAccess == true)
+        ? null
+        : state.googleAccount?.accessToken;
+    final list = await authSvc.listDriveWorkbooks(
+      searchQuery: searchQuery,
+      overrideToken: driveOverride,
+    );
+    final latest = authSvc.currentSession;
+    if (latest != null && latest.accessToken != state.googleAccount?.accessToken) {
+      state = state.copyWith(googleAccount: latest);
+    }
+    return list;
+  }
+
+  Future<GoogleSheetConnectOutcome> connectDriveWorkbook(
+    GoogleDriveFileEntry file, {
+    String? preferredSheetName,
+  }) async {
+    final authSvc = ref.read(googleAuthServiceProvider);
+    final account = state.googleAccount ?? await authSvc.tryAutoSilentSignIn();
+    final driveOverride = (authSvc.currentSession?.hasDriveAccess == true)
+        ? null
+        : account?.accessToken;
+    final bytes = await authSvc.downloadDriveWorkbookBytes(
+      file,
+      overrideToken: driveOverride,
+    );
+    final latestSession = authSvc.currentSession ?? account;
+    final token =
+        latestSession?.accessToken ?? await authSvc.getValidAccessToken();
+    final email = latestSession?.email ??
+        state.googleExcelConfig?.googleEmail ??
+        'user@gmail.com';
+    final outcome = await ref
+        .read(googleSheetsServiceProvider)
+        .connectFromDriveBytes(
+          googleEmail: email,
+          driveFileId: file.id,
+          fileName: file.name,
+          bytes: bytes,
+          isDriveXlsxFile: !file.isGoogleSpreadsheet,
+          preferredSheetName: preferredSheetName,
+          accessToken: token,
         );
+    final policy = await _resolvePolicyFor(
+      excelFilePath: outcome.config.localMirrorPath,
+      sheetLabel: outcome.preview.fileName,
+      googleCfg: outcome.config,
+    );
+    final current = state.activeSession;
+    if (current != null) {
+      await ref.read(storageRepositoryProvider).saveSession(
+            current.copyWith(
+              title: file.name,
+              excelFilePath: outcome.config.localMirrorPath,
+              sheetName: outcome.preview.activeSheet,
+              updatedAt: DateTime.now(),
+            ),
+          );
+    }
+    state = state.copyWith(
+      excelPreview: outcome.preview,
+      googleExcelConfig: outcome.config,
+      activeSheetPolicy: policy,
+    );
     await loadAll();
+    return outcome;
+  }
+
+  Future<String> syncActiveWorkbookToGoogleDrive() async {
+    final authSvc = ref.read(googleAuthServiceProvider);
+    final account = state.googleAccount ?? await authSvc.tryAutoSilentSignIn();
+    final token = (account?.accessToken.isNotEmpty ?? false)
+        ? account!.accessToken
+        : await authSvc.getValidAccessToken();
+    if (token == null || token.isEmpty) {
+      if (account != null && !account.hasDriveAccess) {
+        throw const GoogleAuthException(
+          'Signed in to Google, but Drive & Excel scope is not granted yet. Tap "Grant Drive Access".',
+          requiresScopeAuthorization: true,
+        );
+      }
+      throw const GoogleAuthException(
+        'Please sign in with your Google Account first.',
+        requiresScopeAuthorization: true,
+      );
+    }
+
+    final filePath =
+        state.excelPreview?.filePath ?? state.activeSession?.excelFilePath;
+    if (filePath == null || !await File(filePath).exists()) {
+      throw const GoogleAuthException('No local .xlsx workbook found to upload.');
+    }
+
+    final fileName = state.excelPreview?.fileName ??
+        filePath.split('/').last.split('\\').last;
+    final existingDriveId =
+        (state.googleExcelConfig?.isDriveXlsxFile == true)
+            ? state.googleExcelConfig?.spreadsheetId
+            : null;
+    final driveOverride =
+        (authSvc.currentSession?.hasDriveAccess == true) ? null : token;
+    final driveId = await authSvc.uploadWorkbookToDrive(
+      fileName: fileName,
+      xlsxBytes: await File(filePath).readAsBytes(),
+      existingDriveFileId: existingDriveId,
+      overrideToken: driveOverride,
+    );
+
+    final latestAcc = authSvc.currentSession ?? account;
+    final latestToken =
+        (latestAcc != null && latestAcc.accessToken.isNotEmpty)
+            ? latestAcc.accessToken
+            : token;
+    if (latestAcc != null) {
+      final newCfg = GoogleExcelAccountConfig(
+        googleEmail: latestAcc.email,
+        spreadsheetId: driveId,
+        sheetUrl: 'https://drive.google.com/file/d/$driveId/view',
+        sheetName: state.excelPreview?.activeSheet ?? 'Sheet1',
+        localMirrorPath: filePath,
+        accessToken: latestToken,
+        isOfflineMirror: false,
+        isDriveXlsxFile: true,
+        connectedAt: DateTime.now(),
+      );
+      await ref.read(googleSheetsServiceProvider).saveConfig(newCfg);
+      state = state.copyWith(
+        googleAccount: latestAcc,
+        googleExcelConfig: newCfg,
+      );
+    }
+
+    await runCloudSync(CloudProviderType.googleDrive);
+    return driveId;
   }
 
   Future<SyncSummary> runCloudSync(CloudProviderType provider) async {
-    final summary =
-        await ref.read(syncBackupRepositoryProvider).runEncryptedBackupAndSync(provider);
+    final summary = await ref
+        .read(syncBackupRepositoryProvider)
+        .runEncryptedBackupAndSync(provider);
     await loadAll();
     return summary;
-  }
-
-  Future<void> notifyHodNow() async {
-    final session = state.activeSession;
-    await ref.read(storageRepositoryProvider).addNotification(
-          AppNotification(
-            id: 'NTF-${_uuid.v4().substring(0, 6)}',
-            title: 'Result Sheet Shared with HOD',
-            body:
-                '${session?.title ?? 'Subject Marks'} (${state.activeSessionResults.length} entries) sent for HOD review.',
-            targetRole: 'HOD',
-            createdAt: DateTime.now(),
-          ),
-        );
-    await loadAll();
-  }
-
-  Future<void> switchInstitution(String institutionId) async {
-    await ref
-        .read(multiInstitutionAdapterProvider)
-        .switchInstitution(institutionId);
-    final active = await ref.read(storageRepositoryProvider).getActiveInstitution();
-    if (active != null) {
-      ref.read(appSettingsProvider.notifier).updateInstitution(
-            name: active.name,
-            code: active.code,
-            address: active.address,
-          );
-    }
-    await loadAll();
-  }
-
-  Future<void> saveInstitutionProfile({
-    String? existingId,
-    required String name,
-    required String code,
-    required String address,
-    String department = 'Computer Science',
-    double defaultPassMark = 40.0,
-    bool setActive = true,
-  }) async {
-    final inst = InstitutionConfig(
-      id: existingId ?? 'INST-${_uuid.v4().substring(0, 5).toUpperCase()}',
-      name: name.trim(),
-      code: code.trim().toUpperCase(),
-      address: address.trim(),
-      department: department.trim().isEmpty ? 'Computer Science' : department.trim(),
-      defaultPassMark: defaultPassMark,
-    );
-    await ref
-        .read(storageRepositoryProvider)
-        .saveInstitution(inst, setActive: setActive);
-    if (setActive) {
-      ref.read(appSettingsProvider.notifier).updateInstitution(
-            name: inst.name,
-            code: inst.code,
-            address: inst.address,
-          );
-    }
-    await loadAll();
-  }
-
-  Future<void> saveCustomAreaTemplate({
-    required String name,
-    required String subjectCode,
-    required String targetColumn,
-    required ColumnValueType valueType,
-    required NormalizedRect area,
-    double maxMarks = 100,
-    bool applyImmediately = true,
-  }) async {
-    final tpl = AreaTemplate(
-      id: 'TPL-${_uuid.v4().substring(0, 6).toUpperCase()}',
-      name: name.trim(),
-      subjectCode: subjectCode.trim().toUpperCase(),
-      targetColumn: targetColumn.trim().toUpperCase(),
-      valueType: valueType,
-      area: area,
-      maxMarks: maxMarks,
-      createdAt: DateTime.now(),
-    );
-    await ref.read(storageRepositoryProvider).saveAreaTemplate(tpl);
-    if (applyImmediately) {
-      state = state.copyWith(selectedArea: area);
-    }
-    await loadAll();
-  }
-
-  void applyAreaTemplate(AreaTemplate template) {
-    state = state.copyWith(selectedArea: template.area);
   }
 }
 

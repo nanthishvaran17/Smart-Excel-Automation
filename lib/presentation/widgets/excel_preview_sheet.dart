@@ -41,7 +41,7 @@ Future<ExcelWorkbookPreview?> pickAndUploadExcelWorkbook(
           backgroundColor: AppTheme.accent,
           content: Text(
             'Loaded "${preview.fileName}" (${preview.activeSheet}) • '
-            '${preview.registerToRowIndex.length} students matched',
+            '${preview.totalDataRows} rows',
           ),
         ),
       );
@@ -113,7 +113,7 @@ Future<void> showExcelWorkbookPreviewSheet(
             Text(
               'Sheet: ${preview.activeSheet} • '
               '${preview.totalDataRows} rows • '
-              '${preview.registerToRowIndex.length} register numbers matched',
+              '${preview.headers.length} columns',
               style: Theme.of(ctx).textTheme.bodySmall,
             ),
             const SizedBox(height: 10),
@@ -122,16 +122,16 @@ Future<void> showExcelWorkbookPreviewSheet(
               runSpacing: 6,
               children: [
                 StatusPill(
-                  label: 'Reg No: Col ${preview.registerColumnLetter}',
+                  label: 'Key: Col ${preview.keyColumnLetter}',
                   color: AppTheme.primary,
                 ),
                 StatusPill(
-                  label: 'Name: Col ${preview.studentNameColumnLetter}',
+                  label: 'Label: Col ${preview.labelColumnLetter}',
                   color: AppTheme.accent,
                 ),
-                if (preview.suggestedMarkColumnLetter != null)
+                if (preview.suggestedTargetColumnLetter != null)
                   StatusPill(
-                    label: 'Mark: Col ${preview.suggestedMarkColumnLetter}',
+                    label: 'Value: Col ${preview.suggestedTargetColumnLetter}',
                     color: const Color(0xFF7C3AED),
                   ),
               ],

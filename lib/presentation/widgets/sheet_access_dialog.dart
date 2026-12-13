@@ -30,7 +30,7 @@ class _SheetAccessSheetState extends ConsumerState<_SheetAccessSheet> {
   late TextEditingController _editorsCtrl;
   late TextEditingController _newOwnerNameCtrl;
   late TextEditingController _newOwnerEmailCtrl;
-  Role _newOwnerRole = Role.hod;
+  Role _newOwnerRole = Role.owner;
   bool _isSaving = false;
 
   @override
@@ -191,7 +191,7 @@ class _SheetAccessSheetState extends ConsumerState<_SheetAccessSheet> {
               ],
               if (!canManage) ...[
                 const StatusPill(
-                  label: 'Only Owner, HOD, or Exam Cell can change access',
+                  label: 'Only the Sheet Owner can change access',
                   color: AppTheme.danger,
                   icon: Icons.lock_outline_rounded,
                 ),
@@ -255,7 +255,7 @@ class _SheetAccessSheetState extends ConsumerState<_SheetAccessSheet> {
                   enabled: canManage,
                   decoration: const InputDecoration(
                     labelText: 'Allowed Editor Emails (comma-separated)',
-                    hintText: 'staff1@college.edu.in, staff2@gmail.com',
+                    hintText: 'editor1@gmail.com, editor2@gmail.com',
                     prefixIcon: Icon(Icons.group_add_outlined),
                   ),
                 ),
@@ -274,7 +274,7 @@ class _SheetAccessSheetState extends ConsumerState<_SheetAccessSheet> {
                     enabled: canManage,
                     decoration: const InputDecoration(
                       labelText: 'New Owner Name',
-                      hintText: 'Dr. Ramesh Kumar',
+                      hintText: 'Alex Kumar',
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -284,7 +284,7 @@ class _SheetAccessSheetState extends ConsumerState<_SheetAccessSheet> {
                     keyboardType: TextInputType.emailAddress,
                     decoration: const InputDecoration(
                       labelText: 'New Owner Email',
-                      hintText: 'hod.cse@college.edu.in',
+                      hintText: 'alex@gmail.com',
                     ),
                   ),
                   const SizedBox(height: 8),

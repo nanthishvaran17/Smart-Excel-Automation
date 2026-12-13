@@ -2,13 +2,11 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
 import 'package:csv/csv.dart';
 import 'package:excel/excel.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-import '../../domain/entities/academic.dart';
 import '../../domain/entities/scanning.dart';
 import '../../domain/entities/templates.dart';
 
@@ -19,11 +17,11 @@ class ExcelWorkbookPreview {
   final String activeSheet;
   final List<String> headers;
   final List<List<String>> sampleRows;
-  final Map<String, int> registerToRowIndex;
+  final Map<String, int> keyToRowIndex;
   final int headerRowIndex;
-  final String registerColumnLetter;
-  final String studentNameColumnLetter;
-  final String? suggestedMarkColumnLetter;
+  final String keyColumnLetter;
+  final String labelColumnLetter;
+  final String? suggestedTargetColumnLetter;
   final int totalDataRows;
 
   const ExcelWorkbookPreview({
@@ -33,11 +31,11 @@ class ExcelWorkbookPreview {
     required this.activeSheet,
     required this.headers,
     required this.sampleRows,
-    required this.registerToRowIndex,
+    required this.keyToRowIndex,
     this.headerRowIndex = 0,
-    this.registerColumnLetter = 'A',
-    this.studentNameColumnLetter = 'B',
-    this.suggestedMarkColumnLetter,
+    this.keyColumnLetter = 'A',
+    this.labelColumnLetter = 'B',
+    this.suggestedTargetColumnLetter,
     this.totalDataRows = 0,
   });
 }
@@ -60,8 +58,8 @@ class ExcelUndoEntry {
   });
 }
 
-/// Manages real .xlsx read/write, college template auto-mapping, register-number
-/// row matching, undo/redo stacks, and CSV export.
+/// Manages `.xlsx` & `.csv` workbooks: create new sheets/tabs, auto-detect
+/// headers, append scanned rows, update by key column, undo/redo, and export.
 class ExcelService {
   final Future<Directory> Function() _documentsDirectoryProvider;
   final List<ExcelUndoEntry> _undoStack = [];
@@ -74,7 +72,7 @@ class ExcelService {
   bool get canUndo => _undoStack.isNotEmpty;
   bool get canRedo => _redoStack.isNotEmpty;
 
-  /// Converts 1-based or A..Z column letters to 0-based column index.
+  /// Converts A..Z column letters to 0-based column index.
   static int columnLetterToIndex(String letter) {
     final clean = letter.trim().toUpperCase();
     var result = 0;
@@ -97,10 +95,17 @@ class ExcelService {
     return letter;
   }
 
-  /// Creates a single clean sample college marks workbook on disk if none was picked yet.
-  Future<String> createSampleCollegeWorkbook({
-    required List<Student> students,
-    String fileName = 'Sample_Mark_Sheet.xlsx',
+  /// Creates a clean starter workbook on disk if none exists yet.
+  Future<String> createStarterWorkbook({
+    String fileName = 'Quick_Scan_Sheet.xlsx',
+    String sheetName = 'Sheet1',
+    List<String> headers = const [
+      'ID / Key',
+      'Name / Item',
+      'Value / Amount',
+      'Date',
+      'Notes',
+    ],
     Directory? overrideDirectory,
   }) async {
     final dir = overrideDirectory ?? await _documentsDirectoryProvider();
@@ -112,44 +117,87 @@ class ExcelService {
     final file = File(outPath);
     if (await file.exists()) return outPath;
 
-    final workbook = Excel.createExcel();
-    const sheetName = 'Marks';
-    final defaultSheet = workbook.getDefaultSheet();
-    if (defaultSheet != null && defaultSheet != sheetName) {
-      workbook.rename(defaultSheet, sheetName);
+    return createNewWorkbook(
+      title: p.basenameWithoutExtension(fileName),
+      sheetName: sheetName,
+      headers: headers,
+      exactFileName: fileName,
+      overrideDirectory: overrideDirectory,
+    );
+  }
+
+  /// Creates a brand-new `.xlsx` workbook on disk with optional headers & rows.
+  Future<String> createNewWorkbook({
+    required String title,
+    String sheetName = 'Sheet1',
+    List<String> headers = const [],
+    List<List<String>> initialRows = const [],
+    String? exactFileName,
+    Directory? overrideDirectory,
+  }) async {
+    final dir = overrideDirectory ?? await _documentsDirectoryProvider();
+    final excelDir = Directory(p.join(dir.path, 'excel_sheets'));
+    if (!await excelDir.exists()) {
+      await excelDir.create(recursive: true);
     }
-    final sheet = workbook[sheetName];
+    final safeBase = title
+        .trim()
+        .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    final fileName = exactFileName ??
+        '${safeBase.isEmpty ? 'Scan_Sheet' : safeBase}_${DateTime.now().millisecondsSinceEpoch}.xlsx';
+    final outPath = p.join(excelDir.path, fileName);
 
-    sheet.appendRow([
-      TextCellValue('Register No'),
-      TextCellValue('Student Name'),
-      TextCellValue('External Mark (100)'),
-      TextCellValue('Internal (25)'),
-      TextCellValue('Grade'),
-      TextCellValue('Attendance'),
-    ]);
+    final workbook = Excel.createExcel();
+    final cleanTab = sheetName.trim().isEmpty ? 'Sheet1' : sheetName.trim();
+    final defaultSheet = workbook.getDefaultSheet();
+    if (defaultSheet != null && defaultSheet != cleanTab) {
+      workbook.rename(defaultSheet, cleanTab);
+    }
+    final sheet = workbook[cleanTab];
 
-    for (final s in students) {
-      sheet.appendRow([
-        TextCellValue(s.registerNumber),
-        TextCellValue(s.name),
-        TextCellValue(''),
-        TextCellValue(''),
-        TextCellValue(''),
-        TextCellValue(''),
-      ]);
+    if (headers.any((h) => h.trim().isNotEmpty)) {
+      sheet.appendRow(headers.map((h) => TextCellValue(h.trim())).toList());
+    }
+    for (final row in initialRows) {
+      if (row.every((c) => c.trim().isEmpty)) continue;
+      sheet.appendRow(row.map((c) => TextCellValue(c.trim())).toList());
     }
 
     final bytes = workbook.save();
     if (bytes != null) {
-      await file.writeAsBytes(bytes, flush: true);
+      await File(outPath).writeAsBytes(bytes, flush: true);
     }
     return outPath;
   }
 
+  /// Adds a new worksheet tab to an existing `.xlsx` workbook.
+  Future<void> createNewSheetTab({
+    required String filePath,
+    required String newSheetName,
+    List<String> headers = const [],
+  }) async {
+    final file = File(filePath);
+    if (!await file.exists()) {
+      throw FileSystemException('Workbook file not found', filePath);
+    }
+    final workbook = Excel.decodeBytes(await file.readAsBytes());
+    final cleanTab = newSheetName.trim();
+    if (cleanTab.isEmpty) {
+      throw ArgumentError('Sheet tab name cannot be empty.');
+    }
+    final sheet = workbook[cleanTab];
+    if (sheet.rows.isEmpty && headers.any((h) => h.trim().isNotEmpty)) {
+      sheet.appendRow(headers.map((h) => TextCellValue(h.trim())).toList());
+    }
+    final bytes = workbook.save();
+    if (bytes != null) {
+      await file.writeAsBytes(bytes, flush: true);
+    }
+  }
+
   /// Persists a user-picked `.xlsx` or `.csv` workbook into the app's permanent
-  /// `excel_sheets` directory (converting `.csv` to `.xlsx`) so Android cache
-  /// cleanup never deletes active mark sheets, and validates readability.
+  /// `excel_sheets` directory (converting `.csv` to `.xlsx`) and validates it.
   Future<String> persistUploadedWorkbook({
     String? sourcePath,
     Uint8List? bytes,
@@ -175,7 +223,6 @@ class ExcelService {
       throw const FormatException('The selected Excel file is empty.');
     }
 
-    // Detect legacy binary .xls (OLE2 compound file: D0 CF 11 E0 A1 B1 1A E1)
     if (data.length >= 4 &&
         data[0] == 0xD0 &&
         data[1] == 0xCF &&
@@ -207,7 +254,7 @@ class ExcelService {
         .basenameWithoutExtension(originalFileName)
         .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
         .replaceAll(RegExp(r'^_+|_+$'), '');
-    final safeBase = baseName.isEmpty ? 'Uploaded_Mark_Sheet' : baseName;
+    final safeBase = baseName.isEmpty ? 'Uploaded_Sheet' : baseName;
     final outPath = p.join(
       excelDir.path,
       '${safeBase}_${DateTime.now().millisecondsSinceEpoch}.xlsx',
@@ -220,16 +267,14 @@ class ExcelService {
         throw const FormatException('The selected CSV file has no readable rows.');
       }
       final workbook = Excel.createExcel();
-      const sheetName = 'Marks';
+      const sheetName = 'Sheet1';
       final defaultSheet = workbook.getDefaultSheet();
       if (defaultSheet != null && defaultSheet != sheetName) {
         workbook.rename(defaultSheet, sheetName);
       }
       final sheet = workbook[sheetName];
       for (final row in rows) {
-        sheet.appendRow(
-          row.map((cell) => TextCellValue(cell)).toList(),
-        );
+        sheet.appendRow(row.map((cell) => TextCellValue(cell)).toList());
       }
       final outBytes = workbook.save();
       if (outBytes == null || outBytes.isEmpty) {
@@ -239,7 +284,6 @@ class ExcelService {
       return outPath;
     }
 
-    // Validate .xlsx structure before saving
     final Excel workbook;
     try {
       workbook = Excel.decodeBytes(data);
@@ -259,7 +303,7 @@ class ExcelService {
     return outPath;
   }
 
-  /// Reads an .xlsx file from bytes or path and builds header + register-row preview.
+  /// Reads an `.xlsx` file from disk and builds header + row preview.
   Future<ExcelWorkbookPreview> inspectWorkbook(
     String filePath, {
     String? preferredSheet,
@@ -292,7 +336,7 @@ class ExcelService {
         orElse: () => sheets.first,
       );
     } else {
-      activeSheet = 'Marks';
+      activeSheet = 'Sheet1';
     }
 
     final sheet = workbook.tables[activeSheet];
@@ -304,7 +348,7 @@ class ExcelService {
         activeSheet: activeSheet,
         headers: const [],
         sampleRows: const [],
-        registerToRowIndex: const {},
+        keyToRowIndex: const {},
       );
     }
 
@@ -325,10 +369,10 @@ class ExcelService {
     final dataRows = headerRowIdx + 1 < allRows.length
         ? allRows.sublist(headerRowIdx + 1)
         : const <List<String>>[];
-    final regColIdx = _guessRegisterColumn(headers, dataRows: dataRows);
-    final nameColIdx = _guessNameColumn(headers, regColIdx);
-    final markColIdx = _guessMarkColumn(headers, regColIdx, nameColIdx);
-    final regToRow = <String, int>{};
+    final keyColIdx = _guessKeyColumn(headers, dataRows: dataRows);
+    final labelColIdx = _guessLabelColumn(headers, keyColIdx);
+    final targetColIdx = _guessTargetColumn(headers, keyColIdx, labelColIdx);
+    final keyToRow = <String, int>{};
     final sampleRows = <List<String>>[];
     var totalDataRows = 0;
 
@@ -340,10 +384,10 @@ class ExcelService {
       if (sampleRows.length < 50) {
         sampleRows.add(strRow);
       }
-      if (regColIdx < strRow.length) {
-        final reg = strRow[regColIdx].trim().toUpperCase();
-        if (reg.isNotEmpty) {
-          regToRow[reg] = r;
+      if (keyColIdx < strRow.length) {
+        final key = strRow[keyColIdx].trim().toUpperCase();
+        if (key.isNotEmpty) {
+          keyToRow[key] = r;
         }
       }
     }
@@ -355,28 +399,25 @@ class ExcelService {
       activeSheet: activeSheet,
       headers: headers,
       sampleRows: sampleRows,
-      registerToRowIndex: regToRow,
+      keyToRowIndex: keyToRow,
       headerRowIndex: headerRowIdx,
-      registerColumnLetter: indexToColumnLetter(regColIdx),
-      studentNameColumnLetter: indexToColumnLetter(nameColIdx),
-      suggestedMarkColumnLetter:
-          markColIdx != null ? indexToColumnLetter(markColIdx) : null,
+      keyColumnLetter: indexToColumnLetter(keyColIdx),
+      labelColumnLetter: indexToColumnLetter(labelColIdx),
+      suggestedTargetColumnLetter:
+          targetColIdx != null ? indexToColumnLetter(targetColIdx) : null,
       totalDataRows: totalDataRows,
     );
   }
 
-  /// Auto-maps any college Excel headers to Register No, Student Name, and Mark columns.
+  /// Auto-maps Excel headers to ColumnRules based on column titles.
   ExcelMapping autoMapHeaders({
     required String mappingId,
     required String filePath,
     required String sheetName,
     required List<String> headers,
   }) {
-    final regIdx = _guessRegisterColumn(headers);
-    var nameIdx = headers.indexWhere(
-      (h) => h.toLowerCase().contains('name'),
-    );
-    if (nameIdx == -1) nameIdx = headers.length > 1 ? 1 : 0;
+    final keyIdx = _guessKeyColumn(headers);
+    final labelIdx = _guessLabelColumn(headers, keyIdx);
 
     final colMap = <int, ColumnRule>{};
     for (var i = 0; i < headers.length; i++) {
@@ -384,27 +425,35 @@ class ExcelService {
       final lower = h.toLowerCase();
       final letter = indexToColumnLetter(i);
       ColumnValueType type = ColumnValueType.text;
-      if (i == regIdx || lower.contains('reg') || lower.contains('roll')) {
-        type = ColumnValueType.registerNo;
-      } else if (lower.contains('mark') ||
-          lower.contains('score') ||
+      if (i == keyIdx ||
+          lower.contains('id') ||
+          lower.contains('code') ||
+          lower.contains('sku') ||
+          lower.contains('inv') ||
+          lower.contains('reg') ||
+          lower.contains('roll')) {
+        type = ColumnValueType.idCode;
+      } else if (lower.contains('amount') ||
+          lower.contains('price') ||
+          lower.contains('qty') ||
           lower.contains('total') ||
-          lower.contains('ext') ||
-          lower.contains('int')) {
+          lower.contains('value') ||
+          lower.contains('count') ||
+          lower.contains('mark') ||
+          lower.contains('score') ||
+          lower.contains('rate')) {
         type = ColumnValueType.number;
-      } else if (lower.contains('grade')) {
-        type = ColumnValueType.grade;
       } else if (lower.contains('date')) {
         type = ColumnValueType.date;
-      } else if (lower.contains('att') || lower.contains('status')) {
-        type = ColumnValueType.attendance;
+      } else if (lower.contains('status') ||
+          lower.contains('paid') ||
+          lower.contains('done')) {
+        type = ColumnValueType.yesNo;
       }
       colMap[i] = ColumnRule(
         excelColumnLetter: letter,
         headerName: h.isEmpty ? 'Column $letter' : h,
         valueType: type,
-        minNumeric: type == ColumnValueType.number ? 0 : null,
-        maxNumeric: type == ColumnValueType.number ? 100 : null,
       );
     }
 
@@ -412,153 +461,86 @@ class ExcelService {
       id: mappingId,
       filePath: filePath,
       sheetName: sheetName,
-      registerNoColumn: indexToColumnLetter(regIdx),
-      studentNameColumn: indexToColumnLetter(nameIdx),
+      keyColumn: indexToColumnLetter(keyIdx),
+      labelColumn: indexToColumnLetter(labelIdx),
       detectedColumnToExcel: colMap,
     );
   }
 
-  /// Extracts student roster entries (Register No, Name, Excel row index)
-  /// from an `.xlsx` file on disk.
-  Future<List<Student>> extractStudentsFromWorkbook(
-    String filePath, {
-    String? preferredSheet,
-    String department = 'Computer Science',
-    int semester = 3,
-  }) async {
-    final bytes = await File(filePath).readAsBytes();
-    return extractStudentsFromBytes(
-      bytes: bytes,
-      preferredSheet: preferredSheet,
-      department: department,
-      semester: semester,
-    );
-  }
-
-  /// Extracts student roster entries from decoded `.xlsx` bytes.
-  List<Student> extractStudentsFromBytes({
-    required Uint8List bytes,
-    String? preferredSheet,
-    String department = 'Computer Science',
-    int semester = 3,
-  }) {
-    final workbook = Excel.decodeBytes(bytes);
-    final sheets = workbook.tables.keys.toList();
-    final activeSheet = (preferredSheet != null && sheets.contains(preferredSheet))
-        ? preferredSheet
-        : (sheets.isNotEmpty
-            ? sheets.firstWhere(
-                (name) => (workbook.tables[name]?.rows.length ?? 0) > 1,
-                orElse: () => sheets.first,
-              )
-            : null);
-    if (activeSheet == null) return const [];
-
-    final sheet = workbook.tables[activeSheet];
-    if (sheet == null || sheet.rows.length <= 1) return const [];
-
-    final allRows = sheet.rows
-        .map((row) => row.map((c) => _cellToString(c?.value)).toList())
-        .toList();
-    final headerRowIdx = _detectHeaderRowIndex(allRows);
-    if (headerRowIdx + 1 >= allRows.length) return const [];
-
-    final headers = allRows[headerRowIdx];
-    final dataRows = allRows.sublist(headerRowIdx + 1);
-    final regColIdx = _guessRegisterColumn(headers, dataRows: dataRows);
-    final nameColIdx = _guessNameColumn(headers, regColIdx);
-
-    final students = <Student>[];
-    for (var r = headerRowIdx + 1; r < allRows.length; r++) {
-      final row = allRows[r];
-      if (regColIdx >= row.length) continue;
-      final reg = row[regColIdx].trim().toUpperCase();
-      if (reg.isEmpty || _looksLikeHeaderText(reg)) continue;
-      final name = nameColIdx < row.length ? row[nameColIdx].trim() : '';
-      students.add(
-        Student(
-          id: 'STU-$reg',
-          registerNumber: reg,
-          name: name.isEmpty ? 'Student $reg' : name,
-          department: department,
-          semester: semester,
-          excelRowIndex: r,
-        ),
-      );
-    }
-    return students;
-  }
-
-  /// Extracts student roster entries from a `.csv` file content string.
-  List<Student> extractStudentsFromCsv(
-    String csvContent, {
-    String department = 'Computer Science',
-    int semester = 3,
-  }) {
-    final rows = _parseCsvRows(csvContent);
-    if (rows.length <= 1) return const [];
-
-    final headerRowIdx = _detectHeaderRowIndex(rows);
-    if (headerRowIdx + 1 >= rows.length) return const [];
-
-    final headers = rows[headerRowIdx];
-    final dataRows = rows.sublist(headerRowIdx + 1);
-    final regColIdx = _guessRegisterColumn(headers, dataRows: dataRows);
-    final nameColIdx = _guessNameColumn(headers, regColIdx);
-
-    final students = <Student>[];
-    for (var r = headerRowIdx + 1; r < rows.length; r++) {
-      final row = rows[r];
-      if (regColIdx >= row.length) continue;
-      final reg = row[regColIdx].trim().toUpperCase();
-      if (reg.isEmpty || _looksLikeHeaderText(reg)) continue;
-      final name = nameColIdx < row.length ? row[nameColIdx].trim() : '';
-      students.add(
-        Student(
-          id: 'STU-$reg',
-          registerNumber: reg,
-          name: name.isEmpty ? 'Student $reg' : name,
-          department: department,
-          semester: semester,
-          excelRowIndex: r,
-        ),
-      );
-    }
-    return students;
-  }
-
-  int _guessNameColumn(List<String> headers, int regColIdx) {
-    final idx = headers.indexWhere((h) {
-      final l = h.trim().toLowerCase();
-      return l.contains('name') || l.contains('student') || l.contains('candidate');
-    });
-    if (idx != -1 && idx != regColIdx) return idx;
-    for (var i = 0; i < headers.length; i++) {
-      if (i == regColIdx) continue;
-      final l = headers[i].trim().toLowerCase();
-      if (l == 's.no' || l == 'sno' || l == 'sl.no' || l == '#') continue;
-      return i;
-    }
-    if (headers.length > 1) return regColIdx == 0 ? 1 : 0;
-    return 0;
-  }
-
-  /// Writes a single validated cell value into the matched student row & column
-  /// and records an undo snapshot.
-  Future<int> writeCellByRegisterNumber({
+  /// Appends a single row of column-letter -> value pairs to the sheet.
+  Future<int> appendColumnValuesRow({
     required String filePath,
     required String sheetName,
-    required String registerNumber,
+    required Map<String, String> columnValues,
+    Map<String, ColumnValueType> columnTypes = const {},
+    List<String>? createHeadersIfEmpty,
+  }) async {
+    final file = File(filePath);
+    if (!await file.exists()) {
+      throw FileSystemException('Workbook file not found', filePath);
+    }
+    final workbook = Excel.decodeBytes(await file.readAsBytes());
+    final resolvedSheet = workbook.tables.containsKey(sheetName)
+        ? sheetName
+        : (workbook.tables.keys.isNotEmpty
+            ? workbook.tables.keys.first
+            : sheetName);
+    final sheet = workbook[resolvedSheet];
+
+    if (sheet.rows.isEmpty &&
+        createHeadersIfEmpty != null &&
+        createHeadersIfEmpty.any((h) => h.trim().isNotEmpty)) {
+      sheet.appendRow(
+        createHeadersIfEmpty.map((h) => TextCellValue(h.trim())).toList(),
+      );
+    }
+
+    final targetRow = sheet.maxRows;
+    for (final entry in columnValues.entries) {
+      final colIdx = columnLetterToIndex(entry.key);
+      final type = columnTypes[entry.key] ?? ColumnValueType.text;
+      sheet.updateCell(
+        CellIndex.indexByColumnRow(columnIndex: colIdx, rowIndex: targetRow),
+        _toCellValue(entry.value, type),
+      );
+    }
+
+    final outBytes = workbook.save();
+    if (outBytes != null) {
+      await file.writeAsBytes(outBytes, flush: true);
+    }
+    if (columnValues.isNotEmpty) {
+      final firstEntry = columnValues.entries.first;
+      _undoStack.add(
+        ExcelUndoEntry(
+          filePath: filePath,
+          sheetName: resolvedSheet,
+          rowIndex: targetRow,
+          colIndex: columnLetterToIndex(firstEntry.key),
+          previousValue: '',
+          newValue: firstEntry.value,
+        ),
+      );
+      _redoStack.clear();
+    }
+    return targetRow;
+  }
+
+  /// Writes a single value into a matched key row (if [matchByKey] is true and
+  /// found) or appends a new row cleanly.
+  Future<int> writeCellByKeyOrAppend({
+    required String filePath,
+    required String sheetName,
+    required String rowKey,
+    String rowLabel = '',
     required String targetColumnLetter,
     required String value,
     required ColumnValueType valueType,
-    String? registerColumnLetter,
+    String keyColumnLetter = 'A',
+    String? labelColumnLetter,
+    bool matchByKey = true,
     int? fallbackRowIndex,
   }) async {
-    final cleanReg = registerNumber.trim();
-    if (cleanReg.isEmpty) {
-      throw ArgumentError('Register number cannot be empty when writing to Excel.');
-    }
     final file = File(filePath);
     if (!await file.exists()) {
       throw FileSystemException('Workbook file not found', filePath);
@@ -576,32 +558,37 @@ class ExcelService {
         .map((row) => row.map((c) => _cellToString(c?.value)).toList())
         .toList();
     final headerRowIdx = allRows.isEmpty ? 0 : _detectHeaderRowIndex(allRows);
-    final headers =
-        headerRowIdx < allRows.length ? allRows[headerRowIdx] : const <String>[];
-    final dataRows = headerRowIdx + 1 < allRows.length
-        ? allRows.sublist(headerRowIdx + 1)
-        : const <List<String>>[];
-
-    final regCol = registerColumnLetter != null
-        ? columnLetterToIndex(registerColumnLetter)
-        : _guessRegisterColumn(headers, dataRows: dataRows);
+    final keyCol = columnLetterToIndex(keyColumnLetter);
     final targetCol = columnLetterToIndex(targetColumnLetter);
 
-    var targetRow = _findRowForRegister(
-      sheet,
-      regCol,
-      registerNumber,
-      startRow: headerRowIdx + 1,
-    );
+    int? targetRow;
+    if (matchByKey && rowKey.trim().isNotEmpty) {
+      targetRow = _findRowForKey(
+        sheet,
+        keyCol,
+        rowKey,
+        startRow: headerRowIdx + 1,
+      );
+    }
+    if (targetRow == null && fallbackRowIndex != null && fallbackRowIndex > headerRowIdx) {
+      targetRow = fallbackRowIndex;
+    }
     if (targetRow == null) {
-      if (fallbackRowIndex != null && fallbackRowIndex > headerRowIdx) {
-        targetRow = fallbackRowIndex;
-      } else {
-        targetRow = sheet.maxRows;
+      targetRow = sheet.maxRows;
+      if (rowKey.trim().isNotEmpty && keyCol != targetCol) {
         sheet.updateCell(
-          CellIndex.indexByColumnRow(columnIndex: regCol, rowIndex: targetRow),
-          TextCellValue(registerNumber),
+          CellIndex.indexByColumnRow(columnIndex: keyCol, rowIndex: targetRow),
+          TextCellValue(rowKey.trim()),
         );
+      }
+      if (rowLabel.trim().isNotEmpty && labelColumnLetter != null) {
+        final labelCol = columnLetterToIndex(labelColumnLetter);
+        if (labelCol != targetCol && labelCol != keyCol) {
+          sheet.updateCell(
+            CellIndex.indexByColumnRow(columnIndex: labelCol, rowIndex: targetRow),
+            TextCellValue(rowLabel.trim()),
+          );
+        }
       }
     }
 
@@ -634,14 +621,16 @@ class ExcelService {
     return targetRow;
   }
 
-  /// Writes all mapped rows from Table Mode in one batch operation.
+  /// Writes all mapped table rows into Excel (appending new rows or matching
+  /// existing rows by [keySourceColumnIndex] when [matchExistingByKey] is true).
   Future<int> writeTableRows({
     required String filePath,
     required String sheetName,
     required List<List<String>> tableRows,
     required Map<int, ColumnRule> columnMapping,
-    int? registerSourceColumnIndex,
-    String? registerExcelColumnLetter,
+    int? keySourceColumnIndex,
+    String? keyExcelColumnLetter,
+    bool matchExistingByKey = false,
   }) async {
     final file = File(filePath);
     if (!await file.exists()) {
@@ -656,6 +645,17 @@ class ExcelService {
             : sheetName);
     final sheet = workbook[resolvedSheet];
 
+    // If sheet has no rows at all, seed header row from columnMapping headers.
+    if (sheet.rows.isEmpty && columnMapping.isNotEmpty) {
+      for (final rule in columnMapping.values) {
+        final colIdx = columnLetterToIndex(rule.excelColumnLetter);
+        sheet.updateCell(
+          CellIndex.indexByColumnRow(columnIndex: colIdx, rowIndex: 0),
+          TextCellValue(rule.headerName),
+        );
+      }
+    }
+
     final allRows = sheet.rows
         .map((row) => row.map((c) => _cellToString(c?.value)).toList())
         .toList();
@@ -666,9 +666,9 @@ class ExcelService {
         ? allRows.sublist(headerRowIdx + 1)
         : const <List<String>>[];
 
-    final regExcelCol = registerExcelColumnLetter != null
-        ? columnLetterToIndex(registerExcelColumnLetter)
-        : _guessRegisterColumn(headers, dataRows: dataRows);
+    final keyExcelCol = keyExcelColumnLetter != null
+        ? columnLetterToIndex(keyExcelColumnLetter)
+        : _guessKeyColumn(headers, dataRows: dataRows);
 
     var written = 0;
     for (final row in tableRows) {
@@ -679,14 +679,15 @@ class ExcelService {
       if (!hasMappedValue) continue;
 
       int? targetRow;
-      if (registerSourceColumnIndex != null &&
-          registerSourceColumnIndex < row.length) {
-        final reg = row[registerSourceColumnIndex].trim();
-        if (reg.isNotEmpty) {
-          targetRow = _findRowForRegister(
+      if (matchExistingByKey &&
+          keySourceColumnIndex != null &&
+          keySourceColumnIndex < row.length) {
+        final key = row[keySourceColumnIndex].trim();
+        if (key.isNotEmpty) {
+          targetRow = _findRowForKey(
             sheet,
-            regExcelCol,
-            reg,
+            keyExcelCol,
+            key,
             startRow: headerRowIdx + 1,
           );
         }
@@ -764,12 +765,12 @@ class ExcelService {
     }
   }
 
-  /// Exports scan results to a clean RFC-4180 CSV file.
+  /// Exports scanned results to a clean RFC-4180 CSV file.
   Future<String> exportResultsToCsv({
     required String sessionTitle,
     required List<ScanResult> results,
   }) async {
-    final dir = await getApplicationDocumentsDirectory();
+    final dir = await _documentsDirectoryProvider();
     final exportDir = Directory(p.join(dir.path, 'exports'));
     if (!await exportDir.exists()) {
       await exportDir.create(recursive: true);
@@ -782,10 +783,9 @@ class ExcelService {
 
     final rows = <List<dynamic>>[
       [
-        'Register No',
-        'Student Name',
-        'Confirmed Value',
-        'Status',
+        'ID / Key',
+        'Label / Item',
+        'Value',
         'Confidence',
         'Excel Column',
         'Excel Row',
@@ -793,10 +793,9 @@ class ExcelService {
       ],
       ...results.map(
         (r) => [
-          r.registerNumber,
-          r.studentName,
+          r.rowKey,
+          r.rowLabel,
           r.confirmedValue,
-          r.specialStatus.name.toUpperCase(),
           '${(r.overallConfidence * 100).round()}%',
           r.targetColumn,
           r.excelRowIndex ?? '-',
@@ -810,128 +809,17 @@ class ExcelService {
     return csvPath;
   }
 
-  /// Exports scan results in University ERP JSON format with SHA-256 integrity checksum.
-  Future<String> exportResultsToUniversityErpJson({
-    required InstitutionConfig institution,
-    required ScanSession session,
-    required List<ScanResult> results,
-    Directory? overrideDirectory,
-  }) async {
-    final dir = overrideDirectory ?? await _documentsDirectoryProvider();
-    final exportDir = Directory(p.join(dir.path, 'exports'));
-    if (!await exportDir.exists()) {
-      await exportDir.create(recursive: true);
-    }
-    final safeName = session.subjectId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-    final outPath = p.join(
-      exportDir.path,
-      '${safeName}_ERP_${DateTime.now().millisecondsSinceEpoch}.json',
-    );
-
-    final records = results
-        .map(
-          (r) => {
-            'registerNumber': r.registerNumber,
-            'studentName': r.studentName,
-            'markOrValue': r.confirmedValue,
-            'specialStatus': r.specialStatus.code,
-            'targetColumn': r.targetColumn,
-            'confidence': double.parse(r.overallConfidence.toStringAsFixed(2)),
-            'scannedAt': r.scannedAt.toIso8601String(),
-          },
-        )
-        .toList();
-
-    final canonical = jsonEncode({
-      'institutionCode': institution.code,
-      'sessionId': session.id,
-      'records': records,
-    });
-    final checksum = sha256.convert(utf8.encode(canonical)).toString();
-
-    final payload = {
-      'schema': 'SmartMarkScan.UniversityERP.v1',
-      'exportedAt': DateTime.now().toIso8601String(),
-      'institution': institution.toJson(),
-      'examination': {
-        'sessionId': session.id,
-        'title': session.title,
-        'subjectId': session.subjectId,
-        'subjectName': session.subjectName,
-        'examId': session.examId,
-        'examName': session.examName,
-        'staffName': session.staffName,
-      },
-      'sha256Checksum': checksum,
-      'totalRecords': records.length,
-      'records': records,
-    };
-
-    await File(outPath).writeAsString(
-      const JsonEncoder.withIndent('  ').convert(payload),
-      flush: true,
-    );
-    return outPath;
-  }
-
-  /// Exports scan results in University ERP XML format for legacy COE portals.
-  Future<String> exportResultsToUniversityErpXml({
-    required InstitutionConfig institution,
-    required ScanSession session,
-    required List<ScanResult> results,
-    Directory? overrideDirectory,
-  }) async {
-    final dir = overrideDirectory ?? await _documentsDirectoryProvider();
-    final exportDir = Directory(p.join(dir.path, 'exports'));
-    if (!await exportDir.exists()) {
-      await exportDir.create(recursive: true);
-    }
-    final safeName = session.subjectId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-    final outPath = p.join(
-      exportDir.path,
-      '${safeName}_ERP_${DateTime.now().millisecondsSinceEpoch}.xml',
-    );
-
-    String esc(String v) => v
-        .replaceAll('&', '&amp;')
-        .replaceAll('<', '&lt;')
-        .replaceAll('>', '&gt;')
-        .replaceAll('"', '&quot;');
-
-    final buf = StringBuffer()
-      ..writeln('<?xml version="1.0" encoding="UTF-8"?>')
-      ..writeln('<UniversityErpMarkBatch schema="v1">')
-      ..writeln(
-        '  <Institution code="${esc(institution.code)}" name="${esc(institution.name)}" department="${esc(institution.department)}" />',
-      )
-      ..writeln(
-        '  <Session id="${esc(session.id)}" subject="${esc(session.subjectName)}" exam="${esc(session.examName)}" column="${esc(session.targetColumn)}" />',
-      )
-      ..writeln('  <Students count="${results.length}">');
-
-    for (final r in results) {
-      buf.writeln(
-        '    <Student registerNo="${esc(r.registerNumber)}" name="${esc(r.studentName)}" value="${esc(r.confirmedValue)}" status="${esc(r.specialStatus.code)}" confidence="${r.overallConfidence.toStringAsFixed(2)}" />',
-      );
-    }
-    buf.writeln('  </Students>');
-    buf.writeln('</UniversityErpMarkBatch>');
-
-    await File(outPath).writeAsString(buf.toString(), flush: true);
-    return outPath;
-  }
-
-  int? _findRowForRegister(
+  int? _findRowForKey(
     Sheet sheet,
-    int regCol,
-    String registerNumber, {
+    int keyCol,
+    String key, {
     int startRow = 1,
   }) {
-    final target = registerNumber.trim().toUpperCase();
+    final target = key.trim().toUpperCase();
     for (var r = startRow; r < sheet.rows.length; r++) {
       final row = sheet.rows[r];
-      if (regCol < row.length) {
-        final cellText = _cellToString(row[regCol]?.value).trim().toUpperCase();
+      if (keyCol < row.length) {
+        final cellText = _cellToString(row[keyCol]?.value).trim().toUpperCase();
         if (cellText == target) return r;
       }
     }
@@ -946,7 +834,6 @@ class ExcelService {
     if (cleaned.trim().isEmpty) return const [];
 
     var rows = const CsvToListConverter(eol: '\n').convert(cleaned);
-    // Fallback for semicolon/tab-delimited CSV exports (common in European Excel)
     if (rows.isNotEmpty && rows.first.length == 1) {
       final firstLine = cleaned.split('\n').first;
       if (firstLine.contains(';')) {
@@ -982,17 +869,20 @@ class ExcelService {
       var score = 0;
       for (final cell in nonEmpty) {
         final l = cell.trim().toLowerCase();
-        if (_isStrongRegisterHeader(l)) {
+        if (_isStrongKeyHeader(l)) {
           score += 4;
-        } else if (l.contains('name') || l.contains('student')) {
+        } else if (l.contains('name') ||
+            l.contains('item') ||
+            l.contains('desc') ||
+            l.contains('title')) {
           score += 3;
-        } else if (l.contains('mark') ||
-            l.contains('score') ||
+        } else if (l.contains('amount') ||
+            l.contains('price') ||
             l.contains('total') ||
-            l.contains('grade') ||
-            l.contains('ext') ||
-            l.contains('int') ||
-            l.contains('att')) {
+            l.contains('value') ||
+            l.contains('qty') ||
+            l.contains('date') ||
+            l.contains('note')) {
           score += 2;
         } else if (l == 's.no' || l == 'sno' || l == 'sl.no' || l == '#') {
           score += 1;
@@ -1012,50 +902,30 @@ class ExcelService {
     return firstNonEmpty == -1 ? 0 : firstNonEmpty;
   }
 
-  bool _isStrongRegisterHeader(String lower) {
-    return lower.contains('reg') ||
+  bool _isStrongKeyHeader(String lower) {
+    return lower == 'id' ||
+        lower.endsWith(' id') ||
+        lower.contains('code') ||
+        lower.contains('sku') ||
+        lower.contains('inv') ||
+        lower.contains('bill') ||
+        lower.contains('ref') ||
+        lower.contains('reg') ||
         lower.contains('roll') ||
-        lower.contains('usn') ||
-        lower.contains('hall') ||
-        lower.contains('ht no') ||
-        lower.contains('htno') ||
-        lower.contains('enroll') ||
-        lower.contains('matric') ||
-        lower.contains('admission');
+        lower.contains('key');
   }
 
-  bool _looksLikeHeaderText(String upperValue) {
-    final l = upperValue.trim().toLowerCase();
-    return l == 'register no' ||
-        l == 'reg no' ||
-        l == 'regno' ||
-        l == 'roll no' ||
-        l == 'rollno' ||
-        l == 'student id' ||
-        l == 'usn';
-  }
-
-  int _guessRegisterColumn(
+  int _guessKeyColumn(
     List<String> headers, {
     List<List<String>> dataRows = const [],
   }) {
     final strongIdx = headers.indexWhere(
-      (h) => _isStrongRegisterHeader(h.trim().toLowerCase()),
+      (h) => _isStrongKeyHeader(h.trim().toLowerCase()),
     );
     if (strongIdx != -1) return strongIdx;
 
-    final idIdx = headers.indexWhere((h) {
-      final l = h.trim().toLowerCase();
-      if (l.contains('email') || l.contains('subject') || l.contains('course')) {
-        return false;
-      }
-      return l.contains('student id') || l == 'id' || l.endsWith(' id');
-    });
-    if (idIdx != -1) return idIdx;
-
-    // Fallback: inspect sample rows for register-number-like alphanumeric codes
     if (dataRows.isNotEmpty && headers.isNotEmpty) {
-      final regPattern = RegExp(r'^[A-Z0-9-]{5,18}$');
+      final codePattern = RegExp(r'^[A-Z0-9-]{3,18}$');
       final sampleCount = dataRows.length < 8 ? dataRows.length : 8;
       var bestCol = -1;
       var bestHits = 0;
@@ -1064,7 +934,7 @@ class ExcelService {
         for (var r = 0; r < sampleCount; r++) {
           if (c >= dataRows[r].length) continue;
           final val = dataRows[r][c].trim().toUpperCase();
-          if (regPattern.hasMatch(val) && RegExp(r'\d').hasMatch(val)) {
+          if (codePattern.hasMatch(val) && RegExp(r'\d').hasMatch(val)) {
             hits++;
           }
         }
@@ -1079,18 +949,38 @@ class ExcelService {
     return 0;
   }
 
-  int? _guessMarkColumn(List<String> headers, int regColIdx, int nameColIdx) {
+  int _guessLabelColumn(List<String> headers, int keyColIdx) {
     final idx = headers.indexWhere((h) {
       final l = h.trim().toLowerCase();
-      return l.contains('mark') ||
-          l.contains('score') ||
-          l.contains('total') ||
-          l.contains('ext') ||
-          l.contains('int');
+      return l.contains('name') ||
+          l.contains('item') ||
+          l.contains('desc') ||
+          l.contains('title');
     });
-    if (idx != -1 && idx != regColIdx && idx != nameColIdx) return idx;
+    if (idx != -1 && idx != keyColIdx) return idx;
     for (var i = 0; i < headers.length; i++) {
-      if (i != regColIdx && i != nameColIdx) return i;
+      if (i == keyColIdx) continue;
+      final l = headers[i].trim().toLowerCase();
+      if (l == 's.no' || l == 'sno' || l == 'sl.no' || l == '#') continue;
+      return i;
+    }
+    if (headers.length > 1) return keyColIdx == 0 ? 1 : 0;
+    return 0;
+  }
+
+  int? _guessTargetColumn(List<String> headers, int keyColIdx, int labelColIdx) {
+    final idx = headers.indexWhere((h) {
+      final l = h.trim().toLowerCase();
+      return l.contains('amount') ||
+          l.contains('value') ||
+          l.contains('total') ||
+          l.contains('price') ||
+          l.contains('qty') ||
+          l.contains('count');
+    });
+    if (idx != -1 && idx != keyColIdx && idx != labelColIdx) return idx;
+    for (var i = 0; i < headers.length; i++) {
+      if (i != keyColIdx && i != labelColIdx) return i;
     }
     return null;
   }

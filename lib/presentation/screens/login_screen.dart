@@ -4,8 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
-import '../../data/services/auth_security_service.dart';
-import '../../domain/entities/user.dart';
+import '../../data/services/google_auth_service.dart';
 import '../l10n/app_localizations.dart';
 import '../navigation/main_shell.dart';
 import '../providers/app_providers.dart';
@@ -18,60 +17,55 @@ class LoginScreen extends ConsumerStatefulWidget {
 }
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
-  Role _selectedRole = Role.staff;
   final _nameController = TextEditingController();
-  final _deptController = TextEditingController(text: 'Computer Science');
-  final _pinController = TextEditingController(text: '1234');
-  BiometricCapability? _bioCapability;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadBiometrics();
-  }
-
-  Future<void> _loadBiometrics() async {
-    final cap =
-        await ref.read(authSecurityServiceProvider).getBiometricCapability();
-    if (mounted) {
-      setState(() => _bioCapability = cap);
-    }
-  }
+  bool _googleBusy = false;
+  String? _googleError;
 
   @override
   void dispose() {
     _nameController.dispose();
-    _deptController.dispose();
-    _pinController.dispose();
     super.dispose();
   }
 
-  Future<void> _submit({bool biometric = false}) async {
+  Future<void> _continueWithGoogle() async {
+    if (_googleBusy) return;
     HapticFeedback.lightImpact();
-    if (biometric) {
-      final outcome = await ref
-          .read(authSecurityServiceProvider)
-          .authenticateBiometricDetailed('Unlock Smart Mark Scan');
-      if (!outcome.isSuccess && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(outcome.message)),
-        );
-        return;
-      }
+    setState(() {
+      _googleBusy = true;
+      _googleError = null;
+    });
+    try {
+      final session =
+          await ref.read(workspaceProvider.notifier).signInGoogleAccount();
+      await ref.read(authProvider.notifier).loginWithGoogleSession(session);
+      await ref.read(workspaceProvider.notifier).loadAll();
+      if (!mounted) return;
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => const MainShell()),
+      );
+    } on GoogleAuthException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _googleBusy = false;
+        _googleError = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _googleBusy = false;
+        _googleError = 'Google sign-in failed: $e';
+      });
     }
+  }
 
-    final resolvedName = _nameController.text.trim().isEmpty
-        ? '${_selectedRole.displayName} User'
+  Future<void> _continueOffline() async {
+    HapticFeedback.lightImpact();
+    final name = _nameController.text.trim().isEmpty
+        ? 'User'
         : _nameController.text.trim();
-    final success = await ref.read(authProvider.notifier).login(
-          role: _selectedRole,
-          name: resolvedName,
-          department: _deptController.text,
-          pin: _pinController.text,
-          skipPinViaBiometric: biometric,
-        );
+    final ok = await ref.read(authProvider.notifier).loginOffline(name: name);
     if (!mounted) return;
-    if (success) {
+    if (ok) {
       await ref.read(workspaceProvider.notifier).loadAll();
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
@@ -93,19 +87,19 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const SizedBox(height: AppTheme.s8),
+              const SizedBox(height: AppTheme.s16),
               Row(
                 children: [
                   Container(
-                    padding: const EdgeInsets.all(10),
+                    padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
                       color: scheme.primary.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(16),
                     ),
                     child: Icon(
-                      Icons.verified_user_rounded,
+                      Icons.document_scanner_rounded,
                       color: scheme.primary,
-                      size: 28,
+                      size: 30,
                     ),
                   ),
                   const SizedBox(width: AppTheme.s16),
@@ -117,6 +111,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           l10n.t('login_title'),
                           style: Theme.of(context).textTheme.headlineMedium,
                         ),
+                        const SizedBox(height: 2),
                         Text(
                           l10n.t('login_subtitle'),
                           style: Theme.of(context).textTheme.bodySmall,
@@ -128,96 +123,103 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               ),
               const SizedBox(height: AppTheme.s24),
 
-              // Role Selector Cards (Flipkart/Swiggy card style)
-              IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: Role.values.map((role) {
-                    final selected = _selectedRole == role;
-                    final icon = switch (role) {
-                      Role.staff => Icons.badge_rounded,
-                      Role.hod => Icons.supervisor_account_rounded,
-                      Role.examCell => Icons.admin_panel_settings_rounded,
-                    };
-                    return Expanded(
-                      child: Padding(
-                        padding: EdgeInsets.only(
-                          right: role != Role.examCell ? AppTheme.s8 : 0,
-                        ),
-                        child: SmartCard(
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            setState(() => _selectedRole = role);
-                          },
-                          color: selected
-                              ? scheme.primary.withValues(alpha: 0.1)
-                              : scheme.surface,
-                          borderColor:
-                              selected ? scheme.primary : scheme.outlineVariant,
-                          padding: const EdgeInsets.symmetric(
-                            vertical: 14,
-                            horizontal: 8,
+              // Primary Google Account Sign-In Card
+              SmartCard(
+                borderColor: AppTheme.accent.withValues(alpha: 0.5),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppTheme.accent.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(12),
                           ),
+                          child: const Icon(
+                            Icons.add_to_drive_rounded,
+                            color: AppTheme.accent,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
                           child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Icon(
-                                icon,
-                                color: selected
-                                    ? scheme.primary
-                                    : scheme.onSurface.withValues(alpha: 0.65),
-                              ),
-                              const SizedBox(height: 6),
                               Text(
-                                l10n.isTamil
-                                    ? role.displayNameTamil
-                                    : role.displayName,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 13,
-                                  color: selected ? scheme.primary : null,
-                                ),
+                                'Google Account & Drive Sheets',
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                              Text(
+                                'Auto-browse Google Sheets & save scans live',
+                                style: Theme.of(context).textTheme.bodySmall,
                               ),
                             ],
                           ),
                         ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-              ),
-              const SizedBox(height: AppTheme.s16),
-
-              // Role Permissions Preview
-              SmartCard(
-                color: scheme.surfaceContainerHighest.withValues(alpha: 0.4),
-                padding: const EdgeInsets.all(12),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    const StatusPill(
-                      label: 'Scan & OCR',
-                      color: AppTheme.accent,
-                      icon: Icons.check_circle_outline,
+                      ],
                     ),
-                    if (_selectedRole.permissions.canApproveResults)
-                      const StatusPill(
-                        label: 'Approve & Grace Rules',
-                        color: AppTheme.primary,
-                        icon: Icons.verified_outlined,
+                    const SizedBox(height: AppTheme.s16),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppTheme.accent,
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed:
+                            (_googleBusy || authState.isLoading)
+                                ? null
+                                : _continueWithGoogle,
+                        icon: _googleBusy
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.login_rounded),
+                        label: Text(
+                          _googleBusy
+                              ? 'Connecting Google Account...'
+                              : 'Continue with Google',
+                        ),
                       ),
-                    if (_selectedRole.permissions.canExportOfficialPdf)
-                      const StatusPill(
-                        label: 'Official Result PDF',
-                        color: Color(0xFF7C3AED),
-                        icon: Icons.picture_as_pdf_outlined,
+                    ),
+                    if (_googleError != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        _googleError!,
+                        style: TextStyle(
+                          color: scheme.error,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
+                    ],
                   ],
                 ),
+              ),
+              const SizedBox(height: AppTheme.s24),
+
+              Row(
+                children: [
+                  const Expanded(child: Divider()),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Text(
+                      'OR USE OFFLINE WITH LOCAL EXCEL',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurface.withValues(alpha: 0.55),
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                  ),
+                  const Expanded(child: Divider()),
+                ],
               ),
               const SizedBox(height: AppTheme.s16),
 
@@ -225,101 +227,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 controller: _nameController,
                 decoration: InputDecoration(
                   labelText: l10n.t('enter_name'),
-                  hintText: 'e.g. Faculty Name',
+                  hintText: 'e.g. Nanthish (Optional)',
                   prefixIcon: const Icon(Icons.person_outline_rounded),
                 ),
               ),
               const SizedBox(height: AppTheme.s16),
-              TextField(
-                controller: _deptController,
-                decoration: InputDecoration(
-                  labelText: l10n.t('enter_dept'),
-                  prefixIcon: const Icon(Icons.school_outlined),
-                ),
-              ),
-              const SizedBox(height: AppTheme.s16),
-              TextField(
-                controller: _pinController,
-                keyboardType: TextInputType.number,
-                obscureText: true,
-                maxLength: 6,
-                decoration: InputDecoration(
-                  labelText: l10n.t('enter_pin'),
-                  prefixIcon: const Icon(Icons.lock_outline_rounded),
-                ),
-              ),
-
-              if (authState.errorMessage != null) ...[
-                const SizedBox(height: AppTheme.s8),
-                Text(
-                  authState.errorMessage!,
-                  style: TextStyle(
-                    color: scheme.error,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-              const SizedBox(height: AppTheme.s16),
-
               SizedBox(
                 width: double.infinity,
-                child: FilledButton.icon(
-                  onPressed: authState.isLoading ? null : () => _submit(),
-                  icon: const Icon(Icons.login_rounded),
+                child: OutlinedButton.icon(
+                  onPressed: authState.isLoading ? null : _continueOffline,
+                  icon: const Icon(Icons.bolt_rounded),
                   label: Text(l10n.t('sign_in')),
-                ),
-              ),
-              const SizedBox(height: AppTheme.s16),
-              // Mobile Biometric Quick-Unlock Card
-              SmartCard(
-                onTap: authState.isLoading
-                    ? null
-                    : () => _submit(biometric: true),
-                color: (_bioCapability?.isReady ?? false)
-                    ? AppTheme.accent.withValues(alpha: 0.08)
-                    : scheme.surfaceContainerHighest.withValues(alpha: 0.35),
-                borderColor: (_bioCapability?.isReady ?? false)
-                    ? AppTheme.accent.withValues(alpha: 0.5)
-                    : scheme.outlineVariant,
-                child: Row(
-                  children: [
-                    Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        color: AppTheme.accent.withValues(alpha: 0.16),
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
-                        Icons.fingerprint_rounded,
-                        color: AppTheme.accent,
-                        size: 28,
-                      ),
-                    ),
-                    const SizedBox(width: AppTheme.s16),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            l10n.t('unlock_biometric'),
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            _bioCapability?.displayLabel ??
-                                'Checking mobile biometrics...',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const Icon(
-                      Icons.arrow_forward_ios_rounded,
-                      size: 16,
-                      color: AppTheme.accent,
-                    ),
-                  ],
                 ),
               ),
             ],

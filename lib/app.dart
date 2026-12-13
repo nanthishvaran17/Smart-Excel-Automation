@@ -23,7 +23,7 @@ class SmartMarkScanApp extends ConsumerWidget {
     );
 
     return MaterialApp(
-      title: 'Smart Mark Scan',
+      title: 'Smart Excel Scan',
       debugShowCheckedModeBanner: false,
       locale: locale,
       supportedLocales: AppLocalizations.supportedLocales,

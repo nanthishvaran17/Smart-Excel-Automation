@@ -5,11 +5,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
 import '../../core/widgets/shimmer_loader.dart';
-import '../../core/widgets/top_pull_down_drawer.dart';
 import '../../domain/entities/scanning.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
-import 'ai_assistant_sheet.dart';
+import '../widgets/excel_preview_sheet.dart';
+import '../widgets/google_drive_picker_sheet.dart';
 import 'setup_screen.dart';
 
 class HomeScreen extends ConsumerWidget {
@@ -21,8 +21,8 @@ class HomeScreen extends ConsumerWidget {
     final auth = ref.watch(authProvider);
     final workspace = ref.watch(workspaceProvider);
     final scheme = Theme.of(context).colorScheme;
-    final unreadCount =
-        workspace.notifications.where((n) => !n.isRead).length;
+    final googleAcc = workspace.googleAccount;
+    final preview = workspace.excelPreview;
 
     return Scaffold(
       appBar: AppBar(
@@ -31,13 +31,15 @@ class HomeScreen extends ConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '${l10n.t('greeting')} ${auth.user?.name ?? 'Staff'}',
+              '${l10n.t('greeting')} ${auth.user?.name ?? googleAcc?.displayName ?? 'User'}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.titleLarge,
             ),
             Text(
-              '${auth.user?.role.displayName ?? 'Staff'} • ${auth.user?.department ?? 'CSE'} • Offline Ready',
+              googleAcc != null
+                  ? '${googleAcc.email} • Google Drive Ready'
+                  : 'Offline Ready • Local .xlsx & Google Sheets',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -47,26 +49,23 @@ class HomeScreen extends ConsumerWidget {
           ],
         ),
         actions: [
-          IconButton(
-            tooltip: 'MarkGPT AI Assistant',
-            onPressed: () {
-              showMobileBottomSheet(
-                context: context,
-                builder: (_) => const AiAssistantSheet(),
-              );
-            },
-            icon: const Icon(Icons.auto_awesome_rounded),
-          ),
-          IconButton(
-            tooltip: 'Notifications',
-            onPressed: () => _showNotificationsSheet(context, ref),
-            icon: Badge(
-              isLabelVisible: unreadCount > 0,
-              label: Text('$unreadCount'),
-              child: const Icon(Icons.notifications_outlined),
+          Padding(
+            padding: const EdgeInsets.only(right: AppTheme.s16),
+            child: ActionChip(
+              avatar: Icon(
+                googleAcc != null
+                    ? Icons.cloud_done_rounded
+                    : Icons.account_circle_outlined,
+                size: 18,
+                color: googleAcc != null ? AppTheme.accent : scheme.primary,
+              ),
+              label: Text(
+                googleAcc != null ? 'Drive' : 'Google',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              onPressed: () => showGoogleDrivePickerSheet(context, ref),
             ),
           ),
-          const SizedBox(width: AppTheme.s8),
         ],
       ),
       body: RefreshIndicator(
@@ -74,7 +73,7 @@ class HomeScreen extends ConsumerWidget {
         child: ListView(
           padding: const EdgeInsets.all(AppTheme.s16),
           children: [
-            // Blinkit-inspired bold Start Scan hero CTA
+            // Hero Quick Scan CTA
             Container(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
@@ -102,7 +101,7 @@ class HomeScreen extends ConsumerWidget {
                   Row(
                     children: [
                       const StatusPill(
-                        label: 'ON-DEVICE OCR',
+                        label: 'AUTO SCAN TO SHEET',
                         color: Colors.white,
                         icon: Icons.bolt_rounded,
                       ),
@@ -111,7 +110,7 @@ class HomeScreen extends ConsumerWidget {
                         StatusPill(
                           label: '${workspace.pendingSyncCount} Queued',
                           color: const Color(0xFFFDE68A),
-                          icon: Icons.cloud_off_rounded,
+                          icon: Icons.cloud_upload_outlined,
                         ),
                     ],
                   ),
@@ -140,11 +139,7 @@ class HomeScreen extends ConsumerWidget {
                           ),
                           onPressed: () {
                             HapticFeedback.mediumImpact();
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => const SetupScreen(),
-                              ),
-                            );
+                            ref.read(navIndexProvider.notifier).setIndex(1);
                           },
                           icon: const Icon(Icons.document_scanner_rounded),
                           label: Text(l10n.t('start_scan')),
@@ -157,11 +152,81 @@ class HomeScreen extends ConsumerWidget {
                           foregroundColor: Colors.white,
                           minimumSize: const Size(52, 52),
                         ),
-                        tooltip: 'Quick Camera',
+                        tooltip: 'Choose Sheet & Columns',
                         onPressed: () {
-                          ref.read(navIndexProvider.notifier).setIndex(1);
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const SetupScreen(),
+                            ),
+                          );
                         },
-                        icon: const Icon(Icons.camera_alt_rounded),
+                        icon: const Icon(Icons.tune_rounded),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: AppTheme.s16),
+
+            // Active Destination Sheet Card
+            SmartCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.table_chart_rounded, color: scheme.primary),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          preview?.fileName ?? 'No Sheet Selected',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                      if (preview != null)
+                        TextButton.icon(
+                          onPressed: () =>
+                              showExcelWorkbookPreviewSheet(context, preview),
+                          icon: const Icon(Icons.visibility_outlined, size: 18),
+                          label: const Text('View'),
+                        ),
+                    ],
+                  ),
+                  if (preview != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Tab: ${preview.activeSheet} • ${preview.totalDataRows} rows • '
+                      '${workspace.googleExcelConfig != null ? 'Synced with Google' : 'Local .xlsx'}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => const SetupScreen(),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+                          label: const Text('Switch Sheet'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: () =>
+                              _showQuickCreateSheetDialog(context, ref),
+                          icon: const Icon(Icons.add_rounded, size: 18),
+                          label: const Text('New Sheet'),
+                        ),
                       ),
                     ],
                   ),
@@ -170,7 +235,7 @@ class HomeScreen extends ConsumerWidget {
             ),
             const SizedBox(height: AppTheme.s24),
 
-            // Quick Actions (Booklet, Table, Single Value)
+            // Quick Scan Modes (Table, Form/Text, Quick Cell)
             Text(
               l10n.t('quick_actions'),
               style: Theme.of(context).textTheme.titleLarge,
@@ -181,95 +246,31 @@ class HomeScreen extends ConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _QuickModeTile(
-                    icon: Icons.menu_book_rounded,
-                    label: l10n.t('mode_booklet'),
-                    color: AppTheme.primary,
-                    onTap: () => _openMode(context, ref, ScanMode.booklet),
-                  ),
-                  const SizedBox(width: AppTheme.s8),
-                  _QuickModeTile(
                     icon: Icons.grid_on_rounded,
                     label: l10n.t('mode_table'),
                     color: AppTheme.accent,
-                    onTap: () => _openMode(context, ref, ScanMode.table),
+                    onTap: () => _openMode(ref, ScanMode.table),
+                  ),
+                  const SizedBox(width: AppTheme.s8),
+                  _QuickModeTile(
+                    icon: Icons.article_outlined,
+                    label: l10n.t('mode_document'),
+                    color: AppTheme.primary,
+                    onTap: () => _openMode(ref, ScanMode.document),
                   ),
                   const SizedBox(width: AppTheme.s8),
                   _QuickModeTile(
                     icon: Icons.pin_rounded,
                     label: l10n.t('mode_single'),
                     color: const Color(0xFF7C3AED),
-                    onTap: () => _openMode(context, ref, ScanMode.singleValue),
+                    onTap: () => _openMode(ref, ScanMode.singleValue),
                   ),
                 ],
               ),
             ),
             const SizedBox(height: AppTheme.s24),
 
-            // Pending Booklet Progress Rings (Swiggy-inspired)
-            Text(
-              l10n.t('pending_booklets'),
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: AppTheme.s8),
-            if (workspace.isLoading)
-              const ShimmerLoader(height: 110)
-            else
-              SizedBox(
-                height: 142,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: workspace.sessions.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: AppTheme.s8),
-                  itemBuilder: (context, index) {
-                    final s = workspace.sessions[index];
-                    return SizedBox(
-                      width: 240,
-                      child: SmartCard(
-                        onTap: () async {
-                          await ref
-                              .read(workspaceProvider.notifier)
-                              .selectSession(s);
-                          ref.read(navIndexProvider.notifier).setIndex(1);
-                        },
-                        child: Row(
-                          children: [
-                            ProgressRing(
-                              progress: s.progress,
-                              centerText: '${s.scannedCount}/${s.totalExpected}',
-                            ),
-                            const SizedBox(width: AppTheme.s16),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Text(
-                                    s.subjectName,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .titleMedium
-                                        ?.copyWith(fontSize: 14),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    '${s.pendingCount} pending • Col ${s.targetColumn}',
-                                    style: Theme.of(context).textTheme.bodySmall,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            const SizedBox(height: AppTheme.s24),
-
-            // Recent Sessions as Flipkart cards
+            // Recent Sheets & Sessions
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -287,7 +288,7 @@ class HomeScreen extends ConsumerWidget {
                       MaterialPageRoute(builder: (_) => const SetupScreen()),
                     );
                   },
-                  child: const Text('+ New'),
+                  child: const Text('+ Setup'),
                 ),
               ],
             ),
@@ -333,17 +334,17 @@ class HomeScreen extends ConsumerWidget {
                             const SizedBox(width: 6),
                             Expanded(
                               child: Text(
-                                '${s.excelFilePath.split('/').last.split('\\').last} • Sheet: ${s.sheetName} • Col ${s.targetColumn}',
+                                '${s.excelFilePath.split('/').last.split('\\').last} • ${s.sheetName} • ${s.scannedCount} scanned',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: Theme.of(context).textTheme.bodySmall,
                               ),
                             ),
                             StatusPill(
-                              label: s.isSynced ? 'Synced' : 'Offline Saved',
+                              label: s.isSynced ? 'Synced' : 'Saved',
                               color: s.isSynced
                                   ? AppTheme.accent
-                                  : AppTheme.warning,
+                                  : AppTheme.primary,
                             ),
                           ],
                         ),
@@ -358,100 +359,84 @@ class HomeScreen extends ConsumerWidget {
     );
   }
 
-  Future<void> _openMode(
-    BuildContext context,
-    WidgetRef ref,
-    ScanMode mode,
-  ) async {
+  Future<void> _openMode(WidgetRef ref, ScanMode mode) async {
     HapticFeedback.selectionClick();
     await ref.read(workspaceProvider.notifier).updateActiveMode(mode);
-    if (!context.mounted) return;
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => SetupScreen(initialMode: mode)),
-    );
+    ref.read(navIndexProvider.notifier).setIndex(1);
   }
 
-  void _showNotificationsSheet(BuildContext context, WidgetRef ref) {
-    final notifications = ref.read(workspaceProvider).notifications;
-    showTopPullDownDrawer<void>(
+  Future<void> _showQuickCreateSheetDialog(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final titleCtrl = TextEditingController(
+      text: 'Scan_Sheet_${DateTime.now().month}_${DateTime.now().day}',
+    );
+    final tabCtrl = TextEditingController(text: 'Sheet1');
+    final headersCtrl = TextEditingController(text: 'ID, Item, Amount, Date');
+
+    final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppTheme.s16,
-              AppTheme.s8,
-              AppTheme.s8,
-              AppTheme.s8,
-            ),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.notifications_active_outlined,
-                  color: AppTheme.primary,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'HOD & Exam Cell Alerts',
-                    style: Theme.of(ctx).textTheme.titleLarge,
-                  ),
-                ),
-                if (notifications.isNotEmpty)
-                  TextButton(
-                    onPressed: () async {
-                      HapticFeedback.selectionClick();
-                      await ref
-                          .read(storageRepositoryProvider)
-                          .markAllNotificationsRead();
-                      await ref.read(workspaceProvider.notifier).loadAll();
-                      if (ctx.mounted) Navigator.pop(ctx);
-                    },
-                    child: const Text('Mark all read'),
-                  ),
-                IconButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  icon: const Icon(Icons.close_rounded),
-                ),
-              ],
-            ),
-          ),
-          const Divider(height: 1),
-          if (notifications.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(28),
-              child: Center(child: Text('No alerts yet.')),
-            )
-          else
-            Flexible(
-              child: ListView.separated(
-                shrinkWrap: true,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: AppTheme.s8,
-                  vertical: AppTheme.s8,
-                ),
-                itemCount: notifications.length,
-                separatorBuilder: (_, __) => const Divider(height: 1),
-                itemBuilder: (_, idx) {
-                  final n = notifications[idx];
-                  return ListTile(
-                    leading: Icon(
-                      n.isRead
-                          ? Icons.mark_email_read_outlined
-                          : Icons.notifications_active_rounded,
-                      color: n.isRead ? Colors.grey : AppTheme.primary,
-                    ),
-                    title: Text(n.title),
-                    subtitle: Text(n.body),
-                  );
-                },
+      builder: (ctx) => AlertDialog(
+        title: const Text('Create New Sheet'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: titleCtrl,
+                decoration: const InputDecoration(labelText: 'Sheet / File Name'),
               ),
-            ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: tabCtrl,
+                decoration: const InputDecoration(labelText: 'Tab Name'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: headersCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Columns (comma separated)',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Create'),
+          ),
         ],
       ),
     );
+
+    if (confirmed == true && context.mounted) {
+      final headers = headersCtrl.text
+          .split(',')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      final preview = await ref
+          .read(workspaceProvider.notifier)
+          .createNewSheetWorkbook(
+            title: titleCtrl.text.trim(),
+            sheetName: tabCtrl.text.trim(),
+            headers: headers,
+          );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.accent,
+            content: Text('Created "${preview.fileName}" ready for scanning!'),
+          ),
+        );
+      }
+    }
   }
 }
 

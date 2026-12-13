@@ -16,6 +16,7 @@ import '../../domain/entities/templates.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
 import '../widgets/excel_preview_sheet.dart';
+import '../widgets/google_drive_picker_sheet.dart';
 import '../widgets/sheet_access_dialog.dart';
 import 'template_designer_screen.dart';
 
@@ -252,9 +253,11 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
   }
 
   Future<void> _showGoogleAccountSheetDialog() async {
-    final existing = ref.read(workspaceProvider).googleExcelConfig;
+    final ws = ref.read(workspaceProvider);
+    final existing = ws.googleExcelConfig;
+    final googleAcc = ws.googleAccount;
     final emailCtrl = TextEditingController(
-      text: existing?.googleEmail ?? '',
+      text: existing?.googleEmail ?? googleAcc?.email ?? '',
     );
     final urlCtrl = TextEditingController(
       text: existing?.sheetUrl ?? '',
@@ -394,9 +397,36 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Enter your Google account email and the Google Sheet link or ID. '
-                    'Public/shared sheets download directly; private sheets can use an OAuth token or offline mirror.',
+                    'Sign in once with your Google Account to auto-browse Drive Sheets & .xlsx files, or paste a Google Sheet link below.',
                     style: Theme.of(ctx).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.tonalIcon(
+                      onPressed: isBusy
+                          ? null
+                          : () async {
+                              final parentCtx = context;
+                              Navigator.pop(ctx);
+                              final outcome = await showGoogleDrivePickerSheet(
+                                parentCtx,
+                                ref,
+                              );
+                              if (outcome != null && mounted) {
+                                setState(() {
+                                  _excelPath = outcome.config.localMirrorPath;
+                                  _sheetName = outcome.preview.activeSheet;
+                                });
+                              }
+                            },
+                      icon: const Icon(Icons.add_to_drive_rounded),
+                      label: Text(
+                        googleAcc != null
+                            ? 'Browse Google Drive (${googleAcc.email})'
+                            : 'Auto Sign-In with Google & Browse Drive',
+                      ),
+                    ),
                   ),
                   const SizedBox(height: 12),
                   TextField(

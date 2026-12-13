@@ -56,7 +56,16 @@ class ImageProcessingService {
     bool autoFixLowLight = true,
     bool autoSharpen = true,
     bool autoDeskew = true,
-  }) {
+  }) async {
+    if (Platform.environment['FLUTTER_TEST'] == 'true') {
+      return _processInIsolate(
+        sourceBytes: sourceBytes,
+        selectedArea: selectedArea,
+        autoFixLowLight: autoFixLowLight,
+        autoSharpen: autoSharpen,
+        autoDeskew: autoDeskew,
+      );
+    }
     return Isolate.run(() {
       return _processInIsolate(
         sourceBytes: sourceBytes,
@@ -159,14 +168,14 @@ class ImageProcessingService {
     );
   }
 
-  /// Generates a clean synthetic booklet sample PNG in memory for offline/emulator testing.
-  static Uint8List generateSampleBookletImage({
-    required String registerNumber,
-    required String markText,
+  /// Generates a clean synthetic document sample PNG in memory for offline/emulator testing.
+  static Uint8List generateSampleDocumentImage({
+    String recordKey = 'INV-101',
+    String title = 'Office Supplies',
+    String valueText = '1250',
   }) {
     final canvas = img.Image(width: 800, height: 1000);
     img.fill(canvas, color: img.ColorRgb8(248, 249, 252));
-    // Outer booklet border
     img.drawRect(
       canvas,
       x1: 40,
@@ -176,30 +185,37 @@ class ImageProcessingService {
       color: img.ColorRgb8(30, 58, 138),
       thickness: 4,
     );
-    // Mark box region matching NormalizedRect.defaultBookletBox
     img.drawRect(
       canvas,
-      x1: 112,
-      y1: 340,
-      x2: 688,
-      y2: 560,
+      x1: 80,
+      y1: 240,
+      x2: 720,
+      y2: 680,
       color: img.ColorRgb8(15, 23, 42),
       thickness: 3,
     );
     img.drawString(
       canvas,
-      'REG: $registerNumber',
+      'ID: $recordKey',
       font: img.arial24,
-      x: 130,
-      y: 160,
+      x: 110,
+      y: 280,
       color: img.ColorRgb8(15, 23, 42),
     );
     img.drawString(
       canvas,
-      'TOTAL MARK: $markText',
+      'Item: $title',
+      font: img.arial24,
+      x: 110,
+      y: 350,
+      color: img.ColorRgb8(15, 23, 42),
+    );
+    img.drawString(
+      canvas,
+      'Amount: $valueText',
       font: img.arial48,
-      x: 160,
-      y: 420,
+      x: 110,
+      y: 440,
       color: img.ColorRgb8(15, 23, 42),
     );
     return Uint8List.fromList(img.encodePng(canvas));
@@ -209,7 +225,7 @@ class ImageProcessingService {
   Future<String> saveProofImage({
     required Uint8List croppedBytes,
     required String sessionId,
-    required String registerNumber,
+    required String recordKey,
     bool encryptProof = true,
   }) async {
     final dir = await getApplicationDocumentsDirectory();
@@ -217,16 +233,16 @@ class ImageProcessingService {
     if (!await proofDir.exists()) {
       await proofDir.create(recursive: true);
     }
-    final safeReg = registerNumber.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    final safeKey = recordKey.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
     final stamp = DateTime.now().millisecondsSinceEpoch;
 
     if (encryptProof) {
       final cipherBytes = await _securityService.encryptBytes(croppedBytes);
-      final file = File(p.join(proofDir.path, '${safeReg}_$stamp.jpg.enc'));
+      final file = File(p.join(proofDir.path, '${safeKey}_$stamp.jpg.enc'));
       await file.writeAsBytes(cipherBytes, flush: true);
       return file.path;
     } else {
-      final file = File(p.join(proofDir.path, '${safeReg}_$stamp.jpg'));
+      final file = File(p.join(proofDir.path, '${safeKey}_$stamp.jpg'));
       await file.writeAsBytes(croppedBytes, flush: true);
       return file.path;
     }

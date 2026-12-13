@@ -80,6 +80,8 @@ class AuthSecurityService implements AuthRepository {
   static const _biometricEnabledKey = 'sms_biometric_lock_enabled_v1';
   static const _aiApiKeyStorageKey = 'sms_cloud_ai_api_key_v1';
   static const _cloudOAuthTokenPrefix = 'sms_cloud_oauth_token_v1_';
+  static const _googleAccountMetaKey = 'sms_google_account_meta_v1';
+  static const _googleWebClientIdKey = 'sms_google_web_client_id_v1';
 
   final FlutterSecureStorage _secureStorage;
   final LocalAuthentication _localAuth;
@@ -97,10 +99,9 @@ class AuthSecurityService implements AuthRepository {
 
   Future<String?> _readSecret(String key) async {
     try {
-      return await _secureStorage.read(key: key);
-    } on MissingPluginException {
-      return _memoryFallback[key];
-    } on PlatformException {
+      final val = await _secureStorage.read(key: key);
+      return val ?? _memoryFallback[key];
+    } catch (_) {
       return _memoryFallback[key];
     }
   }
@@ -109,10 +110,8 @@ class AuthSecurityService implements AuthRepository {
     _memoryFallback[key] = value;
     try {
       await _secureStorage.write(key: key, value: value);
-    } on MissingPluginException {
+    } catch (_) {
       // Fallback already persisted in memory for headless tests.
-    } on PlatformException {
-      // Fallback already persisted in memory.
     }
   }
 
@@ -120,10 +119,8 @@ class AuthSecurityService implements AuthRepository {
     _memoryFallback.remove(key);
     try {
       await _secureStorage.delete(key: key);
-    } on MissingPluginException {
+    } catch (_) {
       // No-op in headless tests.
-    } on PlatformException {
-      // No-op.
     }
   }
 
@@ -255,7 +252,7 @@ class AuthSecurityService implements AuthRepository {
   /// Persists whether Biometric App Lock is active on launch / resume.
   Future<bool> isBiometricLockEnabled() async {
     final raw = await _readSecret(_biometricEnabledKey);
-    if (raw == null) return true; // Enabled by default on mobile
+    if (raw == null) return false; // Optional lock so quick scan stays frictionless
     return raw == 'true';
   }
 
@@ -339,18 +336,19 @@ class AuthSecurityService implements AuthRepository {
   }
 
   @override
-  Future<User> loginWithRole({
-    required Role role,
+  Future<User> loginUser({
     required String name,
-    required String department,
+    String email = '',
+    Role role = Role.owner,
   }) async {
+    final cleanName = name.trim().isEmpty ? 'User' : name.trim();
+    final cleanEmail = email.trim();
     final user = User(
-      id: 'USR-${role.name.toUpperCase()}-01',
-      name: name.trim().isEmpty ? '${role.displayName} User' : name.trim(),
-      email: '${role.name}@college.edu.in',
+      id: 'USR-${cleanEmail.isNotEmpty ? cleanEmail.hashCode.abs() : 'LOCAL-01'}',
+      name: cleanName,
+      email: cleanEmail,
       role: role,
-      department: department.trim().isEmpty ? 'Computer Science' : department.trim(),
-      biometricEnabled: true,
+      biometricEnabled: false,
     );
     await _writeSecret(_currentUserKey, jsonEncode(user.toJson()));
     return user;
@@ -415,5 +413,30 @@ class AuthSecurityService implements AuthRepository {
 
   Future<void> clearCloudAccessToken(String providerName) async {
     await _deleteSecret('$_cloudOAuthTokenPrefix$providerName');
+  }
+
+  Future<void> saveGoogleAccountMetaJson(String json) async {
+    await _writeSecret(_googleAccountMetaKey, json);
+  }
+
+  Future<String?> readGoogleAccountMetaJson() async {
+    return _readSecret(_googleAccountMetaKey);
+  }
+
+  Future<void> clearGoogleAccountMeta() async {
+    await _deleteSecret(_googleAccountMetaKey);
+  }
+
+  Future<void> saveGoogleWebClientId(String clientId) async {
+    final trimmed = clientId.trim();
+    if (trimmed.isEmpty) {
+      await _deleteSecret(_googleWebClientIdKey);
+      return;
+    }
+    await _writeSecret(_googleWebClientIdKey, trimmed);
+  }
+
+  Future<String?> readGoogleWebClientId() async {
+    return _readSecret(_googleWebClientIdKey);
   }
 }

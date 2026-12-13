@@ -101,7 +101,7 @@ class _SplashOnboardingScreenState
                 ),
                 const SizedBox(height: AppTheme.s8),
                 Text(
-                  'Offline OCR • Excel Automation',
+                  'Scan Anything • Instant Excel & Google Sheets',
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         color: Colors.white.withValues(alpha: 0.85),
                       ),

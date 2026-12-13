@@ -299,17 +299,18 @@ void main() {
       // Trigger Test Sample while Auto Capture is ON -> saves directly to Excel
       await tester.tap(find.text('Test Sample'));
       await tester.pump();
-      await tester.runAsync(() async {
-        for (var i = 0; i < 60; i++) {
-          if (container
-              .read(workspaceProvider)
-              .activeSessionResults
-              .isNotEmpty) {
-            break;
-          }
-          await Future<void>.delayed(const Duration(milliseconds: 100));
+      for (var i = 0; i < 240; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+        if (container
+            .read(workspaceProvider)
+            .activeSessionResults
+            .isNotEmpty) {
+          break;
         }
-      });
+      }
       await tester.pump(const Duration(milliseconds: 300));
 
       // ResultBottomSheet must NOT open for high-confidence auto-capture
@@ -333,9 +334,18 @@ void main() {
       // Re-scanning the same sample in Auto mode skips duplicate cleanly
       await tester.tap(find.text('Test Sample'));
       await tester.pump();
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-      });
+      for (var i = 0; i < 40; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+        if (find
+            .textContaining('Already in Excel: 24CS001')
+            .evaluate()
+            .isNotEmpty) {
+          break;
+        }
+      }
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.textContaining('Already in Excel: 24CS001'), findsOneWidget);
       expect(tester.takeException(), isNull);

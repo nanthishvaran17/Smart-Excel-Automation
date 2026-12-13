@@ -254,15 +254,6 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     });
     if (next) {
       _startAutoCaptureTimer();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          duration: const Duration(seconds: 2),
-          backgroundColor: AppTheme.accent,
-          content: Text(
-            'Auto Capture to Excel ON — verified marks save automatically to Col $col.',
-          ),
-        ),
-      );
     } else {
       _autoCaptureTimer?.cancel();
     }
@@ -617,6 +608,8 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             });
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
+                behavior: SnackBarBehavior.floating,
+                margin: const EdgeInsets.fromLTRB(16, 0, 16, 102),
                 duration: const Duration(seconds: 3),
                 backgroundColor: AppTheme.accent,
                 content: Text(

@@ -296,9 +296,10 @@ class SyncBackupRepository {
             (r) => {
               'id': r.id,
               'sessionId': r.sessionId,
-              'registerNumber': r.registerNumber,
+              'rowKey': r.rowKey,
+              'rowLabel': r.rowLabel,
               'confirmedValue': r.confirmedValue,
-              'status': r.specialStatus.name,
+              'targetColumn': r.targetColumn,
               'scannedAt': r.scannedAt.toIso8601String(),
             },
           )
@@ -309,7 +310,7 @@ class SyncBackupRepository {
     final encryptedBytes = await _security.encryptBytes(plainBytes);
 
     final stamp = DateTime.now().millisecondsSinceEpoch;
-    final fileName = 'smart_mark_scan_backup_$stamp.smsbackup.enc';
+    final fileName = 'smart_excel_scan_backup_$stamp.smsbackup.enc';
 
     // Always stage local encrypted bundle first so zero data is lost offline.
     final localFallback = _localFallbacks[providerType]!;

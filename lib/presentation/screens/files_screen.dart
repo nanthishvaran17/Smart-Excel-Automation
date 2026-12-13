@@ -15,6 +15,7 @@ import '../../domain/entities/scanning.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
 import '../widgets/excel_preview_sheet.dart';
+import '../widgets/google_drive_picker_sheet.dart';
 import '../widgets/sheet_access_dialog.dart';
 
 enum MarkReviewFilter {
@@ -1756,6 +1757,48 @@ class _SessionsAndExcelTab extends ConsumerWidget {
                     icon: const Icon(Icons.group_add_outlined),
                     label: const Text('Import Student Roster (.xlsx / .csv)'),
                   ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => showGoogleDrivePickerSheet(context, ref),
+                        icon: const Icon(Icons.add_to_drive_rounded),
+                        label: Text(
+                          ws.googleAccount != null
+                              ? 'Drive Sheets'
+                              : 'Google Sign-In',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        onPressed: () async {
+                          try {
+                            await ref
+                                .read(workspaceProvider.notifier)
+                                .syncActiveWorkbookToGoogleDrive();
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                backgroundColor: AppTheme.accent,
+                                content: Text(
+                                  'Excel & encrypted backup synced to Google Drive!',
+                                ),
+                              ),
+                            );
+                          } catch (e) {
+                            if (!context.mounted) return;
+                            await showGoogleDrivePickerSheet(context, ref);
+                          }
+                        },
+                        icon: const Icon(Icons.cloud_upload_outlined),
+                        label: const Text('Sync to Drive'),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),

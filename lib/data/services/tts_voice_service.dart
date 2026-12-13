@@ -1,13 +1,13 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 
-/// Reads detected marks aloud in English or Tamil for eyes-free confirmation.
+/// Reads detected scan values aloud in English or Tamil for hands-free confirmation.
 class TtsVoiceService {
   final FlutterTts _tts = FlutterTts();
   bool _initialized = false;
 
   Future<void> speakConfirmation({
-    required String registerNumber,
+    required String label,
     required String value,
     required String languageCode,
   }) async {
@@ -17,12 +17,19 @@ class TtsVoiceService {
         await _tts.setPitch(1.0);
         _initialized = true;
       }
+      final cleanLabel = label.trim();
       if (languageCode == 'ta') {
         await _tts.setLanguage('ta-IN');
-        await _tts.speak('பதிவு எண் $registerNumber, மதிப்பெண் $value');
+        await _tts.speak(
+          cleanLabel.isEmpty
+              ? 'மதிப்பு $value சேமிக்கப்பட்டது'
+              : '$cleanLabel, மதிப்பு $value',
+        );
       } else {
         await _tts.setLanguage('en-IN');
-        await _tts.speak('Register $registerNumber, mark $value');
+        await _tts.speak(
+          cleanLabel.isEmpty ? 'Scanned $value' : '$cleanLabel, $value',
+        );
       }
     } on MissingPluginException {
       // Safe no-op in headless test environments.

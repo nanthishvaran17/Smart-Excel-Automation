@@ -35,34 +35,36 @@ class OcrPositionedElement {
 class OcrRecognitionResult {
   final String rawText;
   final String filteredValue;
-  final String? detectedRegisterNumber;
+  final String? detectedKey;
+  final String? detectedLabel;
   final String? detectedBarcode;
+  final List<String> extractedLines;
+  final Map<String, String> extractedKeyValues;
   final List<DigitConfidence> digitConfidences;
   final double overallConfidence;
-  final List<double> detectedQuestionMarks;
-  final double? detectedWrittenTotal;
 
   const OcrRecognitionResult({
     required this.rawText,
     required this.filteredValue,
-    this.detectedRegisterNumber,
+    this.detectedKey,
+    this.detectedLabel,
     this.detectedBarcode,
+    this.extractedLines = const [],
+    this.extractedKeyValues = const {},
     required this.digitConfidences,
     required this.overallConfidence,
-    this.detectedQuestionMarks = const [],
-    this.detectedWrittenTotal,
   });
 }
 
-/// On-device offline OCR, Barcode/QR, Document Scanner, and Handwriting
-/// correction learning service.
+/// Universal on-device offline OCR, Barcode/QR, Document Scanner, and
+/// key-value / line extraction service for any document, receipt, form, or sheet.
 class OcrService {
   final ValidationEngine _validationEngine;
 
   OcrService(this._validationEngine);
 
   /// Launches Google ML Kit's on-device Document Scanner UI (crop, filter, deskew).
-  Future<List<String>> scanWithDocumentScanner({int maxPages = 1}) async {
+  Future<List<String>> scanWithDocumentScanner({int maxPages = 5}) async {
     final options = DocumentScannerOptions(
       documentFormats: const {DocumentFormat.jpeg},
       mode: ScannerMode.full,
@@ -78,12 +80,12 @@ class OcrService {
     }
   }
 
-  /// Runs on-device ML Kit Text Recognition + Barcode/QR scan on cropped bytes.
+  /// Runs on-device ML Kit Text Recognition + Barcode/QR scan on image bytes.
   Future<OcrRecognitionResult> recognizeFromBytes({
     required Uint8List imageBytes,
     required ColumnValueType valueType,
-    Map<String, String> staffHandwritingCorrections = const {},
-    Iterable<String> knownRegisterNumbers = const [],
+    Map<String, String> ocrCorrections = const {},
+    Iterable<String> knownKeys = const [],
   }) async {
     final tempDir = await getTemporaryDirectory();
     final tempFile = File(
@@ -107,8 +109,8 @@ class OcrService {
         rawText: rawText,
         barcodeValue: barcodeVal,
         valueType: valueType,
-        staffHandwritingCorrections: staffHandwritingCorrections,
-        knownRegisterNumbers: knownRegisterNumbers,
+        ocrCorrections: ocrCorrections,
+        knownKeys: knownKeys,
       );
     } finally {
       await textRecognizer.close();
@@ -186,68 +188,67 @@ class OcrService {
     }
   }
 
-  /// Pure parsing + confidence scoring + staff handwriting correction lookup
-  /// (also directly unit-testable without native ML Kit channel).
+  /// Universal text parser: extracts lines, Key: Value pairs, IDs/barcodes,
+  /// numbers/amounts, dates, and confidence scores without college-only limits.
   OcrRecognitionResult interpretRecognizedText({
     required String rawText,
     String? barcodeValue,
     required ColumnValueType valueType,
-    Map<String, String> staffHandwritingCorrections = const {},
-    Iterable<String> knownRegisterNumbers = const [],
+    Map<String, String> ocrCorrections = const {},
+    Iterable<String> knownKeys = const [],
   }) {
     var effectiveText = rawText.trim();
-    if (staffHandwritingCorrections.containsKey(effectiveText)) {
-      effectiveText = staffHandwritingCorrections[effectiveText]!;
+    if (ocrCorrections.containsKey(effectiveText)) {
+      effectiveText = ocrCorrections[effectiveText]!;
     }
 
-    // Extract register number: check known Excel roster first, then labeled/college patterns.
-    final detectedReg = _matchKnownRegister(
-          effectiveText,
-          knownRegisterNumbers,
-        ) ??
-        _matchKnownRegister(barcodeValue ?? '', knownRegisterNumbers) ??
-        _extractRegisterFromPatterns(effectiveText) ??
-        _extractRegFromBarcode(barcodeValue);
+    final lines = effectiveText
+        .split(RegExp(r'\r?\n'))
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+
+    final keyValues = _extractKeyValuePairs(lines);
+
+    final detectedKey = _matchKnownKey(effectiveText, knownKeys) ??
+        _matchKnownKey(barcodeValue ?? '', knownKeys) ??
+        _extractKeyFromKeyValues(keyValues) ??
+        _extractIdPattern(effectiveText) ??
+        (barcodeValue != null && barcodeValue.trim().isNotEmpty
+            ? barcodeValue.trim()
+            : null);
+
+    final detectedLabel = _extractLabelFromKeyValues(keyValues);
 
     String filtered;
     switch (valueType) {
       case ColumnValueType.number:
-        var markSource = effectiveText;
-        if (detectedReg != null && detectedReg.isNotEmpty) {
-          markSource = markSource.replaceAll(
-            RegExp(RegExp.escape(detectedReg), caseSensitive: false),
-            ' ',
-          );
-          // Also strip space-separated variants of detectedReg if matched loosely
-          final looseRegPattern = detectedReg
-              .split('')
-              .map(RegExp.escape)
-              .join(r'[\s\-]*');
-          markSource = markSource.replaceAll(
-            RegExp(looseRegPattern, caseSensitive: false),
-            ' ',
-          );
-        }
-        filtered = _extractMarkNumber(markSource);
-        if (filtered.isEmpty && RegExp(r'\bAB\b').hasMatch(markSource.toUpperCase())) {
-          filtered = 'AB';
-        }
+        filtered = _extractBestNumber(effectiveText, keyValues, detectedKey);
         break;
-      case ColumnValueType.registerNo:
-        filtered = detectedReg ??
+      case ColumnValueType.idCode:
+        filtered = detectedKey ??
             effectiveText.replaceAll(RegExp(r'\s+'), '').toUpperCase();
         break;
       case ColumnValueType.date:
-        filtered = _validationEngine.tryFormatDate(effectiveText) ?? effectiveText;
+        filtered = _extractDate(effectiveText) ??
+            _validationEngine.tryFormatDate(effectiveText) ??
+            effectiveText;
         break;
-      case ColumnValueType.attendance:
-        filtered = RegExp(r'\bAB\b').hasMatch(effectiveText.toUpperCase()) ? 'AB' : 'P';
-        break;
-      case ColumnValueType.grade:
-        filtered = effectiveText.toUpperCase().replaceAll(RegExp(r'[^A-Z+]'), '');
+      case ColumnValueType.yesNo:
+        final upper = effectiveText.toUpperCase();
+        if (RegExp(r'\b(YES|Y|PRESENT|P|TRUE|PAID|DONE)\b').hasMatch(upper)) {
+          filtered = 'YES';
+        } else if (RegExp(r'\b(NO|N|ABSENT|AB|FALSE|UNPAID)\b')
+            .hasMatch(upper)) {
+          filtered = 'NO';
+        } else {
+          filtered = effectiveText;
+        }
         break;
       case ColumnValueType.text:
-        filtered = effectiveText;
+        filtered = keyValues.isNotEmpty
+            ? keyValues.values.last
+            : (lines.isNotEmpty ? lines.join(' ') : effectiveText);
         break;
     }
 
@@ -256,35 +257,38 @@ class OcrService {
       rawSource: rawText,
     );
     final avgConf = digitConfs.isEmpty
-        ? 0.0
+        ? (effectiveText.isNotEmpty ? 0.85 : 0.0)
         : digitConfs.map((d) => d.confidence).reduce((a, b) => a + b) /
             digitConfs.length;
 
     return OcrRecognitionResult(
       rawText: rawText,
       filteredValue: filtered,
-      detectedRegisterNumber: detectedReg,
+      detectedKey: detectedKey,
+      detectedLabel: detectedLabel,
       detectedBarcode: barcodeValue,
+      extractedLines: lines,
+      extractedKeyValues: keyValues,
       digitConfidences: digitConfs,
       overallConfidence: double.parse(avgConf.toStringAsFixed(2)),
     );
   }
 
-  /// Flags visually ambiguous handwritten digits (`7` vs `1`, `5` vs `S`, `8` vs `B`, `0` vs `O`, `2` vs `Z`).
+  /// Flags visually ambiguous characters (`7` vs `1`, `5` vs `S`, `8` vs `B`, `0` vs `O`, `2` vs `Z`).
   List<DigitConfidence> scoreCharacterConfidences(
     String value, {
     required String rawSource,
   }) {
     final ambiguousChars = {'7', '1', '5', '8', '0', '2'};
-    final hadSubstitution = rawSource != value &&
-        RegExp(r'[OlISBZ]').hasMatch(rawSource);
+    final hadSubstitution =
+        rawSource != value && RegExp(r'[OlISBZ]').hasMatch(rawSource);
 
     return value.split('').map((ch) {
       double conf = 0.94;
       if (hadSubstitution && ambiguousChars.contains(ch)) {
         conf = 0.62;
       } else if (ch == '7' || ch == '1') {
-        conf = 0.74; // Commonly confused handwritten digits highlighted in red
+        conf = 0.74;
       } else if (ch == '8' || ch == '5') {
         conf = 0.82;
       }
@@ -292,99 +296,151 @@ class OcrService {
     }).toList();
   }
 
-  String? _extractRegFromBarcode(String? barcode) {
-    if (barcode == null || barcode.isEmpty) return null;
-    return _extractRegisterFromPatterns(barcode);
+  Map<String, String> _extractKeyValuePairs(List<String> lines) {
+    final map = <String, String>{};
+    final kvRegex = RegExp(r'^([A-Za-z][A-Za-z0-9\s./#\-]{1,28}?)\s*[:=\-]\s*(.+)$');
+    for (final line in lines) {
+      final m = kvRegex.firstMatch(line);
+      if (m == null) continue;
+      final k = m.group(1)!.trim();
+      final v = m.group(2)!.trim();
+      if (k.isNotEmpty && v.isNotEmpty) {
+        map[k] = v;
+      }
+    }
+    return map;
   }
 
-  String? _extractRegisterFromPatterns(String text) {
+  String? _extractKeyFromKeyValues(Map<String, String> kv) {
+    for (final entry in kv.entries) {
+      final k = entry.key.toLowerCase();
+      if (k == 'id' ||
+          k.contains('code') ||
+          k.contains('inv') ||
+          k.contains('bill') ||
+          k.contains('ref') ||
+          k.contains('no') ||
+          k.contains('sku') ||
+          k.contains('reg')) {
+        return entry.value.trim();
+      }
+    }
+    return null;
+  }
+
+  String? _extractLabelFromKeyValues(Map<String, String> kv) {
+    for (final entry in kv.entries) {
+      final k = entry.key.toLowerCase();
+      if (k.contains('name') ||
+          k.contains('item') ||
+          k.contains('title') ||
+          k.contains('desc') ||
+          k.contains('customer') ||
+          k.contains('vendor') ||
+          k.contains('product')) {
+        return entry.value.trim();
+      }
+    }
+    return null;
+  }
+
+  String? _extractDate(String text) {
+    final match = RegExp(
+      r'\b(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{4}|\d{4}[/\-.]\d{1,2}[/\-.]\d{1,2})\b',
+    ).firstMatch(text);
+    if (match == null) return null;
+    return _validationEngine.tryFormatDate(match.group(1)!);
+  }
+
+  String? _extractIdPattern(String text) {
     if (text.trim().isEmpty) return null;
     final upper = text.toUpperCase();
 
-    // 1. Explicit label match: REG NO / REGISTER NO / ROLL NO / USN / HT NO
     final labeled = RegExp(
-      r'(?:REG(?:ISTER)?(?:\s*\.?\s*NO)?|ROLL(?:\s*\.?\s*NO)?|USN|HT\s*NO|HALL\s*TICKET|ADMISSION\s*NO)\s*[:=\-#]?\s*([A-Z0-9\-]{5,18})',
+      r'(?:ID|CODE|SKU|INV(?:OICE)?|BILL|REF|NO|REG(?:ISTER)?)\s*[:=\-#]?\s*([A-Z0-9\-]{3,20})',
       caseSensitive: false,
     ).firstMatch(upper);
     if (labeled != null) {
-      final candidate = labeled.group(1)!.replaceAll('-', '');
-      if (RegExp(r'\d').hasMatch(candidate) && candidate.length >= 4) {
+      final candidate = labeled.group(1)!.trim();
+      if (RegExp(r'\d').hasMatch(candidate) && candidate.length >= 3) {
         return candidate;
       }
     }
 
-    // 2. Common alphanumeric college register formats (e.g. 24CS001, 2024CSE019, RA2411003010)
-    final alphaNum = RegExp(r'\b\d{2,4}[A-Z]{1,5}\d{2,5}\b').firstMatch(upper) ??
-        RegExp(r'\b[A-Z]{1,4}\d{6,14}\b').firstMatch(upper);
+    final alphaNum = RegExp(r'\b[A-Z]{2,5}-?\d{2,8}\b').firstMatch(upper) ??
+        RegExp(r'\b\d{2,4}[A-Z]{1,5}\d{2,5}\b').firstMatch(upper);
     if (alphaNum != null) return alphaNum.group(0);
-
-    // 3. Long pure numeric university register number (8..16 digits, e.g. 714024104001)
-    final numericReg = RegExp(r'\b\d{8,16}\b').firstMatch(upper);
-    if (numericReg != null) return numericReg.group(0);
 
     return null;
   }
 
-  String? _matchKnownRegister(String text, Iterable<String> knownRegisters) {
+  String? _matchKnownKey(String text, Iterable<String> knownKeys) {
     if (text.trim().isEmpty) return null;
     final upper = text.toUpperCase();
     final collapsed = upper.replaceAll(RegExp(r'[\s\-]+'), '');
-    final sorted = knownRegisters
+    final sorted = knownKeys
         .map((r) => r.trim().toUpperCase())
         .where((r) => r.isNotEmpty)
         .toList()
       ..sort((a, b) => b.length.compareTo(a.length));
-    for (final reg in sorted) {
-      final pattern = RegExp('(^|[^A-Z0-9])${RegExp.escape(reg)}([^A-Z0-9]|\$)');
+    for (final key in sorted) {
+      final pattern = RegExp('(^|[^A-Z0-9])${RegExp.escape(key)}([^A-Z0-9]|\$)');
       if (pattern.hasMatch(upper)) {
-        return reg;
+        return key;
       }
     }
-    // Second pass: match when OCR inserted spaces/hyphens inside the register code
-    for (final reg in sorted) {
-      final regCompact = reg.replaceAll(RegExp(r'[\s\-]+'), '');
-      if (regCompact.length >= 5 && collapsed.contains(regCompact)) {
-        return reg;
+    for (final key in sorted) {
+      final compact = key.replaceAll(RegExp(r'[\s\-]+'), '');
+      if (compact.length >= 4 && collapsed.contains(compact)) {
+        return key;
       }
     }
     return null;
   }
 
-  String _extractMarkNumber(String markSource) {
-    final trimmed = markSource.trim();
-    if (trimmed.isEmpty) return '';
+  String _extractBestNumber(
+    String source,
+    Map<String, String> keyValues,
+    String? detectedKey,
+  ) {
+    var working = source.trim();
+    if (working.isEmpty) return '';
 
-    // 1. Prefer explicit total/mark/score labels (including "85 / 100" -> extracts 85)
-    final labelMatch = RegExp(
-      r'(?:GRAND\s+TOTAL|TOTAL\s+MARKS?(?:\s+OBTAINED)?|MARKS?\s+OBTAINED|NET\s+MARK|TOTAL|MARKS?|SCORE)\s*[:=\-]?\s*([0-9OlISB]+(?:\.[0-9OlISB]+)?)',
-      caseSensitive: false,
-    ).firstMatch(trimmed);
-    if (labelMatch != null) {
-      final rawToken = labelMatch.group(1)!;
-      if (_isValidMarkToken(rawToken, allowPureLetters: true)) {
-        final candidate = _validationEngine.extractNumbersOnly(rawToken);
-        if (candidate.isNotEmpty) return candidate;
+    // Check labeled numeric fields first (Total, Amount, Qty, Price, Value, etc.)
+    for (final entry in keyValues.entries) {
+      final k = entry.key.toLowerCase();
+      if (k.contains('total') ||
+          k.contains('amount') ||
+          k.contains('price') ||
+          k.contains('qty') ||
+          k.contains('count') ||
+          k.contains('val') ||
+          k.contains('score') ||
+          k.contains('rate') ||
+          k.contains('balance')) {
+        final cleaned = _validationEngine.extractNumbersOnly(entry.value);
+        if (cleaned.isNotEmpty && double.tryParse(cleaned) != null) {
+          return cleaned;
+        }
       }
     }
 
-    // 2. Fraction format like "85 / 100" or "78/100"
-    final fractionMatch = RegExp(
-      r'\b([0-9]{1,3}(?:\.[0-9]+)?)\s*/\s*(?:100|50|75|80|60|25|20|10)\b',
-    ).firstMatch(trimmed);
-    if (fractionMatch != null) {
-      return fractionMatch.group(1)!;
+    if (detectedKey != null && detectedKey.isNotEmpty) {
+      working = working.replaceAll(
+        RegExp(RegExp.escape(detectedKey), caseSensitive: false),
+        ' ',
+      );
     }
 
-    // 3. Collect real numeric tokens (must contain a digit unless single short handwritten token)
-    final rawTokens = trimmed
+    final rawTokens = working
         .split(RegExp(r'\s+'))
-        .map((t) => t.replaceAll(RegExp(r'^[^A-Za-z0-9.]+|[^A-Za-z0-9.]+$'), ''))
+        .map((t) => t.replaceAll(RegExp(r'^[^A-Za-z0-9.\-]+|[^A-Za-z0-9.]+$'), ''))
         .where((t) => t.isNotEmpty)
         .toList();
 
     final validTokens = <String>[];
     for (final token in rawTokens) {
-      if (!_isValidMarkToken(token, allowPureLetters: rawTokens.length == 1)) {
+      if (!_isValidNumberToken(token, allowPureLetters: rawTokens.length == 1)) {
         continue;
       }
       final numStr = _validationEngine.extractNumbersOnly(token);
@@ -394,31 +450,17 @@ class OcrService {
     }
 
     if (validTokens.isEmpty) return '';
-    if (validTokens.length == 1) return validTokens.first;
-
-    // Prefer a plausible mark value (<= 100) if multiple numbers appear (e.g. "Q1 85" or "100 -> 85")
-    final markCandidates = validTokens.where((t) {
-      final v = double.tryParse(t);
-      return v != null && v >= 0 && v <= 100;
-    }).toList();
-    if (markCandidates.isNotEmpty) {
-      return markCandidates.last;
-    }
     return validTokens.last;
   }
 
-  /// Ensures normal English words (like "NO", "IS", "PASS", "SUB", "BOOKLET")
-  /// are never converted into fake numbers via O->0, I->1, S->5, B->8 substitutions.
-  bool _isValidMarkToken(String token, {required bool allowPureLetters}) {
+  bool _isValidNumberToken(String token, {required bool allowPureLetters}) {
     if (token.isEmpty) return false;
     if (RegExp(r'\d').hasMatch(token)) {
-      // Reject long alphanumeric words that happen to have a digit unless mostly numeric
       final digitCount = RegExp(r'\d').allMatches(token).length;
       final letterCount = RegExp(r'[A-Za-z]').allMatches(token).length;
       if (letterCount > digitCount && letterCount >= 3) return false;
       return true;
     }
-    // Only allow pure lookalike letters (e.g. "l", "O", "SO") when isolated in a tight mark crop
     return allowPureLetters &&
         token.length <= 2 &&
         RegExp(r'^[OlISB]+$').hasMatch(token);

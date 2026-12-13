@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
 
+import '../../domain/entities/scanning.dart';
 import 'ocr_service.dart';
 
 class DetectedTableGrid {
@@ -19,11 +20,15 @@ class DetectedTableGrid {
   /// Confidence per cell [row][col]
   final List<List<double>> cellConfidences;
 
+  /// Optional detected header row names when the first scanned row looks like headers.
+  final List<String> detectedHeaders;
+
   const DetectedTableGrid({
     required this.rowDividers,
     required this.colDividers,
     required this.cells,
     required this.cellConfidences,
+    this.detectedHeaders = const [],
   });
 
   int get rowCount => rowDividers.length <= 1 ? 0 : rowDividers.length - 1;
@@ -34,18 +39,20 @@ class DetectedTableGrid {
     List<double>? colDividers,
     List<List<String>>? cells,
     List<List<double>>? cellConfidences,
+    List<String>? detectedHeaders,
   }) {
     return DetectedTableGrid(
       rowDividers: rowDividers ?? this.rowDividers,
       colDividers: colDividers ?? this.colDividers,
       cells: cells ?? this.cells,
       cellConfidences: cellConfidences ?? this.cellConfidences,
+      detectedHeaders: detectedHeaders ?? this.detectedHeaders,
     );
   }
 }
 
-/// Isolate-backed table grid line detector (horizontal/vertical projection profile
-/// with OpenCV-compatible structure) plus OCR cell mapping and multi-page table merging.
+/// Isolate-backed table grid line detector plus universal OCR cell mapping and
+/// multi-page table merging for any tabular sheet, bill, list, or register.
 class TableDetectorService {
   /// Detects row & column divider lines in a table image inside a background isolate.
   Future<DetectedTableGrid> detectTableGrid(Uint8List imageBytes) async {
@@ -61,8 +68,8 @@ class TableDetectorService {
     );
   }
 
-  /// Detects table lines AND maps recognized OCR elements into the exact rows & columns.
-  /// Works for both bordered tables and borderless printed/handwritten mark sheets.
+  /// Detects table lines AND maps recognized OCR elements into rows & columns.
+  /// Works for both bordered tables and borderless printed/handwritten lists.
   Future<DetectedTableGrid> detectTableGridWithOcr(
     Uint8List imageBytes, {
     required List<OcrPositionedElement> ocrElements,
@@ -98,7 +105,6 @@ class TableDetectorService {
       );
     }
 
-    // Use detected lines when present; otherwise cluster OCR element coordinates into rows & columns.
     final resolvedRows = hasDetectedRowLines
         ? rowDividers
         : _inferRowDividersFromOcr(ocrElements);
@@ -151,80 +157,64 @@ class TableDetectorService {
       }
     }
 
-    // Drop detected header row (e.g., "Reg No | Name | Mark") if it contains header keywords
+    List<String> headers = const [];
     if (cells.length > 1 && _looksLikeTableHeaderRow(cells.first)) {
-      cells.removeAt(0);
+      headers = cells.removeAt(0);
       confidences.removeAt(0);
     }
 
     return DetectedTableGrid(
       rowDividers: resolvedRows,
       colDividers: resolvedCols,
-      cells: cells.isEmpty
-          ? [List.filled(cCount, '')]
-          : cells,
-      cellConfidences: confidences.isEmpty
-          ? [List.filled(cCount, 0.0)]
-          : confidences,
+      cells: cells.isEmpty ? [List.filled(cCount, '')] : cells,
+      cellConfidences:
+          confidences.isEmpty ? [List.filled(cCount, 0.0)] : confidences,
+      detectedHeaders: headers,
     );
   }
 
-  /// Infers which detected table columns correspond to Register No, Name, and Mark.
-  static ({int regCol, int? nameCol, int markCol}) guessTableColumnRoles(
-    DetectedTableGrid grid,
-  ) {
+  /// Infers general column value types (`idCode`, `number`, `date`, `text`)
+  /// for any scanned table without college-only assumptions.
+  static List<ColumnValueType> inferColumnTypes(DetectedTableGrid grid) {
     final cCount = grid.colCount;
-    if (cCount <= 0 || grid.cells.isEmpty) {
-      return (regCol: 0, nameCol: null, markCol: 0);
-    }
-
-    var regCol = 0;
-    var bestRegScore = -1;
-    var markCol = cCount - 1;
-    var bestMarkScore = -1;
+    if (cCount <= 0) return const [];
+    final types = <ColumnValueType>[];
 
     for (var c = 0; c < cCount; c++) {
-      var regScore = 0;
-      var markScore = 0;
+      var idHits = 0;
+      var numHits = 0;
+      var dateHits = 0;
+      var nonEmpty = 0;
+
       for (final row in grid.cells) {
         if (c >= row.length) continue;
-        final val = row[c].trim().toUpperCase();
+        final val = row[c].trim();
         if (val.isEmpty) continue;
-        if (RegExp(r'\d{2,4}[A-Z]{1,5}\d{2,5}').hasMatch(val) ||
-            RegExp(r'^[A-Z]{1,4}\d{6,14}$').hasMatch(val) ||
-            RegExp(r'^\d{8,16}$').hasMatch(val)) {
-          regScore += 3;
-        } else if (RegExp(r'^(?:\d{1,3}(?:\.\d+)?|AB|MP|WH)$').hasMatch(val)) {
-          final numVal = double.tryParse(val);
-          if (numVal == null || numVal <= 100) {
-            markScore += 2;
-          }
+        nonEmpty++;
+        final upper = val.toUpperCase();
+        if (RegExp(r'^\d{1,4}[/\-.]\d{1,2}[/\-.]\d{2,4}$').hasMatch(val)) {
+          dateHits++;
+        } else if (double.tryParse(val.replaceAll(',', '')) != null) {
+          numHits++;
+        } else if (RegExp(r'^[A-Z]{1,6}[-_]?\d{2,10}$').hasMatch(upper) ||
+            RegExp(r'^\d{2,4}[A-Z]{1,5}\d{2,6}$').hasMatch(upper)) {
+          idHits++;
         }
       }
-      if (regScore > bestRegScore) {
-        bestRegScore = regScore;
-        regCol = c;
-      }
-      if (markScore > bestMarkScore && c != regCol) {
-        bestMarkScore = markScore;
-        markCol = c;
-      }
-    }
 
-    if (markCol == regCol && cCount > 1) {
-      markCol = cCount - 1 == regCol ? 0 : cCount - 1;
-    }
-
-    int? nameCol;
-    if (cCount >= 3) {
-      for (var c = 0; c < cCount; c++) {
-        if (c != regCol && c != markCol) {
-          nameCol = c;
-          break;
-        }
+      if (nonEmpty == 0) {
+        types.add(ColumnValueType.text);
+      } else if (dateHits >= (nonEmpty / 2).ceil()) {
+        types.add(ColumnValueType.date);
+      } else if (numHits >= (nonEmpty / 2).ceil()) {
+        types.add(ColumnValueType.number);
+      } else if (idHits >= (nonEmpty / 2).ceil()) {
+        types.add(ColumnValueType.idCode);
+      } else {
+        types.add(ColumnValueType.text);
       }
     }
-    return (regCol: regCol, nameCol: nameCol, markCol: markCol);
+    return types;
   }
 
   static (List<double>, List<double>, bool, bool) _detectDividersInIsolate(
@@ -269,13 +259,8 @@ class TableDetectorService {
     final hasRows = rows.length >= 3;
     final hasCols = cols.length >= 3;
 
-    // Fallback to clean evenly spaced grid if page borders weren't dark enough
-    final finalRows = hasRows
-        ? rows
-        : [0.08, 0.24, 0.40, 0.56, 0.72, 0.88];
-    final finalCols = hasCols
-        ? cols
-        : [0.06, 0.34, 0.72, 0.94];
+    final finalRows = hasRows ? rows : [0.08, 0.24, 0.40, 0.56, 0.72, 0.88];
+    final finalCols = hasCols ? cols : [0.06, 0.34, 0.72, 0.94];
 
     return (finalRows, finalCols, hasRows, hasCols);
   }
@@ -324,7 +309,6 @@ class TableDetectorService {
   }
 
   static List<double> _inferColDividersFromOcr(List<OcrPositionedElement> items) {
-    // Cluster elements into columns by horizontal span overlap / gap
     final sorted = [...items]..sort((a, b) => a.left.compareTo(b.left));
     final colClusters = <({double minX, double maxX})>[];
 
@@ -365,18 +349,26 @@ class TableDetectorService {
 
   static bool _looksLikeTableHeaderRow(List<String> row) {
     final joined = row.join(' ').toLowerCase();
-    final hasHeaderKeyword = joined.contains('reg') ||
-        joined.contains('roll') ||
+    final hasHeaderKeyword = joined.contains('id') ||
+        joined.contains('no') ||
         joined.contains('name') ||
-        joined.contains('mark') ||
-        joined.contains('score') ||
+        joined.contains('item') ||
+        joined.contains('desc') ||
+        joined.contains('amount') ||
+        joined.contains('price') ||
+        joined.contains('qty') ||
+        joined.contains('total') ||
+        joined.contains('date') ||
+        joined.contains('reg') ||
         joined.contains('s.no') ||
         joined.contains('sl.no');
-    final hasRegCode = row.any(
+    final hasCodeValue = row.any(
       (c) => RegExp(r'\d{2,4}[A-Z]{1,5}\d{2,5}', caseSensitive: false)
           .hasMatch(c.trim()),
     );
-    return hasHeaderKeyword && !hasRegCode;
+    final hasMostlyNumbers = row.where((c) => double.tryParse(c.trim()) != null).length >=
+        math.max(1, row.length ~/ 2);
+    return hasHeaderKeyword && !hasCodeValue && !hasMostlyNumbers;
   }
 
   static List<double> _extractLinePeaks(
@@ -395,7 +387,7 @@ class TableDetectorService {
     return peaks;
   }
 
-  /// Appends newly scanned table rows continuously for multi-page mark sheets.
+  /// Appends newly scanned table rows continuously for multi-page documents.
   DetectedTableGrid appendMultiPageRows({
     required DetectedTableGrid existing,
     required DetectedTableGrid nextPage,
@@ -409,16 +401,19 @@ class TableDetectorService {
     );
   }
 
-  /// Provides one clean editable sample row for quick staff testing.
+  /// Provides a clean editable general table sample for quick testing.
   static DetectedTableGrid defaultSampleGrid() {
     return const DetectedTableGrid(
       rowDividers: [0.08, 0.45, 0.85],
       colDividers: [0.06, 0.34, 0.72, 0.94],
+      detectedHeaders: ['ID / Code', 'Item / Description', 'Amount'],
       cells: [
-        ['24CS001', 'Sample Student 1', '85'],
+        ['INV-101', 'Office Supplies', '1250'],
+        ['INV-102', 'Printer Ink', '840'],
       ],
       cellConfidences: [
         [0.98, 0.97, 0.95],
+        [0.96, 0.95, 0.94],
       ],
     );
   }

@@ -1,0 +1,836 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/theme/app_theme.dart';
+import '../../core/widgets/common_cards.dart';
+import '../../core/widgets/top_pull_down_drawer.dart';
+import '../../data/services/excel_service.dart';
+import '../../data/services/ocr_service.dart';
+import '../../data/services/table_detector_service.dart';
+import '../../domain/entities/scanning.dart';
+import '../../domain/entities/templates.dart';
+import '../providers/app_providers.dart';
+import '../screens/table_editor_screen.dart';
+import 'excel_preview_sheet.dart';
+import 'google_drive_picker_sheet.dart';
+
+/// Popup shown after any scan so the user can pick the destination Excel/Google
+/// Sheet, Worksheet Tab, and Target Columns (or create a new sheet) and
+/// convert the scanned content directly with minimal manual typing.
+Future<bool?> showScanToSheetPopup(
+  BuildContext context, {
+  OcrRecognitionResult? ocrResult,
+  DetectedTableGrid? tableGrid,
+  Uint8List? proofBytes,
+}) {
+  return showMobileBottomSheet<bool>(
+    context: context,
+    isDismissible: true,
+    builder: (_) => ScanToSheetPopup(
+      ocrResult: ocrResult,
+      tableGrid: tableGrid,
+      proofBytes: proofBytes,
+    ),
+  );
+}
+
+class ScanToSheetPopup extends ConsumerStatefulWidget {
+  final OcrRecognitionResult? ocrResult;
+  final DetectedTableGrid? tableGrid;
+  final Uint8List? proofBytes;
+
+  const ScanToSheetPopup({
+    super.key,
+    this.ocrResult,
+    this.tableGrid,
+    this.proofBytes,
+  });
+
+  @override
+  ConsumerState<ScanToSheetPopup> createState() => _ScanToSheetPopupState();
+}
+
+class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
+  late String _selectedSheetName;
+  late String _targetColumn;
+  late ColumnValueType _valueType;
+  late TextEditingController _keyCtrl;
+  late TextEditingController _labelCtrl;
+  late TextEditingController _valueCtrl;
+
+  // For table scans: detected col index -> target Excel column letter
+  late Map<int, String> _tableColLetters;
+  late Set<int> _includedTableCols;
+  bool _matchByKey = false;
+  bool _rememberForNextScans = false;
+  bool _isSaving = false;
+
+  // For creating a new sheet inline
+  bool _creatingNewSheet = false;
+  late TextEditingController _newSheetTitleCtrl;
+  late TextEditingController _newTabNameCtrl;
+  late TextEditingController _newHeadersCtrl;
+
+  bool get _isTableScan =>
+      widget.tableGrid != null && widget.tableGrid!.cells.isNotEmpty;
+
+  @override
+  void initState() {
+    super.initState();
+    final ws = ref.read(workspaceProvider);
+    final preview = ws.excelPreview;
+    final session = ws.activeSession;
+    final settings = ref.read(appSettingsProvider);
+
+    _selectedSheetName = preview?.activeSheet ?? session?.sheetName ?? 'Sheet1';
+    _targetColumn = session?.targetColumn ??
+        preview?.suggestedTargetColumnLetter ??
+        'C';
+    _valueType = session?.valueType ?? ColumnValueType.text;
+    _rememberForNextScans = settings.skipPopupQuickConvert;
+
+    final ocr = widget.ocrResult;
+    _keyCtrl = TextEditingController(text: ocr?.detectedKey ?? '');
+    _labelCtrl = TextEditingController(
+      text: ocr?.detectedLabel ??
+          (ocr != null && ocr.extractedLines.length > 1
+              ? ocr.extractedLines.first
+              : ''),
+    );
+    _valueCtrl = TextEditingController(text: ocr?.filteredValue ?? '');
+
+    final colCount = _isTableScan ? widget.tableGrid!.colCount : 0;
+    _tableColLetters = {
+      for (var c = 0; c < colCount; c++)
+        c: ExcelService.indexToColumnLetter(c),
+    };
+    _includedTableCols = {for (var c = 0; c < colCount; c++) c};
+
+    final suggestedHeaders = _isTableScan &&
+            widget.tableGrid!.detectedHeaders.isNotEmpty
+        ? widget.tableGrid!.detectedHeaders.join(', ')
+        : (_ocrKeyHeadersFallback() ?? 'ID / Key, Item / Name, Value, Notes');
+
+    _newSheetTitleCtrl = TextEditingController(
+      text: 'Scan_${DateTime.now().month}_${DateTime.now().day}',
+    );
+    _newTabNameCtrl = TextEditingController(text: 'Sheet1');
+    _newHeadersCtrl = TextEditingController(text: suggestedHeaders);
+  }
+
+  String? _ocrKeyHeadersFallback() {
+    final kv = widget.ocrResult?.extractedKeyValues;
+    if (kv == null || kv.isEmpty) return null;
+    return kv.keys.take(6).join(', ');
+  }
+
+  @override
+  void dispose() {
+    _keyCtrl.dispose();
+    _labelCtrl.dispose();
+    _valueCtrl.dispose();
+    _newSheetTitleCtrl.dispose();
+    _newTabNameCtrl.dispose();
+    _newHeadersCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _switchTab(String tab) async {
+    final path = ref.read(workspaceProvider).excelPreview?.filePath;
+    setState(() => _selectedSheetName = tab);
+    if (path != null) {
+      await ref
+          .read(workspaceProvider.notifier)
+          .loadWorkbookFromPath(path, preferredSheet: tab);
+    }
+  }
+
+  Future<void> _addNewTabDialog() async {
+    final ctrl = TextEditingController(text: 'Scan_${DateTime.now().day}');
+    final tabName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('New Worksheet Tab'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'Tab Name'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('Add Tab'),
+          ),
+        ],
+      ),
+    );
+    if (tabName != null && tabName.isNotEmpty) {
+      final headers = _isTableScan && widget.tableGrid!.detectedHeaders.isNotEmpty
+          ? widget.tableGrid!.detectedHeaders
+          : const <String>[];
+      final preview = await ref
+          .read(workspaceProvider.notifier)
+          .addSheetTabAndSelect(tabName: tabName, headers: headers);
+      if (mounted) {
+        setState(() => _selectedSheetName = preview.activeSheet);
+      }
+    }
+  }
+
+  Future<void> _createNewSheetAndSelect() async {
+    final title = _newSheetTitleCtrl.text.trim();
+    if (title.isEmpty) return;
+    setState(() => _isSaving = true);
+    try {
+      final headers = _newHeadersCtrl.text
+          .split(',')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      final preview = await ref
+          .read(workspaceProvider.notifier)
+          .createNewSheetWorkbook(
+            title: title,
+            sheetName: _newTabNameCtrl.text.trim().isEmpty
+                ? 'Sheet1'
+                : _newTabNameCtrl.text.trim(),
+            headers: headers,
+          );
+      if (!mounted) return;
+      setState(() {
+        _creatingNewSheet = false;
+        _selectedSheetName = preview.activeSheet;
+        _isSaving = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.danger,
+          content: Text('Could not create sheet: $e'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _convertAndSave() async {
+    if (_isSaving) return;
+    setState(() => _isSaving = true);
+    HapticFeedback.heavyImpact();
+
+    try {
+      ref
+          .read(appSettingsProvider.notifier)
+          .setSkipPopupQuickConvert(_rememberForNextScans);
+
+      final notifier = ref.read(workspaceProvider.notifier);
+
+      if (_isTableScan) {
+        final grid = widget.tableGrid!;
+        final colTypes = TableDetectorService.inferColumnTypes(grid);
+        final mapping = <int, ColumnRule>{};
+        for (final colIdx in _includedTableCols) {
+          final letter = _tableColLetters[colIdx] ??
+              ExcelService.indexToColumnLetter(colIdx);
+          final header = colIdx < grid.detectedHeaders.length
+              ? grid.detectedHeaders[colIdx]
+              : 'Column $letter';
+          final type =
+              colIdx < colTypes.length ? colTypes[colIdx] : ColumnValueType.text;
+          mapping[colIdx] = ColumnRule(
+            excelColumnLetter: letter,
+            headerName: header,
+            valueType: type,
+          );
+        }
+
+        final written = await notifier.saveTableGridToExcel(
+          grid: grid,
+          columnMapping: mapping,
+          keyColIndex: _matchByKey ? 0 : null,
+          matchExistingByKey: _matchByKey,
+          overrideSheetName: _selectedSheetName,
+        );
+
+        if (!mounted) return;
+        Navigator.of(context).pop(true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.accent,
+            content: Text(
+              'Converted $written rows into "$_selectedSheetName"!',
+            ),
+          ),
+        );
+        return;
+      }
+
+      // Single / Form / Key-Value conversion
+      final ws = ref.read(workspaceProvider);
+      final preview = ws.excelPreview;
+      final kv = widget.ocrResult?.extractedKeyValues ?? const {};
+      final keyCol = preview?.keyColumnLetter ?? 'A';
+      final labelCol = preview?.labelColumnLetter ?? 'B';
+
+      final multiValues = <String, String>{};
+      if (kv.length >= 2 && !_matchByKey) {
+        var colIdx = 0;
+        for (final entry in kv.entries) {
+          multiValues[ExcelService.indexToColumnLetter(colIdx)] = entry.value;
+          colIdx++;
+        }
+      } else {
+        if (_keyCtrl.text.trim().isNotEmpty && _targetColumn != keyCol) {
+          multiValues[keyCol] = _keyCtrl.text.trim();
+        }
+        if (_labelCtrl.text.trim().isNotEmpty &&
+            _targetColumn != labelCol &&
+            labelCol != keyCol) {
+          multiValues[labelCol] = _labelCtrl.text.trim();
+        }
+        multiValues[_targetColumn] = _valueCtrl.text.trim();
+      }
+
+      final mainVal = _valueCtrl.text.trim().isNotEmpty
+          ? _valueCtrl.text.trim()
+          : (multiValues.values.isNotEmpty ? multiValues.values.last : '');
+
+      if (mainVal.isEmpty && multiValues.values.every((v) => v.isEmpty)) {
+        setState(() => _isSaving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: AppTheme.warning,
+            content: Text('Please enter or scan a value to save.'),
+          ),
+        );
+        return;
+      }
+
+      await notifier.convertScanToSheet(
+        rowKey: _keyCtrl.text.trim(),
+        rowLabel: _labelCtrl.text.trim(),
+        rawOcrText: widget.ocrResult?.rawText ?? mainVal,
+        confirmedValue: mainVal,
+        digitConfidences: widget.ocrResult?.digitConfidences ?? const [],
+        overallConfidence: widget.ocrResult?.overallConfidence ?? 0.9,
+        croppedProofBytes: widget.proofBytes,
+        barcodeValue: widget.ocrResult?.detectedBarcode,
+        overrideSheetName: _selectedSheetName,
+        overrideTargetColumn: _targetColumn,
+        overrideValueType: _valueType,
+        multiColumnValues: _matchByKey ? const {} : multiValues,
+        matchByKey: _matchByKey,
+      );
+
+      if (ref.read(appSettingsProvider).autoVoiceConfirm) {
+        ref.read(ttsVoiceServiceProvider).speakConfirmation(
+              label: _labelCtrl.text.trim().isNotEmpty
+                  ? _labelCtrl.text.trim()
+                  : _keyCtrl.text.trim(),
+              value: mainVal,
+              languageCode: ref.read(localeProvider).languageCode,
+            );
+      }
+
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.accent,
+          content: Text(
+            'Saved to "$_selectedSheetName" (Col $_targetColumn)!',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.danger,
+          content: Text('Could not convert to sheet: $e'),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ws = ref.watch(workspaceProvider);
+    final preview = ws.excelPreview;
+    final scheme = Theme.of(context).colorScheme;
+    final sheetNames = preview?.sheetNames.isNotEmpty == true
+        ? preview!.sheetNames
+        : <String>[_selectedSheetName];
+    final availableColCount = (preview?.headers.length ?? 0) > 6
+        ? preview!.headers.length
+        : 6;
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.90,
+      ),
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          MediaQuery.of(context).viewInsets.bottom + AppTheme.s24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Header
+            Row(
+              children: [
+                if (widget.proofBytes != null) ...[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Image.memory(
+                      widget.proofBytes!,
+                      width: 52,
+                      height: 44,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                ] else
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppTheme.accent.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(
+                      Icons.table_chart_rounded,
+                      color: AppTheme.accent,
+                    ),
+                  ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Convert Scan to Sheet',
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      Text(
+                        _isTableScan
+                            ? '${widget.tableGrid!.cells.length} rows × ${widget.tableGrid!.colCount} columns detected'
+                            : (widget.ocrResult?.extractedKeyValues.isNotEmpty ==
+                                    true
+                                ? '${widget.ocrResult!.extractedKeyValues.length} fields detected'
+                                : 'Select sheet & columns to save'),
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  onPressed:
+                      _isSaving ? null : () => Navigator.of(context).pop(false),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppTheme.s16),
+
+            // 1. Destination Sheet Card
+            SmartCard(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        ws.googleExcelConfig != null
+                            ? Icons.cloud_done_rounded
+                            : Icons.description_outlined,
+                        size: 18,
+                        color: ws.googleExcelConfig != null
+                            ? AppTheme.accent
+                            : scheme.primary,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          preview?.fileName ?? 'Quick_Scan_Sheet.xlsx',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _isSaving
+                            ? null
+                            : () => setState(
+                                  () => _creatingNewSheet = !_creatingNewSheet,
+                                ),
+                        child: Text(
+                          _creatingNewSheet ? 'Cancel New' : '+ New Sheet',
+                        ),
+                      ),
+                    ],
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      ActionChip(
+                        avatar: const Icon(Icons.upload_file_rounded, size: 16),
+                        label: const Text('Local Excel'),
+                        onPressed: _isSaving
+                            ? null
+                            : () async {
+                                final p = await pickAndUploadExcelWorkbook(
+                                  context,
+                                  ref,
+                                  activateOnCurrentSession: true,
+                                );
+                                if (p != null && mounted) {
+                                  setState(
+                                    () => _selectedSheetName = p.activeSheet,
+                                  );
+                                }
+                              },
+                      ),
+                      ActionChip(
+                        avatar: const Icon(Icons.add_to_drive_rounded, size: 16),
+                        label: Text(
+                          ws.googleAccount != null
+                              ? 'Google Drive'
+                              : 'Google Sign-In',
+                        ),
+                        onPressed: _isSaving
+                            ? null
+                            : () async {
+                                final outcome = await showGoogleDrivePickerSheet(
+                                  context,
+                                  ref,
+                                );
+                                if (outcome != null && mounted) {
+                                  setState(
+                                    () => _selectedSheetName =
+                                        outcome.preview.activeSheet,
+                                  );
+                                }
+                              },
+                      ),
+                    ],
+                  ),
+                  if (_creatingNewSheet) ...[
+                    const Divider(height: 18),
+                    TextField(
+                      controller: _newSheetTitleCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'New Sheet Name',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _newTabNameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Tab Name',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _newHeadersCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Column Headers (comma separated)',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.tonalIcon(
+                        onPressed:
+                            _isSaving ? null : _createNewSheetAndSelect,
+                        icon: const Icon(Icons.add_rounded),
+                        label: const Text('Create & Use This Sheet'),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: AppTheme.s12),
+
+            // 2. Worksheet Tab Picker
+            Text(
+              'Select Tab',
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+            const SizedBox(height: 6),
+            SizedBox(
+              height: 40,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: [
+                  ...sheetNames.map((tab) {
+                    final selected = tab == _selectedSheetName;
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(tab),
+                        selected: selected,
+                        onSelected: (_) => _switchTab(tab),
+                      ),
+                    );
+                  }),
+                  ActionChip(
+                    avatar: const Icon(Icons.add_rounded, size: 16),
+                    label: const Text('New Tab'),
+                    onPressed: _isSaving ? null : _addNewTabDialog,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: AppTheme.s12),
+
+            // 3. Column Selection & Scanned Content Preview
+            if (_isTableScan) ...[
+              Text(
+                'Select Columns to Include & Target Excel Columns',
+                style: Theme.of(context).textTheme.labelLarge,
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: List.generate(widget.tableGrid!.colCount, (c) {
+                  final included = _includedTableCols.contains(c);
+                  final targetLetter = _tableColLetters[c] ??
+                      ExcelService.indexToColumnLetter(c);
+                  final header = c < widget.tableGrid!.detectedHeaders.length
+                      ? widget.tableGrid!.detectedHeaders[c]
+                      : 'Scan Col ${c + 1}';
+                  return InputChip(
+                    selected: included,
+                    label: Text('$header → Col $targetLetter'),
+                    onSelected: (v) {
+                      setState(() {
+                        if (v) {
+                          _includedTableCols.add(c);
+                        } else if (_includedTableCols.length > 1) {
+                          _includedTableCols.remove(c);
+                        }
+                      });
+                    },
+                    onPressed: () async {
+                      final picked = await showMobilePickerSheet<String>(
+                        context: context,
+                        title: 'Map "$header" to Excel Column',
+                        headerIcon: Icons.view_column_outlined,
+                        selectedValue: targetLetter,
+                        options: List.generate(availableColCount, (i) {
+                          final ltr = ExcelService.indexToColumnLetter(i);
+                          final h = (preview != null &&
+                                  i < preview.headers.length &&
+                                  preview.headers[i].trim().isNotEmpty)
+                              ? ' (${preview.headers[i].trim()})'
+                              : '';
+                          return MobilePickerOption<String>(
+                            value: ltr,
+                            label: 'Col $ltr$h',
+                          );
+                        }),
+                      );
+                      if (picked != null && mounted) {
+                        setState(() {
+                          _tableColLetters[c] = picked;
+                          _includedTableCols.add(c);
+                        });
+                      }
+                    },
+                  );
+                }),
+              ),
+              const SizedBox(height: 10),
+              // Quick preview of first 3 detected rows
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest.withValues(alpha: 0.4),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final row in widget.tableGrid!.cells.take(3))
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Text(
+                          row.join('  •  '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                    if (widget.tableGrid!.cells.length > 3)
+                      Text(
+                        '+ ${widget.tableGrid!.cells.length - 3} more rows...',
+                        style: Theme.of(context).textTheme.labelSmall,
+                      ),
+                  ],
+                ),
+              ),
+            ] else ...[
+              Text(
+                'Select Target Column',
+                style: Theme.of(context).textTheme.labelLarge,
+              ),
+              const SizedBox(height: 6),
+              SizedBox(
+                height: 40,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: availableColCount,
+                  separatorBuilder: (_, __) => const SizedBox(width: 6),
+                  itemBuilder: (_, i) {
+                    final letter = ExcelService.indexToColumnLetter(i);
+                    final h = (preview != null &&
+                            i < preview.headers.length &&
+                            preview.headers[i].trim().isNotEmpty)
+                        ? ': ${preview.headers[i].trim()}'
+                        : '';
+                    return ChoiceChip(
+                      label: Text('Col $letter$h'),
+                      selected: _targetColumn == letter,
+                      onSelected: (_) {
+                        HapticFeedback.selectionClick();
+                        setState(() => _targetColumn = letter);
+                      },
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _keyCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'ID / Key (Optional)',
+                        hintText: 'e.g. INV-101',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: _labelCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Label / Item (Optional)',
+                        hintText: 'e.g. Supplies',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _valueCtrl,
+                maxLines: 2,
+                minLines: 1,
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                ),
+                decoration: InputDecoration(
+                  labelText: 'Scanned Value (Col $_targetColumn)',
+                  prefixIcon: const Icon(Icons.edit_note_rounded),
+                ),
+              ),
+            ],
+
+            const SizedBox(height: 8),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text('Update existing row if ID / Key matches'),
+              subtitle: const Text('Off = always append as new rows'),
+              value: _matchByKey,
+              onChanged: (v) => setState(() => _matchByKey = v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text('Quick-save next scans automatically'),
+              subtitle: const Text('Use this sheet & columns without popup'),
+              value: _rememberForNextScans,
+              onChanged: (v) => setState(() => _rememberForNextScans = v),
+            ),
+            const SizedBox(height: 10),
+
+            // Action Buttons
+            Row(
+              children: [
+                if (_isTableScan) ...[
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _isSaving
+                          ? null
+                          : () {
+                              final nav = Navigator.of(context);
+                              nav.pop(false);
+                              nav.push(
+                                MaterialPageRoute(
+                                  builder: (_) => TableEditorScreen(
+                                    initialGrid: widget.tableGrid,
+                                  ),
+                                ),
+                              );
+                            },
+                      icon: const Icon(Icons.edit_outlined),
+                      label: const Text('Edit Grid'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                ],
+                Expanded(
+                  flex: 2,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppTheme.accent,
+                      foregroundColor: Colors.white,
+                    ),
+                    onPressed: _isSaving ? null : _convertAndSave,
+                    icon: _isSaving
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.check_circle_rounded),
+                    label: Text(
+                      _isSaving
+                          ? 'Converting...'
+                          : (_isTableScan
+                              ? 'Convert & Save Rows'
+                              : 'Convert & Save to Sheet'),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

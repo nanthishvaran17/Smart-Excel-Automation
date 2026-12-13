@@ -9,12 +9,15 @@
     @androidx.annotation.Keep <methods>;
 }
 
-# Keep Google ML Kit, Document Scanner & Play Services reflection/JNI hooks
+# Keep Google ML Kit, Document Scanner, Google Sign-In & Play Services reflection/JNI hooks
 -keep class com.google.mlkit.** { *; }
 -keep class com.google.android.gms.tasks.** { *; }
+-keep class com.google.android.gms.auth.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.play.core.**
 -dontwarn com.google.android.gms.**
+-dontwarn com.google.android.libraries.identity.googleid.**
 
 # Keep CameraX & Camera2 bindings
 -keep class androidx.camera.** { *; }

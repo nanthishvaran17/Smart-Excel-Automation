@@ -5,12 +5,11 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-import '../../domain/entities/academic.dart';
 import 'auth_security_service.dart';
 import 'excel_service.dart';
 
-/// Persisted configuration linking a Google Account and a Google Sheet to a
-/// local `.xlsx` mirror workbook for offline-first scanning and cloud write-back.
+/// Persisted configuration linking a Google Account and a Google Sheet / Drive
+/// workbook to a local `.xlsx` mirror for offline-first scanning and cloud sync.
 class GoogleExcelAccountConfig {
   final String googleEmail;
   final String spreadsheetId;
@@ -20,6 +19,7 @@ class GoogleExcelAccountConfig {
   final String? accessToken;
   final String? appsScriptWebhookUrl;
   final bool isOfflineMirror;
+  final bool isDriveXlsxFile;
   final DateTime connectedAt;
 
   const GoogleExcelAccountConfig({
@@ -31,6 +31,7 @@ class GoogleExcelAccountConfig {
     this.accessToken,
     this.appsScriptWebhookUrl,
     this.isOfflineMirror = false,
+    this.isDriveXlsxFile = false,
     required this.connectedAt,
   });
 
@@ -47,6 +48,7 @@ class GoogleExcelAccountConfig {
     String? accessToken,
     String? appsScriptWebhookUrl,
     bool? isOfflineMirror,
+    bool? isDriveXlsxFile,
     DateTime? connectedAt,
   }) {
     return GoogleExcelAccountConfig(
@@ -58,6 +60,7 @@ class GoogleExcelAccountConfig {
       accessToken: accessToken ?? this.accessToken,
       appsScriptWebhookUrl: appsScriptWebhookUrl ?? this.appsScriptWebhookUrl,
       isOfflineMirror: isOfflineMirror ?? this.isOfflineMirror,
+      isDriveXlsxFile: isDriveXlsxFile ?? this.isDriveXlsxFile,
       connectedAt: connectedAt ?? this.connectedAt,
     );
   }
@@ -71,6 +74,7 @@ class GoogleExcelAccountConfig {
         'accessToken': accessToken,
         'appsScriptWebhookUrl': appsScriptWebhookUrl,
         'isOfflineMirror': isOfflineMirror,
+        'isDriveXlsxFile': isDriveXlsxFile,
         'connectedAt': connectedAt.toIso8601String(),
       };
 
@@ -79,11 +83,12 @@ class GoogleExcelAccountConfig {
       googleEmail: json['googleEmail'] as String,
       spreadsheetId: json['spreadsheetId'] as String,
       sheetUrl: json['sheetUrl'] as String,
-      sheetName: (json['sheetName'] as String?) ?? 'Marks',
+      sheetName: (json['sheetName'] as String?) ?? 'Sheet1',
       localMirrorPath: json['localMirrorPath'] as String,
       accessToken: json['accessToken'] as String?,
       appsScriptWebhookUrl: json['appsScriptWebhookUrl'] as String?,
       isOfflineMirror: (json['isOfflineMirror'] as bool?) ?? false,
+      isDriveXlsxFile: (json['isDriveXlsxFile'] as bool?) ?? false,
       connectedAt: DateTime.parse(json['connectedAt'] as String),
     );
   }
@@ -116,22 +121,30 @@ class GoogleSheetConnectOutcome {
   });
 }
 
-/// Handles Google Account Excel (Google Sheets) linking, `.xlsx` download,
-/// offline mirror fallback, secure credential persistence, and live write-back.
+/// Handles Google Account Excel (Google Sheets) linking, creating new Google
+/// Sheets, `.xlsx` download, offline mirror fallback, and live row/cell push.
 class GoogleSheetsService {
   final ExcelService _excelService;
   final AuthSecurityService _securityService;
   final Future<Directory> Function() _documentsDirectoryProvider;
   final HttpClient Function() _httpClientFactory;
+  final Uri _sheetsApiBaseUri;
+  final Uri _driveExportBaseUri;
 
   GoogleSheetsService(
     this._excelService,
     this._securityService, {
     Future<Directory> Function()? documentsDirectoryProvider,
     HttpClient Function()? httpClientFactory,
+    Uri? sheetsApiBaseUri,
+    Uri? driveExportBaseUri,
   })  : _documentsDirectoryProvider =
             documentsDirectoryProvider ?? getApplicationDocumentsDirectory,
-        _httpClientFactory = httpClientFactory ?? HttpClient.new;
+        _httpClientFactory = httpClientFactory ?? HttpClient.new,
+        _sheetsApiBaseUri =
+            sheetsApiBaseUri ?? Uri.parse('https://sheets.googleapis.com'),
+        _driveExportBaseUri =
+            driveExportBaseUri ?? Uri.parse('https://www.googleapis.com');
 
   static final RegExp _sheetUrlRegex = RegExp(
     r'spreadsheets/d/([a-zA-Z0-9_-]{10,})',
@@ -140,7 +153,6 @@ class GoogleSheetsService {
   static final RegExp _rawIdRegex = RegExp(r'^[a-zA-Z0-9_-]{15,}$');
   static final RegExp _emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
 
-  /// Extracts a Google Spreadsheet ID from either a full URL or raw ID string.
   static String? extractSpreadsheetId(String input) {
     final trimmed = input.trim();
     if (trimmed.isEmpty) return null;
@@ -154,7 +166,6 @@ class GoogleSheetsService {
     return null;
   }
 
-  /// Validates that the entered Google account is a plausible email address.
   static bool isValidGoogleEmail(String email) {
     return _emailRegex.hasMatch(email.trim());
   }
@@ -179,6 +190,96 @@ class GoogleSheetsService {
     await _securityService.clearGoogleExcelConfig();
   }
 
+  /// Creates a brand-new Google Sheet via Sheets v4 API and saves a local
+  /// `.xlsx` mirror workbook ready for immediate scanning.
+  Future<GoogleSheetConnectOutcome> createGoogleSpreadsheet({
+    required String googleEmail,
+    required String accessToken,
+    required String title,
+    String sheetName = 'Sheet1',
+    List<String> headers = const [],
+  }) async {
+    final cleanTab = sheetName.trim().isEmpty ? 'Sheet1' : sheetName.trim();
+    final uri = _sheetsApiBaseUri.replace(path: '/v4/spreadsheets');
+    final client = _httpClientFactory()
+      ..connectionTimeout = const Duration(seconds: 12);
+    String spreadsheetId;
+    String spreadsheetUrl;
+    try {
+      final req = await client.postUrl(uri);
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${accessToken.trim()}');
+      req.headers.contentType = ContentType.json;
+      req.write(
+        jsonEncode({
+          'properties': {'title': title.trim().isEmpty ? 'Smart Scan Sheet' : title.trim()},
+          'sheets': [
+            {
+              'properties': {'title': cleanTab},
+            },
+          ],
+        }),
+      );
+      final res = await req.close().timeout(const Duration(seconds: 15));
+      final body = await res.transform(utf8.decoder).join();
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw GoogleSheetConnectionException(
+          'Could not create Google Sheet (HTTP ${res.statusCode}).',
+          requiresAuthOrSharing: res.statusCode == 401 || res.statusCode == 403,
+        );
+      }
+      final parsed = jsonDecode(body) as Map<String, dynamic>;
+      spreadsheetId = parsed['spreadsheetId'] as String;
+      spreadsheetUrl = (parsed['spreadsheetUrl'] as String?) ??
+          'https://docs.google.com/spreadsheets/d/$spreadsheetId/edit';
+    } on SocketException {
+      throw const GoogleSheetConnectionException(
+        'No internet connection to create Google Sheet.',
+        isOffline: true,
+      );
+    } finally {
+      client.close();
+    }
+
+    final mirrorPath = await _mirrorPathFor(spreadsheetId);
+    final createdPath = await _excelService.createNewWorkbook(
+      title: title,
+      sheetName: cleanTab,
+      headers: headers,
+      exactFileName: p.basename(mirrorPath),
+      overrideDirectory: Directory(p.dirname(p.dirname(mirrorPath))),
+    );
+    final preview = await _excelService.inspectWorkbook(
+      createdPath,
+      preferredSheet: cleanTab,
+    );
+
+    final config = GoogleExcelAccountConfig(
+      googleEmail: googleEmail.trim(),
+      spreadsheetId: spreadsheetId,
+      sheetUrl: spreadsheetUrl,
+      sheetName: cleanTab,
+      localMirrorPath: createdPath,
+      accessToken: accessToken.trim(),
+      isOfflineMirror: false,
+      connectedAt: DateTime.now(),
+    );
+    await saveConfig(config);
+
+    if (headers.any((h) => h.trim().isNotEmpty)) {
+      await appendRowsToGoogleSheet(
+        config: config,
+        rows: [headers],
+        overrideAccessToken: accessToken,
+      );
+    }
+
+    return GoogleSheetConnectOutcome(
+      config: config,
+      preview: preview,
+      downloadedFromCloud: true,
+    );
+  }
+
   /// Connects to a Google Sheet via its export `.xlsx` endpoint, writes a local
   /// working `.xlsx` file, inspects its headers/rows, and persists the account link.
   Future<GoogleSheetConnectOutcome> connectAndDownloadSheet({
@@ -191,7 +292,7 @@ class GoogleSheetsService {
     final email = googleEmail.trim();
     if (!isValidGoogleEmail(email)) {
       throw const GoogleSheetConnectionException(
-        'Enter a valid Google Account email (e.g. faculty@gmail.com).',
+        'Enter a valid Google Account email (e.g. name@gmail.com).',
       );
     }
 
@@ -207,11 +308,33 @@ class GoogleSheetsService {
     final exportUri = Uri.parse(
       'https://docs.google.com/spreadsheets/d/$spreadsheetId/export?format=xlsx',
     );
+    final trimmedToken = accessToken?.trim();
 
-    final bytes = await _downloadXlsxBytes(
-      exportUri,
-      accessToken: accessToken?.trim(),
-    );
+    Uint8List bytes;
+    try {
+      bytes = await _downloadXlsxBytes(
+        exportUri,
+        accessToken: trimmedToken,
+      );
+    } on GoogleSheetConnectionException catch (e) {
+      if (e.requiresAuthOrSharing &&
+          trimmedToken != null &&
+          trimmedToken.isNotEmpty) {
+        final driveExportUri = _driveExportBaseUri.replace(
+          path: '/drive/v3/files/$spreadsheetId/export',
+          queryParameters: const {
+            'mimeType':
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          },
+        );
+        bytes = await _downloadXlsxBytes(
+          driveExportUri,
+          accessToken: trimmedToken,
+        );
+      } else {
+        rethrow;
+      }
+    }
 
     final ExcelWorkbookPreview preview;
     final outPath = await _mirrorPathFor(spreadsheetId);
@@ -226,7 +349,7 @@ class GoogleSheetsService {
     } catch (_) {
       throw const GoogleSheetConnectionException(
         'Google returned a sign-in page instead of a spreadsheet. '
-        'Share the sheet as "Anyone with link" or provide an OAuth Access Token.',
+        'Share the sheet as "Anyone with link" or sign in with Google.',
         requiresAuthOrSharing: true,
       );
     }
@@ -259,20 +382,77 @@ class GoogleSheetsService {
     );
   }
 
-  /// Links a Google Account & Sheet ID to a local `.xlsx` mirror workbook when
-  /// offline or before Google sharing/OAuth access is enabled.
+  /// Connects a workbook downloaded directly via Google Drive OAuth.
+  Future<GoogleSheetConnectOutcome> connectFromDriveBytes({
+    required String googleEmail,
+    required String driveFileId,
+    required String fileName,
+    required Uint8List bytes,
+    required bool isDriveXlsxFile,
+    String? preferredSheetName,
+    String? accessToken,
+  }) async {
+    final outPath = await _mirrorPathFor(driveFileId);
+    final ExcelWorkbookPreview preview;
+    try {
+      preview = _excelService.inspectWorkbookBytes(
+        bytes: bytes,
+        filePath: outPath,
+        preferredSheet: preferredSheetName?.trim().isEmpty == true
+            ? null
+            : preferredSheetName?.trim(),
+      );
+    } catch (_) {
+      throw GoogleSheetConnectionException(
+        'Selected Drive file "$fileName" is not a readable .xlsx workbook.',
+      );
+    }
+
+    if (preview.sheetNames.isEmpty) {
+      throw const GoogleSheetConnectionException(
+        'Selected Drive workbook contains no readable worksheets.',
+      );
+    }
+
+    await File(outPath).writeAsBytes(bytes, flush: true);
+
+    final url = isDriveXlsxFile
+        ? 'https://drive.google.com/file/d/$driveFileId/view'
+        : 'https://docs.google.com/spreadsheets/d/$driveFileId/edit';
+
+    final config = GoogleExcelAccountConfig(
+      googleEmail: googleEmail.trim(),
+      spreadsheetId: driveFileId,
+      sheetUrl: url,
+      sheetName: preview.activeSheet,
+      localMirrorPath: outPath,
+      accessToken: _nullIfEmpty(accessToken),
+      isOfflineMirror: false,
+      isDriveXlsxFile: isDriveXlsxFile,
+      connectedAt: DateTime.now(),
+    );
+    await saveConfig(config);
+
+    return GoogleSheetConnectOutcome(
+      config: config,
+      preview: preview,
+      downloadedFromCloud: true,
+    );
+  }
+
+  /// Links a Google Account & Sheet ID to a local `.xlsx` mirror when offline.
   Future<GoogleSheetConnectOutcome> createLinkedOfflineMirror({
     required String googleEmail,
     required String sheetUrlOrId,
-    required List<Student> students,
     String? preferredSheetName,
+    List<String> headers = const ['ID / Key', 'Name / Item', 'Value / Amount'],
     String? accessToken,
     String? appsScriptWebhookUrl,
   }) async {
     final email = googleEmail.trim();
     if (!isValidGoogleEmail(email)) {
       throw const GoogleSheetConnectionException(
-        'Enter a valid Google Account email (e.g. faculty@gmail.com).',
+        'Enter a valid Google Account email (e.g. name@gmail.com).',
       );
     }
     final spreadsheetId = extractSpreadsheetId(sheetUrlOrId);
@@ -284,16 +464,18 @@ class GoogleSheetsService {
 
     final fileName = 'gsheet_${spreadsheetId}_mirror.xlsx';
     final docsDir = await _documentsDirectoryProvider();
-    final path = await _excelService.createSampleCollegeWorkbook(
-      students: students,
+    final tabName = preferredSheetName?.trim().isNotEmpty == true
+        ? preferredSheetName!.trim()
+        : 'Sheet1';
+    final path = await _excelService.createStarterWorkbook(
       fileName: fileName,
+      sheetName: tabName,
+      headers: headers,
       overrideDirectory: docsDir,
     );
     final preview = await _excelService.inspectWorkbook(
       path,
-      preferredSheet: preferredSheetName?.trim().isEmpty == true
-          ? null
-          : preferredSheetName?.trim(),
+      preferredSheet: tabName,
     );
 
     final config = GoogleExcelAccountConfig(
@@ -316,19 +498,74 @@ class GoogleSheetsService {
     );
   }
 
-  /// Pushes a confirmed mark cell to the linked Google Sheet when an Apps Script
-  /// webhook or OAuth access token is configured. Returns `false` when offline or
-  /// when no write-back credential is present (local `.xlsx` + SQLite remain intact).
+  static String _quoteSheetName(String sheetName) {
+    final escaped = sheetName.trim().replaceAll("'", "''");
+    return "'$escaped'";
+  }
+
+  /// Appends one or more rows directly to the linked Google Sheet using
+  /// Google Sheets v4 `values:append`.
+  Future<bool> appendRowsToGoogleSheet({
+    required GoogleExcelAccountConfig config,
+    required List<List<String>> rows,
+    String? overrideAccessToken,
+    Future<String?> Function(String expiredToken)? onRefreshToken,
+  }) async {
+    if (rows.isEmpty) return true;
+    var token = (overrideAccessToken ?? config.accessToken)?.trim();
+    if (token == null || token.isEmpty) return false;
+
+    final a1Range = '${_quoteSheetName(config.sheetName)}!A1';
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final uri = _sheetsApiBaseUri.replace(
+        path:
+            '/v4/spreadsheets/${config.spreadsheetId}/values/${Uri.encodeComponent(a1Range)}:append',
+        queryParameters: const {
+          'valueInputOption': 'USER_ENTERED',
+          'insertDataOption': 'INSERT_ROWS',
+        },
+      );
+      final client = _httpClientFactory()
+        ..connectionTimeout = const Duration(seconds: 10);
+      try {
+        final req = await client.postUrl(uri);
+        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+        req.headers.contentType = ContentType.json;
+        req.write(jsonEncode({'values': rows}));
+        final res = await req.close().timeout(const Duration(seconds: 12));
+        await res.drain<void>();
+        if (res.statusCode == 401 && attempt == 0 && onRefreshToken != null) {
+          final nextToken = await onRefreshToken(token!);
+          if (nextToken != null && nextToken.isNotEmpty) {
+            token = nextToken;
+            continue;
+          }
+        }
+        return res.statusCode >= 200 && res.statusCode < 300;
+      } catch (_) {
+        return false;
+      } finally {
+        client.close();
+      }
+    }
+    return false;
+  }
+
+  /// Pushes a cell update (or appends a new row if [excelRowIndex] is null and
+  /// key lookup misses) to the linked Google Sheet.
   Future<bool> pushCellUpdateToGoogleSheet({
     required GoogleExcelAccountConfig config,
-    required String registerNumber,
-    required String studentName,
+    required String rowKey,
+    required String rowLabel,
     required String targetColumnLetter,
     required String value,
     int? excelRowIndex,
+    String keyColumnLetter = 'A',
+    String? overrideAccessToken,
+    Future<String?> Function(String expiredToken)? onRefreshToken,
   }) async {
     final webhook = config.appsScriptWebhookUrl?.trim();
-    final token = config.accessToken?.trim();
+    var token = (overrideAccessToken ?? config.accessToken)?.trim();
 
     if (webhook != null && webhook.isNotEmpty) {
       final client = _httpClientFactory()
@@ -341,8 +578,8 @@ class GoogleSheetsService {
             'googleEmail': config.googleEmail,
             'spreadsheetId': config.spreadsheetId,
             'sheetName': config.sheetName,
-            'registerNumber': registerNumber,
-            'studentName': studentName,
+            'rowKey': rowKey,
+            'rowLabel': rowLabel,
             'targetColumn': targetColumnLetter,
             'excelRowIndex': excelRowIndex,
             'value': value,
@@ -358,39 +595,130 @@ class GoogleSheetsService {
       }
     }
 
-    if (token != null && token.isNotEmpty && excelRowIndex != null) {
-      final oneBasedRow = excelRowIndex + 1;
-      final range = Uri.encodeComponent(
-        '${config.sheetName}!$targetColumnLetter$oneBasedRow',
-      );
-      final uri = Uri.parse(
-        'https://sheets.googleapis.com/v4/spreadsheets/${config.spreadsheetId}'
-        '/values/$range?valueInputOption=USER_ENTERED',
-      );
-      final client = _httpClientFactory()
-        ..connectionTimeout = const Duration(seconds: 10);
-      try {
-        final req = await client.putUrl(uri);
-        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-        req.headers.contentType = ContentType.json;
-        req.write(
-          jsonEncode({
-            'values': [
-              [value],
+    if (token != null && token.isNotEmpty) {
+      for (var attempt = 0; attempt < 2; attempt++) {
+        var resolvedZeroBasedRow = excelRowIndex;
+        if (resolvedZeroBasedRow == null && rowKey.trim().isNotEmpty) {
+          final lookup = await _lookupRowIndexInGoogleSheet(
+            spreadsheetId: config.spreadsheetId,
+            sheetName: config.sheetName,
+            keyColumnLetter: keyColumnLetter,
+            rowKey: rowKey,
+            token: token!,
+          );
+          if (lookup.unauthorized &&
+              attempt == 0 &&
+              onRefreshToken != null) {
+            final nextToken = await onRefreshToken(token);
+            if (nextToken != null && nextToken.isNotEmpty) {
+              token = nextToken;
+              continue;
+            }
+          }
+          resolvedZeroBasedRow = lookup.rowIndex;
+        }
+        if (resolvedZeroBasedRow == null) {
+          return appendRowsToGoogleSheet(
+            config: config,
+            rows: [
+              if (rowKey.isNotEmpty && targetColumnLetter != keyColumnLetter)
+                [rowKey, if (rowLabel.isNotEmpty) rowLabel, value]
+              else
+                [value],
             ],
-          }),
+            overrideAccessToken: token,
+            onRefreshToken: onRefreshToken,
+          );
+        }
+
+        final oneBasedRow = resolvedZeroBasedRow + 1;
+        final a1Range =
+            '${_quoteSheetName(config.sheetName)}!$targetColumnLetter$oneBasedRow';
+        final uri = _sheetsApiBaseUri.replace(
+          path:
+              '/v4/spreadsheets/${config.spreadsheetId}/values/${Uri.encodeComponent(a1Range)}',
+          queryParameters: const {'valueInputOption': 'USER_ENTERED'},
         );
-        final res = await req.close().timeout(const Duration(seconds: 10));
-        await res.drain<void>();
-        return res.statusCode >= 200 && res.statusCode < 300;
-      } catch (_) {
-        return false;
-      } finally {
-        client.close();
+        final client = _httpClientFactory()
+          ..connectionTimeout = const Duration(seconds: 10);
+        try {
+          final req = await client.putUrl(uri);
+          req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+          req.headers.contentType = ContentType.json;
+          req.write(
+            jsonEncode({
+              'values': [
+                [value],
+              ],
+            }),
+          );
+          final res = await req.close().timeout(const Duration(seconds: 10));
+          await res.drain<void>();
+          if (res.statusCode == 401 &&
+              attempt == 0 &&
+              onRefreshToken != null) {
+            final nextToken = await onRefreshToken(token!);
+            if (nextToken != null && nextToken.isNotEmpty) {
+              token = nextToken;
+              continue;
+            }
+          }
+          return res.statusCode >= 200 && res.statusCode < 300;
+        } catch (_) {
+          return false;
+        } finally {
+          client.close();
+        }
       }
     }
 
     return false;
+  }
+
+  Future<({int? rowIndex, bool unauthorized})> _lookupRowIndexInGoogleSheet({
+    required String spreadsheetId,
+    required String sheetName,
+    required String keyColumnLetter,
+    required String rowKey,
+    required String token,
+  }) async {
+    final target = rowKey.trim().toUpperCase();
+    if (target.isEmpty) return (rowIndex: null, unauthorized: false);
+
+    final a1Range =
+        '${_quoteSheetName(sheetName)}!$keyColumnLetter:$keyColumnLetter';
+    final uri = _sheetsApiBaseUri.replace(
+      path:
+          '/v4/spreadsheets/$spreadsheetId/values/${Uri.encodeComponent(a1Range)}',
+    );
+    final client = _httpClientFactory()
+      ..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final req = await client.getUrl(uri);
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      final res = await req.close().timeout(const Duration(seconds: 10));
+      final body = await res.transform(utf8.decoder).join();
+      if (res.statusCode == 401) {
+        return (rowIndex: null, unauthorized: true);
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        return (rowIndex: null, unauthorized: false);
+      }
+      final parsed = jsonDecode(body) as Map<String, dynamic>;
+      final values = (parsed['values'] as List<dynamic>?) ?? const [];
+      for (var i = 0; i < values.length; i++) {
+        final row = values[i] as List<dynamic>;
+        if (row.isEmpty) continue;
+        if (row.first.toString().trim().toUpperCase() == target) {
+          return (rowIndex: i, unauthorized: false);
+        }
+      }
+      return (rowIndex: null, unauthorized: false);
+    } catch (_) {
+      return (rowIndex: null, unauthorized: false);
+    } finally {
+      client.close();
+    }
   }
 
   Future<Uint8List> _downloadXlsxBytes(
@@ -410,7 +738,7 @@ class GoogleSheetsService {
       if (res.statusCode == 401 || res.statusCode == 403) {
         throw const GoogleSheetConnectionException(
           'Access denied by Google. Share the sheet with "Anyone with the link" '
-          'or add an OAuth Access Token for your Google account.',
+          'or sign in with your Google Account.',
           requiresAuthOrSharing: true,
         );
       }
