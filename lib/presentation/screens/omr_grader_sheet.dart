@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -20,7 +19,7 @@ class OmrGraderSheet extends ConsumerStatefulWidget {
 }
 
 class _OmrGraderSheetState extends ConsumerState<OmrGraderSheet> {
-  final _regCtrl = TextEditingController(text: '24CS001');
+  final _regCtrl = TextEditingController();
   final _keyCtrl = TextEditingController(
     text: '1:A, 2:C, 3:B, 4:D, 5:A, 6:B, 7:C, 8:D, 9:A, 10:B',
   );
@@ -40,7 +39,7 @@ class _OmrGraderSheetState extends ConsumerState<OmrGraderSheet> {
     super.dispose();
   }
 
-  Future<void> _evaluateBytes(Uint8List bytes) async {
+  Future<void> _evaluateBytes(Uint8List bytes, {bool isSample = false}) async {
     setState(() {
       _isEvaluating = true;
       _lastImageBytes = bytes;
@@ -57,21 +56,70 @@ class _OmrGraderSheetState extends ConsumerState<OmrGraderSheet> {
             negativePenalty:
                 double.tryParse(_negPenaltyCtrl.text.trim()) ?? 0.0,
           );
+      if (!isSample && _regCtrl.text.trim().isEmpty) {
+        try {
+          final ws = ref.read(workspaceProvider);
+          final knownRegs = <String>{
+            ...?ws.excelPreview?.registerToRowIndex.keys,
+            ...ws.students.map((s) => s.registerNumber),
+          };
+          final ocr = await ref.read(ocrServiceProvider).recognizeFromBytes(
+                imageBytes: bytes,
+                valueType: ColumnValueType.registerNo,
+                knownRegisterNumbers: knownRegs,
+              );
+          if (ocr.detectedRegisterNumber != null &&
+              ocr.detectedRegisterNumber!.isNotEmpty) {
+            _regCtrl.text = ocr.detectedRegisterNumber!;
+          }
+        } catch (_) {}
+      }
       if (!mounted) return;
       setState(() => _result = res);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.danger,
+            content: Text('Could not evaluate OMR image: $e'),
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => _isEvaluating = false);
     }
   }
 
   Future<void> _pickOmrImage(ImageSource source) async {
-    final picked = await ImagePicker().pickImage(source: source);
-    if (picked == null) return;
-    final bytes = await File(picked.path).readAsBytes();
-    await _evaluateBytes(bytes);
+    try {
+      final picked = await ImagePicker().pickImage(source: source);
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (bytes.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Selected image file is empty.')),
+          );
+        }
+        return;
+      }
+      await _evaluateBytes(bytes);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.danger,
+            content: Text('Could not open OMR image: $e'),
+          ),
+        );
+      }
+    }
   }
 
   Future<void> _runSampleOmr() async {
+    if (_regCtrl.text.trim().isEmpty) {
+      _regCtrl.text = '24CS001';
+    }
     final bytes = OmrAutoGraderService.generateSampleOmrSheetBytes(
       shadedAnswers: const {
         1: 'A',
@@ -86,14 +134,22 @@ class _OmrGraderSheetState extends ConsumerState<OmrGraderSheet> {
         10: 'B',
       },
     );
-    await _evaluateBytes(bytes);
+    await _evaluateBytes(bytes, isSample: true);
   }
 
   Future<void> _saveOmrScoreToExcel() async {
     final res = _result;
     if (res == null) return;
     final reg = _regCtrl.text.trim().toUpperCase();
-    if (reg.isEmpty) return;
+    if (reg.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: AppTheme.danger,
+          content: Text('Please enter Student Register Number before saving.'),
+        ),
+      );
+      return;
+    }
 
     final scoreStr = res.totalScore == res.totalScore.roundToDouble()
         ? res.totalScore.toStringAsFixed(0)
@@ -150,7 +206,12 @@ class _OmrGraderSheetState extends ConsumerState<OmrGraderSheet> {
       expand: false,
       builder: (context, scrollCtrl) => ListView(
         controller: scrollCtrl,
-        padding: const EdgeInsets.all(AppTheme.s16),
+        padding: EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          MediaQuery.viewInsetsOf(context).bottom + AppTheme.s24,
+        ),
         children: [
           Row(
             children: [
@@ -209,36 +270,40 @@ class _OmrGraderSheetState extends ConsumerState<OmrGraderSheet> {
             ],
           ),
           const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _isEvaluating
-                      ? null
-                      : () => _pickOmrImage(ImageSource.camera),
-                  icon: const Icon(Icons.camera_alt_outlined),
-                  label: const Text('Camera'),
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _OmrActionTile(
+                    icon: Icons.camera_alt_outlined,
+                    label: 'Camera',
+                    onTap: _isEvaluating
+                        ? null
+                        : () => _pickOmrImage(ImageSource.camera),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _isEvaluating
-                      ? null
-                      : () => _pickOmrImage(ImageSource.gallery),
-                  icon: const Icon(Icons.photo_library_outlined),
-                  label: const Text('Gallery'),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _OmrActionTile(
+                    icon: Icons.photo_library_outlined,
+                    label: 'Gallery',
+                    onTap: _isEvaluating
+                        ? null
+                        : () => _pickOmrImage(ImageSource.gallery),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: FilledButton.tonalIcon(
-                  onPressed: _isEvaluating ? null : _runSampleOmr,
-                  icon: const Icon(Icons.auto_fix_high_rounded),
-                  label: const Text('Sample'),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _OmrActionTile(
+                    icon: Icons.auto_fix_high_rounded,
+                    label: 'Sample',
+                    highlighted: true,
+                    onTap: _isEvaluating ? null : _runSampleOmr,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           if (_isEvaluating) ...[
             const SizedBox(height: 16),
@@ -253,14 +318,18 @@ class _OmrGraderSheetState extends ConsumerState<OmrGraderSheet> {
                 children: [
                   Row(
                     children: [
-                      Text(
-                        'Score: ${res.totalScore}',
-                        style: Theme.of(context)
-                            .textTheme
-                            .headlineSmall
-                            ?.copyWith(fontWeight: FontWeight.w800),
+                      Expanded(
+                        child: Text(
+                          'Score: ${res.totalScore}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context)
+                              .textTheme
+                              .headlineSmall
+                              ?.copyWith(fontWeight: FontWeight.w800),
+                        ),
                       ),
-                      const Spacer(),
+                      const SizedBox(width: 8),
                       StatusPill(
                         label: '${res.correctCount}✓  ${res.wrongCount}✗  ${res.unansweredCount}-',
                         color: AppTheme.primary,
@@ -284,12 +353,66 @@ class _OmrGraderSheetState extends ConsumerState<OmrGraderSheet> {
               ),
             ),
             const SizedBox(height: 14),
-            FilledButton.icon(
-              onPressed: _saveOmrScoreToExcel,
-              icon: const Icon(Icons.save_alt_rounded),
-              label: const Text('Save OMR Score to Excel & Vault'),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _saveOmrScoreToExcel,
+                icon: const Icon(Icons.save_alt_rounded),
+                label: const Text('Save OMR Score to Excel & Vault'),
+              ),
             ),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+class _OmrActionTile extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool highlighted;
+  final VoidCallback? onTap;
+
+  const _OmrActionTile({
+    required this.icon,
+    required this.label,
+    this.highlighted = false,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return SmartCard(
+      onTap: onTap,
+      color: highlighted
+          ? scheme.primary.withValues(alpha: 0.1)
+          : scheme.surfaceContainerHighest.withValues(alpha: 0.35),
+      borderColor: highlighted
+          ? scheme.primary.withValues(alpha: 0.45)
+          : scheme.outlineVariant,
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(
+            icon,
+            size: 22,
+            color: highlighted ? scheme.primary : scheme.onSurface,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: highlighted ? scheme.primary : scheme.onSurface,
+            ),
+          ),
         ],
       ),
     );

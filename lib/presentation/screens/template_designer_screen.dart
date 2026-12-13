@@ -119,19 +119,36 @@ class _TemplateDesignerScreenState
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Booklet Template Designer'),
+        title: const Text(
+          'Booklet Template Designer',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
-          FilledButton.icon(
-            onPressed: _saveAndApply,
-            icon: const Icon(Icons.save_rounded, size: 18),
-            label: const Text('Save'),
+          Padding(
+            padding: const EdgeInsets.only(right: AppTheme.s8),
+            child: FilledButton.tonalIcon(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(44, 38),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+              onPressed: _saveAndApply,
+              icon: const Icon(Icons.save_rounded, size: 18),
+              label: const Text('Save'),
+            ),
           ),
-          const SizedBox(width: 8),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(AppTheme.s16),
-        children: [
+      body: SafeArea(
+        top: false,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s16,
+            AppTheme.s16,
+            AppTheme.s24,
+          ),
+          children: [
           SmartCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -341,17 +358,15 @@ class _TemplateDesignerScreenState
                   ),
                 ),
                 const SizedBox(height: 10),
+                TextField(
+                  controller: _subjectCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Subject Code',
+                  ),
+                ),
+                const SizedBox(height: 10),
                 Row(
                   children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _subjectCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Subject Code',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
                     Expanded(
                       child: TextField(
                         controller: _columnCtrl,
@@ -385,6 +400,7 @@ class _TemplateDesignerScreenState
             ),
           ),
         ],
+        ),
       ),
     );
   }
@@ -455,6 +471,7 @@ class _TemplateDesignerScreenState
                   right: 0,
                   bottom: 0,
                   child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
                     onPanUpdate: (d) {
                       final nextW = ((width + d.delta.dx) / w)
                           .clamp(0.18, 0.95 - rect.left);
@@ -462,20 +479,27 @@ class _TemplateDesignerScreenState
                           .clamp(0.08, 0.95 - rect.top);
                       onChanged(rect.copyWith(width: nextW, height: nextH));
                     },
-                    child: Container(
-                      width: 24,
-                      height: 24,
-                      decoration: BoxDecoration(
-                        color: color,
-                        borderRadius: const BorderRadius.only(
-                          topLeft: Radius.circular(8),
-                          bottomRight: Radius.circular(8),
+                    child: SizedBox(
+                      width: 40,
+                      height: 40,
+                      child: Align(
+                        alignment: Alignment.bottomRight,
+                        child: Container(
+                          width: 26,
+                          height: 26,
+                          decoration: BoxDecoration(
+                            color: color,
+                            borderRadius: const BorderRadius.only(
+                              topLeft: Radius.circular(8),
+                              bottomRight: Radius.circular(8),
+                            ),
+                          ),
+                          child: const Icon(
+                            Icons.open_in_full_rounded,
+                            size: 15,
+                            color: Colors.white,
+                          ),
                         ),
-                      ),
-                      child: const Icon(
-                        Icons.open_in_full_rounded,
-                        size: 14,
-                        color: Colors.white,
                       ),
                     ),
                   ),

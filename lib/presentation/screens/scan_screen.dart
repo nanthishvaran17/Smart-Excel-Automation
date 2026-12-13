@@ -60,7 +60,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     with WidgetsBindingObserver {
   CameraController? _cameraController;
   AppPermissionStatus _permissionStatus = AppPermissionStatus.granted;
-  bool _cameraInitializing = true;
+  bool _cameraInitializing = false;
   bool _cameraReady = false;
   bool _flashOn = false;
   bool _darkHallMode = false;
@@ -140,7 +140,9 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     }
 
     try {
-      final cameras = await availableCameras();
+      final cameras = await availableCameras().timeout(
+        const Duration(seconds: 2),
+      );
       if (cameras.isEmpty) {
         if (mounted) {
           setState(() {
@@ -270,12 +272,9 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     Uint8List? overrideBytes,
     bool isSample = false,
     bool fromAutoCapture = false,
+    bool fromUploadedImage = false,
   }) async {
     if (_isProcessing) return;
-    setState(() => _isProcessing = true);
-    if (!fromAutoCapture) {
-      HapticFeedback.mediumImpact();
-    }
 
     var ws = ref.read(workspaceProvider);
     if (ws.activeSession == null) {
@@ -293,6 +292,12 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
       }
       return;
     }
+
+    setState(() => _isProcessing = true);
+    if (!fromAutoCapture) {
+      HapticFeedback.mediumImpact();
+    }
+
     final mode = session.mode;
     final user = ref.read(authProvider).user;
     final autoSaveMode = fromAutoCapture || (_autoCapture && isSample);
@@ -348,13 +353,28 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               );
 
       if (mode == ScanMode.table) {
-        final finalGrid = isSample
-            ? TableDetectorService.defaultSampleGrid()
-            : await ref
-                .read(tableDetectorServiceProvider)
-                .detectTableGrid(processed.enhancedBytes);
+        DetectedTableGrid finalGrid;
+        if (isSample) {
+          finalGrid = TableDetectorService.defaultSampleGrid();
+        } else {
+          List<OcrPositionedElement> tableElements = const [];
+          try {
+            tableElements = await ref
+                .read(ocrServiceProvider)
+                .recognizeTableElementsFromBytes(processed.enhancedBytes);
+          } catch (_) {
+            tableElements = const [];
+          }
+          finalGrid = await ref
+              .read(tableDetectorServiceProvider)
+              .detectTableGridWithOcr(
+                processed.enhancedBytes,
+                ocrElements: tableElements,
+              );
+        }
 
-        if (autoSaveMode && _canAutoSaveTableGrid(finalGrid)) {
+        final roles = TableDetectorService.guessTableColumnRoles(finalGrid);
+        if (autoSaveMode && _canAutoSaveTableGrid(finalGrid, roles.regCol, roles.markCol)) {
           final tableSig = finalGrid.cells.map((r) => r.join('|')).join('\n');
           if (tableSig == _lastAutoTableSignature) {
             if (mounted) {
@@ -368,19 +388,20 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
           }
           final targetCol = session.targetColumn;
           final mapping = <int, ColumnRule>{
-            0: ColumnRule(
+            roles.regCol: ColumnRule(
               excelColumnLetter:
                   ws.excelPreview?.registerColumnLetter ?? 'A',
               headerName: 'Register No',
               valueType: ColumnValueType.registerNo,
             ),
-            1: ColumnRule(
-              excelColumnLetter:
-                  ws.excelPreview?.studentNameColumnLetter ?? 'B',
-              headerName: 'Student Name',
-              valueType: ColumnValueType.text,
-            ),
-            2: ColumnRule(
+            if (roles.nameCol != null)
+              roles.nameCol!: ColumnRule(
+                excelColumnLetter:
+                    ws.excelPreview?.studentNameColumnLetter ?? 'B',
+                headerName: 'Student Name',
+                valueType: ColumnValueType.text,
+              ),
+            roles.markCol: ColumnRule(
               excelColumnLetter: targetCol,
               headerName: 'Mark',
               valueType: session.valueType,
@@ -393,7 +414,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               .saveTableGridToExcel(
                 grid: finalGrid,
                 columnMapping: mapping,
-                registerColIndex: 0,
+                registerColIndex: roles.regCol,
               );
           _lastAutoTableSignature = tableSig;
           HapticFeedback.heavyImpact();
@@ -440,26 +461,40 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         ...ws.students.map((s) => s.registerNumber),
       };
 
+      // For uploaded images (Gallery / Doc Scan), scan the full enhanced image so marks
+      // and register numbers anywhere on the sheet are extracted accurately.
+      final primaryOcrBytes =
+          fromUploadedImage ? processed.enhancedBytes : processed.croppedRegionBytes;
+      final proofBytes =
+          fromUploadedImage ? processed.enhancedBytes : processed.croppedRegionBytes;
+
       OcrRecognitionResult? ocr;
       String? pageDetectedReg;
       String? pageDetectedBarcode;
       try {
         ocr = await ref.read(ocrServiceProvider).recognizeFromBytes(
-              imageBytes: processed.croppedRegionBytes,
+              imageBytes: primaryOcrBytes,
               valueType: session.valueType,
               staffHandwritingCorrections: corrections,
               knownRegisterNumbers: knownRegs,
             );
-        if (ocr.detectedRegisterNumber == null || ocr.detectedBarcode == null) {
+        // If live camera crop missed the mark or register number, retry on full enhanced image
+        if (!fromUploadedImage &&
+            (ocr.filteredValue.isEmpty ||
+                ocr.detectedRegisterNumber == null ||
+                ocr.detectedBarcode == null)) {
           final fullPageOcr =
               await ref.read(ocrServiceProvider).recognizeFromBytes(
                     imageBytes: processed.enhancedBytes,
-                    valueType: ColumnValueType.registerNo,
+                    valueType: session.valueType,
                     staffHandwritingCorrections: corrections,
                     knownRegisterNumbers: knownRegs,
                   );
           pageDetectedReg = fullPageOcr.detectedRegisterNumber;
           pageDetectedBarcode = fullPageOcr.detectedBarcode;
+          if (ocr.filteredValue.isEmpty && fullPageOcr.filteredValue.isNotEmpty) {
+            ocr = fullPageOcr;
+          }
         }
       } catch (_) {
         // ML Kit channel may not be bound on desktop/headless tests.
@@ -500,17 +535,8 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         }
       }
 
-      final pendingStudents = ws.students.where(
-        (st) =>
-            !ws.activeSessionResults
-                .any((r) => r.registerNumber == st.registerNumber) &&
-            !_batchQueue.any((q) => q.registerNumber == st.registerNumber),
-      );
-      final regNo = ocr.detectedRegisterNumber ??
-          pageDetectedReg ??
-          (pendingStudents.isNotEmpty
-              ? pendingStudents.first.registerNumber
-              : '');
+      // Never substitute a hardcoded/first roster student if OCR did not detect a register number
+      final regNo = ocr.detectedRegisterNumber ?? pageDetectedReg ?? '';
       final barcode = ocr.detectedBarcode ?? pageDetectedBarcode;
 
       final isDup = regNo.isNotEmpty &&
@@ -569,7 +595,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                 specialStatus: status,
                 digitConfidences: ocr.digitConfidences,
                 overallConfidence: ocr.overallConfidence,
-                croppedProofBytes: processed.croppedRegionBytes,
+                croppedProofBytes: proofBytes,
                 bookletBarcode: barcode,
                 questionWiseMarks: ocr.detectedQuestionMarks,
               );
@@ -615,6 +641,30 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
       }
 
       if (_rapidBatchMode) {
+        if (regNo.isEmpty) {
+          // Missing register number cannot be queued silently without user input
+          _isOverlayOpen = true;
+          try {
+            await showMobileBottomSheet(
+              context: context,
+              builder: (_) => ResultBottomSheet(
+                initialRegisterNumber: regNo,
+                rawOcrText: ocr!.rawText,
+                detectedValue: ocr.filteredValue,
+                digitConfidences: ocr.digitConfidences,
+                overallConfidence: ocr.overallConfidence,
+                croppedProofBytes: proofBytes,
+                bookletBarcode: barcode,
+                questionWiseMarks: ocr.detectedQuestionMarks,
+                isDuplicate: isDup,
+                onRetake: () {},
+              ),
+            );
+          } finally {
+            _isOverlayOpen = false;
+          }
+          return;
+        }
         setState(() {
           _batchQueue.add(
             _QueuedBatchScan(
@@ -623,7 +673,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               confirmedValue: ocr.filteredValue,
               digitConfidences: ocr.digitConfidences,
               overallConfidence: ocr.overallConfidence,
-              croppedProofBytes: processed.croppedRegionBytes,
+              croppedProofBytes: proofBytes,
               bookletBarcode: barcode,
               questionWiseMarks: ocr.detectedQuestionMarks,
               isDuplicate: isDup,
@@ -650,17 +700,15 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
 
       _isOverlayOpen = true;
       try {
-        await showModalBottomSheet(
+        await showMobileBottomSheet(
           context: context,
-          isScrollControlled: true,
-          showDragHandle: true,
           builder: (_) => ResultBottomSheet(
             initialRegisterNumber: regNo,
             rawOcrText: ocr!.rawText,
             detectedValue: ocr.filteredValue,
             digitConfidences: ocr.digitConfidences,
             overallConfidence: ocr.overallConfidence,
-            croppedProofBytes: processed.croppedRegionBytes,
+            croppedProofBytes: proofBytes,
             bookletBarcode: barcode,
             questionWiseMarks: ocr.detectedQuestionMarks,
             isDuplicate: isDup,
@@ -670,12 +718,25 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
       } finally {
         _isOverlayOpen = false;
       }
+    } catch (e) {
+      if (mounted && !fromAutoCapture) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.danger,
+            content: Text('Could not process image: $e'),
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => _isProcessing = false);
     }
   }
 
-  bool _canAutoSaveTableGrid(DetectedTableGrid grid) {
+  bool _canAutoSaveTableGrid(
+    DetectedTableGrid grid,
+    int regColIdx,
+    int markColIdx,
+  ) {
     if (grid.cells.isEmpty || grid.colCount < 2) return false;
     var validRows = 0;
     var confSum = 0.0;
@@ -683,8 +744,8 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     for (var r = 0; r < grid.cells.length; r++) {
       final row = grid.cells[r];
       if (row.isEmpty) continue;
-      final reg = row.first.trim();
-      final mark = row.last.trim();
+      final reg = regColIdx < row.length ? row[regColIdx].trim() : '';
+      final mark = markColIdx < row.length ? row[markColIdx].trim() : '';
       if (reg.isNotEmpty && double.tryParse(mark) != null) {
         validRows++;
       }
@@ -725,11 +786,29 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     try {
       final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
       if (picked == null) return;
-      final bytes = await File(picked.path).readAsBytes();
+      final bytes = await picked.readAsBytes();
+      if (bytes.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Selected image file is empty.')),
+          );
+        }
+        return;
+      }
       await _captureAndProcess(
         overrideBytes: bytes,
         fromAutoCapture: _autoCapture,
+        fromUploadedImage: true,
       );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.danger,
+            content: Text('Could not open gallery image: $e'),
+          ),
+        );
+      }
     } finally {
       _isOverlayOpen = false;
     }
@@ -745,6 +824,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         await _captureAndProcess(
           overrideBytes: bytes,
           fromAutoCapture: _autoCapture,
+          fromUploadedImage: true,
         );
       }
     } catch (_) {
@@ -763,10 +843,8 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
 
   Future<void> _openBatchReviewSheet() async {
     if (_batchQueue.isEmpty) return;
-    await showModalBottomSheet(
+    await showMobileBottomSheet(
       context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) => DraggableScrollableSheet(
           initialChildSize: 0.78,
@@ -937,10 +1015,8 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
   Future<void> _openOmrSheet() async {
     _isOverlayOpen = true;
     try {
-      await showModalBottomSheet(
+      await showMobileBottomSheet(
         context: context,
-        isScrollControlled: true,
-        showDragHandle: true,
         builder: (_) => const OmrGraderSheet(),
       );
     } finally {

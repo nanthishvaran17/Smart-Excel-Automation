@@ -301,5 +301,52 @@ void main() {
     );
     expect(labPreview.activeSheet, 'Lab');
     expect(labPreview.registerToRowIndex.containsKey('24AI008'), isTrue);
+
+    // Saving a scanned mark writes directly to the uploaded workbook row & column
+    final saved = await notifier.confirmAndSaveScanResult(
+      registerNumber: '24AI007',
+      rawOcrText: '93',
+      confirmedValue: '93',
+      specialStatus: MarkSpecialStatus.normal,
+      digitConfidences: const [
+        DigitConfidence(character: '9', confidence: 0.94),
+        DigitConfidence(character: '3', confidence: 0.94),
+      ],
+      overallConfidence: 0.94,
+      croppedProofBytes: null,
+    );
+    expect(saved.excelRowIndex, 1);
+
+    final afterWrite = await excelSvc.inspectWorkbook(preview.filePath, preferredSheet: 'Theory');
+    expect(afterWrite.sampleRows.first[2], '93');
+  });
+
+  test('OcrService ignores non-numeric English words and parses university register numbers & totals', () {
+    final ocr = OcrService(ValidationEngine());
+
+    // Must NOT turn "PASS" -> "55" or "BOOKLET" -> "8001" or "NO" -> "0"
+    final wordsOnly = ocr.interpretRecognizedText(
+      rawText: 'ANSWER BOOKLET PASS SUB NO',
+      valueType: ColumnValueType.number,
+    );
+    expect(wordsOnly.filteredValue, isEmpty);
+    expect(wordsOnly.detectedRegisterNumber, isNull);
+
+    // 12-digit university register number + "GRAND TOTAL: 88 / 100"
+    final univResult = ocr.interpretRecognizedText(
+      rawText: 'REGISTER NO: 714024104001\nSUB: CS301 PASS\nGRAND TOTAL: 88 / 100',
+      valueType: ColumnValueType.number,
+    );
+    expect(univResult.detectedRegisterNumber, '714024104001');
+    expect(univResult.filteredValue, '88');
+
+    // Space-separated known register number from Excel roster
+    final spacedKnown = ocr.interpretRecognizedText(
+      rawText: 'REG: 24 IT 105\nMARKS OBTAINED: 74',
+      valueType: ColumnValueType.number,
+      knownRegisterNumbers: const ['24IT105'],
+    );
+    expect(spacedKnown.detectedRegisterNumber, '24IT105');
+    expect(spacedKnown.filteredValue, '74');
   });
 }

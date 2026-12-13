@@ -283,9 +283,17 @@ class ExcelService {
   }) {
     final workbook = Excel.decodeBytes(bytes);
     final sheets = workbook.tables.keys.toList();
-    final activeSheet = (preferredSheet != null && sheets.contains(preferredSheet))
-        ? preferredSheet
-        : (sheets.isNotEmpty ? sheets.first : 'Marks');
+    String activeSheet;
+    if (preferredSheet != null && sheets.contains(preferredSheet)) {
+      activeSheet = preferredSheet;
+    } else if (sheets.isNotEmpty) {
+      activeSheet = sheets.firstWhere(
+        (name) => (workbook.tables[name]?.rows.isNotEmpty ?? false),
+        orElse: () => sheets.first,
+      );
+    } else {
+      activeSheet = 'Marks';
+    }
 
     final sheet = workbook.tables[activeSheet];
     if (sheet == null || sheet.rows.isEmpty) {
@@ -438,7 +446,12 @@ class ExcelService {
     final sheets = workbook.tables.keys.toList();
     final activeSheet = (preferredSheet != null && sheets.contains(preferredSheet))
         ? preferredSheet
-        : (sheets.isNotEmpty ? sheets.first : null);
+        : (sheets.isNotEmpty
+            ? sheets.firstWhere(
+                (name) => (workbook.tables[name]?.rows.length ?? 0) > 1,
+                orElse: () => sheets.first,
+              )
+            : null);
     if (activeSheet == null) return const [];
 
     final sheet = workbook.tables[activeSheet];
@@ -515,8 +528,17 @@ class ExcelService {
   }
 
   int _guessNameColumn(List<String> headers, int regColIdx) {
-    final idx = headers.indexWhere((h) => h.toLowerCase().contains('name'));
-    if (idx != -1) return idx;
+    final idx = headers.indexWhere((h) {
+      final l = h.trim().toLowerCase();
+      return l.contains('name') || l.contains('student') || l.contains('candidate');
+    });
+    if (idx != -1 && idx != regColIdx) return idx;
+    for (var i = 0; i < headers.length; i++) {
+      if (i == regColIdx) continue;
+      final l = headers[i].trim().toLowerCase();
+      if (l == 's.no' || l == 'sno' || l == 'sl.no' || l == '#') continue;
+      return i;
+    }
     if (headers.length > 1) return regColIdx == 0 ? 1 : 0;
     return 0;
   }
@@ -533,6 +555,10 @@ class ExcelService {
     String? registerColumnLetter,
     int? fallbackRowIndex,
   }) async {
+    final cleanReg = registerNumber.trim();
+    if (cleanReg.isEmpty) {
+      throw ArgumentError('Register number cannot be empty when writing to Excel.');
+    }
     final file = File(filePath);
     if (!await file.exists()) {
       throw FileSystemException('Workbook file not found', filePath);
@@ -646,6 +672,12 @@ class ExcelService {
 
     var written = 0;
     for (final row in tableRows) {
+      if (row.every((c) => c.trim().isEmpty)) continue;
+      final hasMappedValue = columnMapping.keys.any(
+        (idx) => idx < row.length && row[idx].trim().isNotEmpty,
+      );
+      if (!hasMappedValue) continue;
+
       int? targetRow;
       if (registerSourceColumnIndex != null &&
           registerSourceColumnIndex < row.length) {
@@ -664,11 +696,13 @@ class ExcelService {
       for (final entry in columnMapping.entries) {
         final srcIdx = entry.key;
         if (srcIdx >= row.length) continue;
+        final cellText = row[srcIdx].trim();
+        if (cellText.isEmpty) continue;
         final rule = entry.value;
         final colIdx = columnLetterToIndex(rule.excelColumnLetter);
         sheet.updateCell(
           CellIndex.indexByColumnRow(columnIndex: colIdx, rowIndex: targetRow),
-          _toCellValue(row[srcIdx], rule.valueType),
+          _toCellValue(cellText, rule.valueType),
         );
       }
       written++;

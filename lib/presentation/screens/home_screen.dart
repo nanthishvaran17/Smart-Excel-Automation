@@ -50,10 +50,8 @@ class HomeScreen extends ConsumerWidget {
           IconButton(
             tooltip: 'MarkGPT AI Assistant',
             onPressed: () {
-              showModalBottomSheet(
+              showMobileBottomSheet(
                 context: context,
-                isScrollControlled: true,
-                showDragHandle: true,
                 builder: (_) => const AiAssistantSheet(),
               );
             },
@@ -178,29 +176,32 @@ class HomeScreen extends ConsumerWidget {
               style: Theme.of(context).textTheme.titleLarge,
             ),
             const SizedBox(height: AppTheme.s8),
-            Row(
-              children: [
-                _QuickModeTile(
-                  icon: Icons.menu_book_rounded,
-                  label: l10n.t('mode_booklet'),
-                  color: AppTheme.primary,
-                  onTap: () => _openMode(context, ref, ScanMode.booklet),
-                ),
-                const SizedBox(width: AppTheme.s8),
-                _QuickModeTile(
-                  icon: Icons.grid_on_rounded,
-                  label: l10n.t('mode_table'),
-                  color: AppTheme.accent,
-                  onTap: () => _openMode(context, ref, ScanMode.table),
-                ),
-                const SizedBox(width: AppTheme.s8),
-                _QuickModeTile(
-                  icon: Icons.pin_rounded,
-                  label: l10n.t('mode_single'),
-                  color: const Color(0xFF7C3AED),
-                  onTap: () => _openMode(context, ref, ScanMode.singleValue),
-                ),
-              ],
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _QuickModeTile(
+                    icon: Icons.menu_book_rounded,
+                    label: l10n.t('mode_booklet'),
+                    color: AppTheme.primary,
+                    onTap: () => _openMode(context, ref, ScanMode.booklet),
+                  ),
+                  const SizedBox(width: AppTheme.s8),
+                  _QuickModeTile(
+                    icon: Icons.grid_on_rounded,
+                    label: l10n.t('mode_table'),
+                    color: AppTheme.accent,
+                    onTap: () => _openMode(context, ref, ScanMode.table),
+                  ),
+                  const SizedBox(width: AppTheme.s8),
+                  _QuickModeTile(
+                    icon: Icons.pin_rounded,
+                    label: l10n.t('mode_single'),
+                    color: const Color(0xFF7C3AED),
+                    onTap: () => _openMode(context, ref, ScanMode.singleValue),
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: AppTheme.s24),
 
@@ -486,6 +487,8 @@ class _QuickModeTile extends StatelessWidget {
             const SizedBox(height: AppTheme.s8),
             Text(
               label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
               style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
             ),

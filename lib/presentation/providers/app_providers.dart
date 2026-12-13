@@ -770,6 +770,11 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
   }) async {
     final user = ref.read(authProvider).user;
     final now = DateTime.now();
+    final matchedPreviewCount =
+        (state.excelPreview?.filePath == excelFilePath &&
+                state.excelPreview!.registerToRowIndex.isNotEmpty)
+            ? state.excelPreview!.registerToRowIndex.length
+            : state.students.length;
     final session = ScanSession(
       id: 'SES-${_uuid.v4().substring(0, 8).toUpperCase()}',
       title: '${subject.code} • ${exam.name}',
@@ -782,7 +787,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       targetColumn: targetColumn,
       valueType: valueType,
       mode: mode,
-      totalExpected: state.students.length,
+      totalExpected: matchedPreviewCount,
       scannedCount: 0,
       staffId: user?.id ?? 'USR-STAFF-01',
       staffName: user?.name ?? 'Staff User',
@@ -1134,7 +1139,10 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
         fallbackRowIndex: student?.excelRowIndex,
       );
     } catch (_) {
-      // Keep SQLite source-of-truth intact even if external Excel file isn't mounted
+      if (await File(session.excelFilePath).exists()) {
+        rethrow;
+      }
+      // Keep SQLite source-of-truth intact if no local workbook is mounted
     }
 
     // Best-effort live push to linked Google Sheet if credentials/webhook exist
@@ -1311,24 +1319,41 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
         registerExcelColumnLetter: matchedRegCol,
       );
     } catch (_) {
-      written = grid.cells.length;
+      if (await File(session.excelFilePath).exists()) {
+        rethrow;
+      }
+      written = grid.cells
+          .where((r) => r.any((c) => c.trim().isNotEmpty))
+          .length;
     }
 
-    // Also persist each row into SQLite so Files search & Analytics reflect immediately
+    // Also persist each non-empty row into SQLite so Files search & Analytics reflect immediately
     final markEntry = columnMapping.entries.where(
       (e) => e.value.valueType == ColumnValueType.number,
+    );
+    final nameEntry = columnMapping.entries.where(
+      (e) => e.value.valueType == ColumnValueType.text,
     );
     final markColIdx = markEntry.isNotEmpty
         ? markEntry.first.key
         : (grid.colCount > 1 ? grid.colCount - 1 : 0);
+    final nameColIdx = nameEntry.isNotEmpty ? nameEntry.first.key : null;
 
     for (var i = 0; i < grid.cells.length; i++) {
       final row = grid.cells[i];
-      if (row.isEmpty) continue;
-      final reg = registerColIndex < row.length ? row[registerColIndex] : 'ROW-${i + 1}';
+      if (row.isEmpty || row.every((c) => c.trim().isEmpty)) continue;
+      final reg = registerColIndex < row.length && row[registerColIndex].trim().isNotEmpty
+          ? row[registerColIndex].trim()
+          : 'ROW-${i + 1}';
       final student = await storage.findStudentByRegisterNumber(reg);
-      final val = markColIdx < row.length ? row[markColIdx] : '';
-      final conf = markColIdx < grid.cellConfidences[i].length
+      final val = markColIdx < row.length ? row[markColIdx].trim() : '';
+      final parsedName = (nameColIdx != null &&
+              nameColIdx < row.length &&
+              row[nameColIdx].trim().isNotEmpty)
+          ? row[nameColIdx].trim()
+          : null;
+      final conf = (i < grid.cellConfidences.length &&
+              markColIdx < grid.cellConfidences[i].length)
           ? grid.cellConfidences[i][markColIdx]
           : 0.9;
 
@@ -1337,10 +1362,10 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
           id: 'TBL-${_uuid.v4().substring(0, 8)}',
           sessionId: session.id,
           registerNumber: reg.toUpperCase(),
-          studentName: student?.name ?? (row.length > 1 ? row[1] : reg),
+          studentName: student?.name ?? parsedName ?? 'Student $reg',
           rawOcrText: val,
           confirmedValue: val,
-          valueType: ColumnValueType.number,
+          valueType: session.valueType,
           specialStatus: val.toUpperCase() == 'AB'
               ? MarkSpecialStatus.absent
               : MarkSpecialStatus.normal,
@@ -1356,6 +1381,15 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
         ),
       );
     }
+
+    final updatedResults = await storage.getResultsForSession(session.id);
+    await storage.saveSession(
+      session.copyWith(
+        scannedCount: updatedResults.length,
+        isSynced: false,
+        updatedAt: DateTime.now(),
+      ),
+    );
 
     await loadAll();
     return written;

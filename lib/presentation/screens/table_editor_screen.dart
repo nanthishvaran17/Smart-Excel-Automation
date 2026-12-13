@@ -42,30 +42,46 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
     _grid = widget.initialGrid ?? TableDetectorService.defaultSampleGrid();
     final ws = ref.read(workspaceProvider);
     final preview = ws.excelPreview;
+    final roles = TableDetectorService.guessTableColumnRoles(_grid);
+    _registerColIndex = roles.regCol;
+
     final regCol = preview?.registerColumnLetter ?? 'A';
     final nameCol = preview?.studentNameColumnLetter ?? 'B';
     final markCol = ws.activeSession?.targetColumn ??
         preview?.suggestedMarkColumnLetter ??
         'C';
-    _columnMapping = {
-      0: ColumnRule(
-        excelColumnLetter: regCol,
-        headerName: 'Register No',
-        valueType: ColumnValueType.registerNo,
-      ),
-      1: ColumnRule(
-        excelColumnLetter: nameCol,
-        headerName: 'Student Name',
-        valueType: ColumnValueType.text,
-      ),
-      2: ColumnRule(
-        excelColumnLetter: markCol,
-        headerName: 'External Mark',
-        valueType: ws.activeSession?.valueType ?? ColumnValueType.number,
-        minNumeric: 0,
-        maxNumeric: 100,
-      ),
-    };
+    final colCount = math.max(1, _grid.colCount);
+
+    _columnMapping = {};
+    for (var c = 0; c < colCount; c++) {
+      if (c == roles.regCol) {
+        _columnMapping[c] = ColumnRule(
+          excelColumnLetter: regCol,
+          headerName: 'Register No',
+          valueType: ColumnValueType.registerNo,
+        );
+      } else if (roles.nameCol != null && c == roles.nameCol) {
+        _columnMapping[c] = ColumnRule(
+          excelColumnLetter: nameCol,
+          headerName: 'Student Name',
+          valueType: ColumnValueType.text,
+        );
+      } else if (c == roles.markCol) {
+        _columnMapping[c] = ColumnRule(
+          excelColumnLetter: markCol,
+          headerName: 'External Mark',
+          valueType: ws.activeSession?.valueType ?? ColumnValueType.number,
+          minNumeric: 0,
+          maxNumeric: 100,
+        );
+      } else {
+        _columnMapping[c] = ColumnRule(
+          excelColumnLetter: ExcelService.indexToColumnLetter(c),
+          headerName: 'Col ${c + 1}',
+          valueType: ColumnValueType.text,
+        );
+      }
+    }
   }
 
   void _addNextPageRows() {
@@ -157,23 +173,45 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
   }
 
   Future<void> _saveAllToExcel() async {
+    final hasData = _grid.cells.any((r) => r.any((c) => c.trim().isNotEmpty));
+    if (!hasData) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: AppTheme.warning,
+          content: Text('No table values to save. Tap any cell to enter or rescan.'),
+        ),
+      );
+      return;
+    }
+
     setState(() => _isSaving = true);
     HapticFeedback.heavyImpact();
-    final written =
-        await ref.read(workspaceProvider.notifier).saveTableGridToExcel(
-              grid: _grid,
-              columnMapping: _columnMapping,
-              registerColIndex: _registerColIndex,
-            );
-    if (!mounted) return;
-    setState(() => _isSaving = false);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: AppTheme.accent,
-        content: Text('Saved $written rows into Excel sheet!'),
-      ),
-    );
-    Navigator.of(context).pop();
+    try {
+      final written =
+          await ref.read(workspaceProvider.notifier).saveTableGridToExcel(
+                grid: _grid,
+                columnMapping: _columnMapping,
+                registerColIndex: _registerColIndex,
+              );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.accent,
+          content: Text('Saved $written rows into Excel sheet!'),
+        ),
+      );
+      Navigator.of(context).pop();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.danger,
+          content: Text('Failed to save to Excel: $e'),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
   }
 
   Future<void> _editCell(int row, int col) async {

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
+import '../../domain/entities/academic.dart';
 import '../../domain/entities/governance.dart';
 import '../../domain/entities/scanning.dart';
 import '../l10n/app_localizations.dart';
@@ -89,20 +90,31 @@ class _ResultBottomSheetState extends ConsumerState<ResultBottomSheet> {
   }
 
   Future<void> _confirmAndSave() async {
+    final regNo = _regController.text.trim().toUpperCase();
+    if (regNo.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: AppTheme.danger,
+          content: Text('Please enter or scan the student Register Number.'),
+        ),
+      );
+      return;
+    }
+
     final ws = ref.read(workspaceProvider);
     final session = ws.activeSession;
     if (session == null) return;
 
     final validation = ref.read(validationEngineProvider);
-    final subject = ws.subjects.firstWhere(
-      (s) => s.id == session.subjectId,
-      orElse: () => ws.subjects.first,
-    );
+    final subject = ws.subjects.cast<Subject?>().firstWhere(
+          (s) => s?.id == session.subjectId,
+          orElse: () => ws.subjects.isNotEmpty ? ws.subjects.first : null,
+        );
 
     final outcome = validation.validateValue(
       rawValue: _valueController.text,
       valueType: session.valueType,
-      maxMarks: subject.maxMarks,
+      maxMarks: subject?.maxMarks ?? 100.0,
       specialStatus: _specialStatus,
     );
 
@@ -123,22 +135,33 @@ class _ResultBottomSheetState extends ConsumerState<ResultBottomSheet> {
         ? null
         : widget.questionWiseMarks.fold(0.0, (a, b) => a + b);
 
-    final saved =
-        await ref.read(workspaceProvider.notifier).confirmAndSaveScanResult(
-              registerNumber: _regController.text.trim(),
-              rawOcrText: widget.rawOcrText,
-              confirmedValue: outcome.normalizedValue,
-              specialStatus: _specialStatus,
-              digitConfidences: widget.digitConfidences,
-              overallConfidence: widget.overallConfidence,
-              croppedProofBytes: widget.croppedProofBytes,
-              bookletBarcode: widget.bookletBarcode,
-              questionWiseMarks: widget.questionWiseMarks,
-              questionSum: qSum,
-            );
+    try {
+      final saved =
+          await ref.read(workspaceProvider.notifier).confirmAndSaveScanResult(
+                registerNumber: regNo,
+                rawOcrText: widget.rawOcrText,
+                confirmedValue: outcome.normalizedValue,
+                specialStatus: _specialStatus,
+                digitConfidences: widget.digitConfidences,
+                overallConfidence: widget.overallConfidence,
+                croppedProofBytes: widget.croppedProofBytes,
+                bookletBarcode: widget.bookletBarcode,
+                questionWiseMarks: widget.questionWiseMarks,
+                questionSum: qSum,
+              );
 
-    if (!mounted) return;
-    Navigator.of(context).pop(saved);
+      if (!mounted) return;
+      Navigator.of(context).pop(saved);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.danger,
+          content: Text('Could not save to Excel: $e'),
+        ),
+      );
+    }
   }
 
   @override

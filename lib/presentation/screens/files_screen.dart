@@ -16,7 +16,6 @@ import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
 import '../widgets/excel_preview_sheet.dart';
 import '../widgets/sheet_access_dialog.dart';
-import 'reports_screen.dart';
 
 enum MarkReviewFilter {
   all('All'),
@@ -830,15 +829,6 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
       appBar: AppBar(
         title: Text(l10n.t('files_title')),
         actions: [
-          IconButton(
-            tooltip: 'Reports, PDF QR & ERP Export',
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const ReportsScreen()),
-              );
-            },
-            icon: const Icon(Icons.bar_chart_rounded),
-          ),
           Padding(
             padding: const EdgeInsets.only(right: AppTheme.s8),
             child: Badge(
@@ -995,12 +985,14 @@ class _DrawerSectionLabel extends StatelessWidget {
       children: [
         Icon(icon, size: 17, color: scheme.primary),
         const SizedBox(width: 6),
-        Text(
-          title,
-          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                fontWeight: FontWeight.w700,
-                color: scheme.onSurface.withValues(alpha: 0.85),
-              ),
+        Expanded(
+          child: Text(
+            title,
+            style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: scheme.onSurface.withValues(alpha: 0.85),
+                ),
+          ),
         ),
       ],
     );

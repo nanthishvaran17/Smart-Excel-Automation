@@ -1,24 +1,36 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:path/path.dart' as p;
 import 'package:smart_mark_scan/app.dart';
-import 'package:smart_mark_scan/data/datasources/local_database.dart';
 import 'package:smart_mark_scan/domain/entities/scanning.dart';
+import 'package:smart_mark_scan/domain/repositories/repositories.dart';
 import 'package:smart_mark_scan/presentation/providers/app_providers.dart';
 import 'package:smart_mark_scan/presentation/screens/files_screen.dart';
 import 'package:smart_mark_scan/presentation/screens/setup_screen.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class _FakeStorageRepo implements LocalStorageRepository {
+  final List<ScanResult> results;
+  _FakeStorageRepo(this.results);
+
+  @override
+  Future<List<ScanResult>> searchResults(String query) async {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return results;
+    return results
+        .where(
+          (r) =>
+              r.registerNumber.toLowerCase().contains(q) ||
+              r.studentName.toLowerCase().contains(q),
+        )
+        .toList();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
-  setUpAll(() {
-    sqfliteFfiInit();
-    databaseFactory = databaseFactoryFfi;
-  });
-
   setUp(() {
     GoogleFonts.config.allowRuntimeFetching = false;
   });
@@ -221,17 +233,46 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() => tester.view.resetPhysicalSize());
 
-      final tempDir = await Directory.systemTemp.createTemp('sms_files_ui_');
-      final db = LocalDatabase(customPath: p.join(tempDir.path, 'files.db'));
-      addTearDown(() async {
-        await db.close();
-        await tempDir.delete(recursive: true);
-      });
+      final fakeRepo = _FakeStorageRepo([
+        ScanResult(
+          id: 'R1',
+          sessionId: 'S1',
+          registerNumber: '24CS001',
+          studentName: 'Aarav',
+          rawOcrText: '85',
+          confirmedValue: '85',
+          valueType: ColumnValueType.number,
+          digitConfidences: const [
+            DigitConfidence(character: '8', confidence: 0.95),
+            DigitConfidence(character: '5', confidence: 0.95),
+          ],
+          overallConfidence: 0.95,
+          croppedImagePath: '',
+          targetColumn: 'C',
+          scannedAt: DateTime(2026, 12, 12),
+        ),
+        ScanResult(
+          id: 'R2',
+          sessionId: 'S1',
+          registerNumber: '24CS002',
+          studentName: 'Bala',
+          rawOcrText: '32',
+          confirmedValue: '32',
+          valueType: ColumnValueType.number,
+          digitConfidences: const [
+            DigitConfidence(character: '3', confidence: 0.60),
+          ],
+          overallConfidence: 0.65,
+          croppedImagePath: '',
+          targetColumn: 'C',
+          scannedAt: DateTime(2026, 12, 12),
+        ),
+      ]);
 
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
-            localDatabaseProvider.overrideWithValue(db),
+            storageRepositoryProvider.overrideWithValue(fakeRepo),
           ],
           child: const SmartMarkScanApp(homeOverride: FilesScreen()),
         ),
@@ -254,8 +295,10 @@ void main() {
       await tester.tap(find.textContaining('Apply Filters'));
       await tester.pumpAndSettle();
 
-      // Quick strip reflects active filter count
+      // Quick strip reflects active filter count and filters list to 24CS002 only
       expect(find.text('Filter & Sort (1)'), findsOneWidget);
+      expect(find.text('24CS002 • Bala'), findsOneWidget);
+      expect(find.text('24CS001 • Aarav'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );

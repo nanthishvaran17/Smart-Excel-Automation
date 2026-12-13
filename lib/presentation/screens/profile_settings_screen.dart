@@ -443,10 +443,8 @@ class ProfileSettingsScreen extends ConsumerWidget {
                     ),
                     TextButton.icon(
                       onPressed: () {
-                        showModalBottomSheet(
+                        showMobileBottomSheet(
                           context: context,
-                          isScrollControlled: true,
-                          showDragHandle: true,
                           builder: (_) => const AiAssistantSheet(),
                         );
                       },
@@ -708,67 +706,65 @@ class ProfileSettingsScreen extends ConsumerWidget {
     WidgetRef ref,
     Role activeRole,
   ) {
-    showModalBottomSheet(
+    showMobileBottomSheet(
       context: context,
-      showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(AppTheme.s16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Role-Based Access Comparison',
-                style: Theme.of(ctx).textTheme.titleLarge,
-              ),
-              const SizedBox(height: AppTheme.s8),
-              const Text(
-                'Compare Staff vs HOD vs Exam Cell (Admin) permissions:',
-              ),
-              const SizedBox(height: AppTheme.s16),
-              ...Role.values.map((r) {
-                final p = r.permissions;
-                final isCurrent = r == activeRole;
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: SmartCard(
-                    borderColor: isCurrent
-                        ? Theme.of(ctx).colorScheme.primary
-                        : null,
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Text(
+      builder: (ctx) => SingleChildScrollView(
+        padding: const EdgeInsets.all(AppTheme.s16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Role-Based Access Comparison',
+              style: Theme.of(ctx).textTheme.titleLarge,
+            ),
+            const SizedBox(height: AppTheme.s8),
+            const Text(
+              'Compare Staff vs HOD vs Exam Cell (Admin) permissions:',
+            ),
+            const SizedBox(height: AppTheme.s16),
+            ...Role.values.map((r) {
+              final p = r.permissions;
+              final isCurrent = r == activeRole;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: SmartCard(
+                  borderColor: isCurrent
+                      ? Theme.of(ctx).colorScheme.primary
+                      : null,
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
                               r.displayName,
                               style: Theme.of(ctx).textTheme.titleMedium,
                             ),
-                            const Spacer(),
-                            if (isCurrent)
-                              StatusPill(
-                                label: 'ACTIVE',
-                                color: Theme.of(ctx).colorScheme.primary,
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          'Scan: ${p.canScan ? "Yes" : "No"} • '
-                          'Approve: ${p.canApproveResults ? "Yes" : "No"} • '
-                          'Grace Rules: ${p.canConfigureGraceRules ? "Yes" : "No"} • '
-                          'Official PDF: ${p.canExportOfficialPdf ? "Yes" : "No"}',
-                          style: Theme.of(ctx).textTheme.bodySmall,
-                        ),
-                      ],
-                    ),
+                          ),
+                          if (isCurrent)
+                            StatusPill(
+                              label: 'ACTIVE',
+                              color: Theme.of(ctx).colorScheme.primary,
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Scan: ${p.canScan ? "Yes" : "No"} • '
+                        'Approve: ${p.canApproveResults ? "Yes" : "No"} • '
+                        'Grace Rules: ${p.canConfigureGraceRules ? "Yes" : "No"} • '
+                        'Official PDF: ${p.canExportOfficialPdf ? "Yes" : "No"}',
+                        style: Theme.of(ctx).textTheme.bodySmall,
+                      ),
+                    ],
                   ),
-                );
-              }),
-            ],
-          ),
+                ),
+              );
+            }),
+          ],
         ),
       ),
     );
@@ -776,12 +772,16 @@ class ProfileSettingsScreen extends ConsumerWidget {
 
   void _showTemplatesSheet(BuildContext context, WidgetRef ref) {
     final ws = ref.read(workspaceProvider);
-    showModalBottomSheet(
+    showMobileBottomSheet(
       context: context,
-      showDragHandle: true,
-      builder: (ctx) => ListView(
-        padding: const EdgeInsets.all(AppTheme.s16),
-        children: [
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
+        ),
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.all(AppTheme.s16),
+          children: [
           Text(
             'Saved Templates',
             style: Theme.of(ctx).textTheme.titleLarge,
@@ -819,6 +819,7 @@ class ProfileSettingsScreen extends ConsumerWidget {
             ),
           ),
         ],
+        ),
       ),
     );
   }
