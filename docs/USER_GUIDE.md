@@ -1,29 +1,23 @@
-# Smart Mark Scan — Staff Quick User Guide
+# Smart Excel Scan — Quick User Guide
 
-## 1. First Launch & Login (2 Taps)
-1. Choose **English** or **தமிழ் (Tamil)** at the top of the onboarding screen.
-2. Select your role: **Staff**, **HOD**, or **Exam Cell**.
-3. Unlock with **Fingerprint** or your **4-digit PIN** (default demo PIN: `1234`, changeable in **Profile → Security**).
+## 1. Sign In (1–2 Taps)
+1. Choose **English** or **தமிழ் (Tamil)** on onboarding.
+2. Tap **Continue with Google** to connect Google Drive & Google Sheets, or tap **Continue Offline** to work directly with local `.xlsx` files.
 
-## 2. Set Up a Subject Sheet (3 Taps)
-1. Tap **Start Scan** on Home.
-2. Pick your college `.xlsx` workbook via **Browse .xlsx** (or tap **Sample Sheet** to test right away).
-3. Choose **Mode** (`Booklet`, `Table`, or `Single Value`), **Subject**, **Exam**, and **Target Excel Column** (e.g., `Column C`).
-4. Optionally tap **Save Current Setup as Template** so you never reconfigure this subject again.
+## 2. Choose or Create a Sheet
+1. From **Home** (or **Setup**), view your active workbook or tap **Switch Sheet** / **New Sheet**.
+2. Choose **Local Excel (`.xlsx` / `.csv`)**, **Google Account Sheet** (browse Drive or paste a Google Sheet link), or **Create New Sheet**.
+3. Pick your **Target Column** and **Column Value Type** (`Text`, `Number / Amount`, `Date`, `ID / Code`, or `Yes / No`).
 
-## 3. Scan Booklets or Mark Tables
-- **Booklet Mode:** Align the booklet inside the green frame, drag the amber **OCR Area** box over the total mark box, and tap **Capture** (or toggle **Auto**).
-  - Use **Flash** or **Dark Hall** mode in low-light exam halls.
-  - Tap **Test Sample** if you want to simulate an answer booklet scan without a camera target.
-- **Confirm Result Sheet:**
-  - Any uncertain digits (like `7` vs `1`) are highlighted in **red**.
-  - Tap **Voice** to hear the register number and mark read aloud in English or Tamil.
-  - Tap **AB**, **Malpractice**, or **Withheld** for one-tap special entries.
-  - Tap **Confirm & Save** — the app writes directly to the matched student's Excel row and saves an AES-256 encrypted cropped proof image.
-- **Table Mode:**
-  - Drag the blue/green row and column divider lines to align cells.
-  - Map `Col 1`, `Col 2`, `Col 3` to your Excel columns, tap any red cell to edit, tap **+ Add Next Page** for multi-page sheets, and tap **Save All Rows to Excel**.
+## 3. Scan Anything & Convert via Popup
+- **Camera / Document Scanner / Gallery / Test Sample:** Open the **Scan** tab and choose **Table**, **Form / Text**, or **Quick Cell**.
+  - Toggle **Flash** or **Low Light** when needed, or toggle **Auto** for hands-free capture straight into the active sheet.
+- **Scan-to-Sheet Popup (`ScanToSheetPopup`):**
+  - Pick an existing **Excel / Google Sheet** or tap **+ New Sheet** to create one on the spot.
+  - Choose the **Worksheet Tab** or tap **New Tab**.
+  - Map detected **Table Columns** to target Excel columns (or edit key/value fields), choose **Match Key** vs **Append Row**, and tap **Convert & Save** (with optional Tamil/English voice readback).
+- **Table Editor & Area Designer:** Drag grid dividers for multi-column tables (`+ Add Next Page` for multi-page documents) or save recurring scan regions as reusable templates.
 
-## 4. Search, Reports & HOD Approval
-- **Files Tab:** Search any student by name or register number (`24CS001`) to view their mark and decrypted proof image. Swipe left on an entry to undo/remove.
-- **Reports Tab:** View class average, topper, pass/fail distribution chart, SGPA/CGPA, arrear list, add Revaluation records, export **Result PDF / CSV / Excel**, or tap **Notify HOD**.
+## 4. Manage Sheets, Entries & Settings
+- **Sheets Tab (`FilesScreen`):** Search/filter scanned entries, view AES-256 decrypted proof thumbnails, undo accidental edits, switch Drive Sheets, or export **A4 PDF / CSV / Excel**.
+- **Settings Tab:** Manage Google Drive sync, enable/disable **Instant Save After Selecting Sheet**, switch **English ↔ Tamil**, pick **Light/Dark/Auto** + 5 color presets, enable 1.15x **Large Thumb-Friendly Text**, view edit audit history, or turn on **Fingerprint / PIN App Lock**.
