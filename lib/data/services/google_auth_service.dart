@@ -116,6 +116,8 @@ class GoogleAuthException implements Exception {
 class GoogleAuthService {
   static const String _envWebClientId = String.fromEnvironment(
     'GOOGLE_WEB_CLIENT_ID',
+    defaultValue:
+        '390009903629-jbd67ug4qr54fi5k2fati026ijm1861s.apps.googleusercontent.com',
   );
 
   static const List<String> driveAndSheetsScopes = [

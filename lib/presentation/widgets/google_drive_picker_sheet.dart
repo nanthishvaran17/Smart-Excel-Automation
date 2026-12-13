@@ -398,6 +398,7 @@ class _GoogleDrivePickerSheetState
           ],
           const SizedBox(height: 8),
           ExpansionTile(
+            key: ValueKey('oauth_setup_$_needsConfig'),
             initiallyExpanded: _needsConfig,
             tilePadding: EdgeInsets.zero,
             title: Text(
