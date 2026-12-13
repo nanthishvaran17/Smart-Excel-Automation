@@ -384,10 +384,13 @@ class _GoogleDrivePickerSheetState
                     ),
                   ),
                   const SizedBox(width: 8),
-                  FilledButton.tonalIcon(
+                  IconButton.filledTonal(
+                    tooltip: 'Upload active .xlsx to Drive',
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
                     onPressed: _loading ? null : _uploadActiveExcel,
-                    icon: const Icon(Icons.cloud_upload_outlined, size: 18),
-                    label: const Text('Upload .xlsx'),
+                    icon: const Icon(Icons.cloud_upload_outlined),
                   ),
                 ],
               ),

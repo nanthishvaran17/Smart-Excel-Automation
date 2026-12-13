@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:smart_mark_scan/app.dart';
 import 'package:smart_mark_scan/core/theme/app_theme.dart';
+import 'package:smart_mark_scan/data/services/excel_service.dart';
 import 'package:smart_mark_scan/data/services/ocr_service.dart';
 import 'package:smart_mark_scan/data/services/table_detector_service.dart';
 import 'package:smart_mark_scan/presentation/navigation/main_shell.dart';
@@ -14,8 +15,10 @@ import 'package:smart_mark_scan/presentation/screens/login_screen.dart';
 import 'package:smart_mark_scan/presentation/screens/profile_settings_screen.dart';
 import 'package:smart_mark_scan/presentation/screens/scan_screen.dart';
 import 'package:smart_mark_scan/presentation/screens/setup_screen.dart';
+import 'package:smart_mark_scan/presentation/screens/splash_onboarding_screen.dart';
 import 'package:smart_mark_scan/presentation/screens/table_editor_screen.dart';
 import 'package:smart_mark_scan/presentation/widgets/biometric_lock_overlay.dart';
+import 'package:smart_mark_scan/presentation/widgets/excel_preview_sheet.dart';
 import 'package:smart_mark_scan/presentation/widgets/scan_to_sheet_popup.dart';
 
 void main() {
@@ -62,8 +65,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Account & Settings'), findsOneWidget);
+    expect(find.text('GENERAL'), findsOneWidget);
+    expect(find.text('SCANNER'), findsOneWidget);
+    expect(find.text('SECURITY & DATA'), findsOneWidget);
     expect(find.text('White'), findsOneWidget);
     expect(find.text('Deep Teal'), findsOneWidget);
+    expect(find.text('Large Text'), findsOneWidget);
+    expect(find.text('Quick Save'), findsOneWidget);
+    expect(find.text('OneDrive'), findsNothing);
     expect(find.text('Grace & Moderation Rules'), findsNothing);
 
     final element = tester.element(find.byType(ProfileSettingsScreen));
@@ -76,6 +85,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('கணக்கு & அமைப்புகள்'), findsOneWidget);
+    expect(find.text('பொது'), findsOneWidget);
+    expect(find.text('ஸ்கேனர்'), findsOneWidget);
+    expect(find.text('பாதுகாப்பு & தரவு'), findsOneWidget);
+    expect(find.text('பெரிய எழுத்து'), findsOneWidget);
+    expect(find.text('விரைவு சேமிப்பு'), findsOneWidget);
     expect(container.read(themeModeProvider), ThemeMode.dark);
     expect(container.read(colorPaletteProvider), AppColorPalette.tealAmber);
 
@@ -84,7 +98,35 @@ void main() {
     expect(container.read(themeModeProvider), ThemeMode.light);
   });
 
-  testWidgets('BiometricLockOverlay renders fingerprint unlock and PIN fallback',
+  testWidgets('ProfileSettingsScreen opens Advanced sheet cleanly on 360x640',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: SmartMarkScanApp(homeOverride: ProfileSettingsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.text('Advanced'),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.text('Advanced'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Advanced'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Sync Backup to Google Drive'), findsOneWidget);
+    expect(find.text('Encrypt Proof Images'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('BiometricLockOverlay renders fingerprint unlock and localized PIN fallback',
       (tester) async {
     await tester.pumpWidget(
       const ProviderScope(
@@ -95,6 +137,10 @@ void main() {
 
     expect(find.text('Smart Excel Scan Locked'), findsOneWidget);
     expect(find.text('Unlock with Fingerprint'), findsOneWidget);
+    await tester.tap(find.text('Use 4-Digit PIN Instead'));
+    await tester.pumpAndSettle();
+    expect(find.text('enter_pin'), findsNothing);
+    expect(find.text('Enter PIN'), findsOneWidget);
   });
 
   testWidgets('SetupScreen renders cleanly on 360x640 compact viewport',
@@ -111,8 +157,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Choose Sheet Source'), findsOneWidget);
-    expect(find.textContaining('Local .xlsx'), findsOneWidget);
-    expect(find.text('Google Sheet'), findsOneWidget);
+    expect(find.text('Open Camera Scanner'), findsOneWidget);
+    expect(find.text('Local .xlsx'), findsNothing);
   });
 
   testWidgets('ScanToSheetPopup shows sheet, tab, column selection, and New Sheet option',
@@ -216,5 +262,71 @@ void main() {
     expect(find.text('Sheets'), findsOneWidget);
     expect(find.text('Settings'), findsOneWidget);
     expect(find.text('Reports'), findsNothing);
+  });
+
+  testWidgets('ExcelPreviewSheet renders spreadsheet grid and Google Sheet CTA at 360x640',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    const preview = ExcelWorkbookPreview(
+      filePath: 'test.xlsx',
+      fileName: 'Expenses.xlsx',
+      sheetNames: ['Sheet1'],
+      activeSheet: 'Sheet1',
+      headers: ['ID', 'Item', 'Amount'],
+      sampleRows: [
+        ['INV-101', 'Paper', '850'],
+        ['INV-102', 'Ink', '320'],
+      ],
+      totalDataRows: 2,
+      keyColumnLetter: 'A',
+      labelColumnLetter: 'B',
+      suggestedTargetColumnLetter: 'C',
+      keyToRowIndex: {'INV-101': 1, 'INV-102': 2},
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: SmartMarkScanApp(
+          homeOverride: Scaffold(
+            body: Builder(
+              builder: (ctx) => Center(
+                child: FilledButton(
+                  onPressed: () => showExcelWorkbookPreviewSheet(ctx, preview),
+                  child: const Text('Open Excel Preview'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Open Excel Preview'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Expenses.xlsx'), findsOneWidget);
+    expect(find.text('INV-101'), findsOneWidget);
+    expect(find.text('Convert to Google Sheet (Drive)'), findsOneWidget);
+    expect(find.text('Share .xlsx'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('SplashOnboardingScreen renders cleanly at 320x568 without overflow',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: SmartMarkScanApp(homeOverride: SplashOnboardingScreen()),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
   });
 }

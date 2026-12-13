@@ -909,43 +909,20 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.tonalIcon(
-                    onPressed: _showExcelSourcePopup,
-                    icon: const Icon(Icons.table_view_rounded),
-                    label: Text(l10n.t('choose_excel_source')),
+                    onPressed: _isLoadingExcel ? null : _showExcelSourcePopup,
+                    icon: _isLoadingExcel
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.table_view_rounded),
+                    label: Text(
+                      _isLoadingExcel
+                          ? 'Loading...'
+                          : l10n.t('choose_excel_source'),
+                    ),
                   ),
-                ),
-                const SizedBox(height: AppTheme.s8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed:
-                            _isLoadingExcel ? null : _pickNormalExcelFile,
-                        icon: _isLoadingExcel
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.upload_file_rounded),
-                        label: Text(
-                          _isLoadingExcel ? 'Loading...' : 'Local .xlsx',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: AppTheme.s8),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: _showGoogleAccountSheetDialog,
-                        icon: const Icon(Icons.cloud_sync_rounded),
-                        label: const Text('Google Sheet'),
-                      ),
-                    ),
-                  ],
                 ),
               ],
             ),
@@ -965,6 +942,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                 SizedBox(
                   width: double.infinity,
                   child: SegmentedButton<ScanMode>(
+                    showSelectedIcon: false,
                     segments: const [
                       ButtonSegment(
                         value: ScanMode.table,
@@ -1099,46 +1077,36 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
             const SizedBox(height: AppTheme.s16),
           ],
 
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _saveTemplateDialog,
-                  icon: const Icon(Icons.bookmark_add_outlined),
-                  label: Text(
-                    l10n.t('save_as_template'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
-              const SizedBox(width: AppTheme.s8),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => TemplateDesignerScreen(
-                          initialColumn: _selectedColumn,
-                        ),
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.crop_free_rounded),
-                  label: const Text(
-                    'Design Scan Box',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppTheme.s16),
           FilledButton.icon(
             onPressed: _startScanning,
             icon: const Icon(Icons.camera_alt_rounded),
             label: Text(l10n.t('launch_scanner')),
+          ),
+          const SizedBox(height: AppTheme.s8),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              TextButton.icon(
+                onPressed: _saveTemplateDialog,
+                icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                label: const Text('Save Template'),
+              ),
+              TextButton.icon(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => TemplateDesignerScreen(
+                        initialColumn: _selectedColumn,
+                      ),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.crop_free_rounded, size: 18),
+                label: const Text('Scan Box'),
+              ),
+            ],
           ),
         ],
       ),

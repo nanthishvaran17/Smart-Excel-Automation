@@ -532,11 +532,14 @@ class GoogleAuthService {
   }
 
   /// Uploads or updates an `.xlsx` workbook in the signed-in user's Google Drive.
+  /// When [convertToGoogleSheet] is true, Google Drive converts the `.xlsx`
+  /// directly into a native Google Spreadsheet.
   Future<String> uploadWorkbookToDrive({
     required String fileName,
     required Uint8List xlsxBytes,
     String? existingDriveFileId,
     String? overrideToken,
+    bool convertToGoogleSheet = false,
   }) async {
     var token = overrideToken ?? await getValidAccessToken();
     if (token == null || token.isEmpty) {
@@ -550,7 +553,9 @@ class GoogleAuthService {
       final client = _httpClientFactory()
         ..connectionTimeout = const Duration(seconds: 15);
       try {
-        if (existingDriveFileId != null && existingDriveFileId.isNotEmpty) {
+        if (!convertToGoogleSheet &&
+            existingDriveFileId != null &&
+            existingDriveFileId.isNotEmpty) {
           final patchUri = _buildDriveUri(
             '/upload/drive/v3/files/$existingDriveFileId',
             {'uploadType': 'media'},
@@ -582,10 +587,17 @@ class GoogleAuthService {
         }
 
         final boundary = 'sms_xlsx_${DateTime.now().millisecondsSinceEpoch}';
+        final cleanTitle = fileName.replaceAll(
+          RegExp(r'\.(xlsx|csv)$', caseSensitive: false),
+          '',
+        );
         final metadataJson = jsonEncode({
-          'name': fileName.endsWith('.xlsx') ? fileName : '$fileName.xlsx',
-          'mimeType':
-              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'name': convertToGoogleSheet
+              ? cleanTitle
+              : (fileName.endsWith('.xlsx') ? fileName : '$fileName.xlsx'),
+          'mimeType': convertToGoogleSheet
+              ? 'application/vnd.google-apps.spreadsheet'
+              : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         });
 
         final bodyBuilder = BytesBuilder();

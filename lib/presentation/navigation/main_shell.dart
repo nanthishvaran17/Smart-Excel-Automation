@@ -74,34 +74,47 @@ class _MainShellState extends ConsumerState<MainShell>
                 const ProfileSettingsScreen(),
               ],
             ),
-            bottomNavigationBar: NavigationBar(
-              selectedIndex: index.clamp(0, 3),
-              onDestinationSelected: (next) {
-                HapticFeedback.selectionClick();
-                ref.read(navIndexProvider.notifier).setIndex(next);
-              },
-              destinations: [
-                NavigationDestination(
-                  icon: const Icon(Icons.home_outlined),
-                  selectedIcon: const Icon(Icons.home_rounded),
-                  label: l10n.t('nav_home'),
+            bottomNavigationBar: DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border(
+                  top: BorderSide(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .outlineVariant
+                        .withValues(alpha: 0.7),
+                    width: 0.8,
+                  ),
                 ),
-                NavigationDestination(
-                  icon: const Icon(Icons.document_scanner_outlined),
-                  selectedIcon: const Icon(Icons.document_scanner_rounded),
-                  label: l10n.t('nav_scan'),
-                ),
-                NavigationDestination(
-                  icon: const Icon(Icons.folder_outlined),
-                  selectedIcon: const Icon(Icons.folder_rounded),
-                  label: l10n.t('nav_files'),
-                ),
-                NavigationDestination(
-                  icon: const Icon(Icons.person_outline_rounded),
-                  selectedIcon: const Icon(Icons.person_rounded),
-                  label: l10n.t('nav_profile'),
-                ),
-              ],
+              ),
+              child: NavigationBar(
+                selectedIndex: index.clamp(0, 3),
+                onDestinationSelected: (next) {
+                  HapticFeedback.selectionClick();
+                  ref.read(navIndexProvider.notifier).setIndex(next);
+                },
+                destinations: [
+                  NavigationDestination(
+                    icon: const Icon(Icons.home_outlined),
+                    selectedIcon: const Icon(Icons.home_rounded),
+                    label: l10n.t('nav_home'),
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.document_scanner_outlined),
+                    selectedIcon: const Icon(Icons.document_scanner_rounded),
+                    label: l10n.t('nav_scan'),
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.table_chart_outlined),
+                    selectedIcon: const Icon(Icons.table_chart_rounded),
+                    label: l10n.t('nav_files'),
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.settings_outlined),
+                    selectedIcon: const Icon(Icons.settings_rounded),
+                    label: l10n.t('nav_profile'),
+                  ),
+                ],
+              ),
             ),
           ),
           if (auth.isAppLocked)

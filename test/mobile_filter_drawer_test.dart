@@ -231,12 +231,17 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(
+        find.byKey(const ValueKey('files_appbar_filter_button')),
+        findsNothing,
+      );
       await tester.tap(find.byKey(const ValueKey('files_filter_button')));
       await tester.pumpAndSettle();
 
-      expect(find.text('Filter & Sort'), findsNWidgets(2));
+      expect(find.text('Filter & Sort'), findsOneWidget);
       expect(find.text('OCR Confidence Status'), findsOneWidget);
       expect(find.text('Sort Entries By'), findsOneWidget);
+      expect(find.text('Low Confidence'), findsNothing);
 
       await tester.tap(find.text('Needs Review').last);
       await tester.pumpAndSettle();
@@ -244,7 +249,8 @@ void main() {
       await tester.tap(find.textContaining('Apply Filters'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Filter & Sort (1)'), findsOneWidget);
+      expect(find.text('1 filter applied'), findsOneWidget);
+      expect(find.text('Filter & Sort (1)'), findsNothing);
       expect(find.text('INV-102 • Ink'), findsOneWidget);
       expect(find.text('INV-101 • Paper'), findsNothing);
       expect(tester.takeException(), isNull);

@@ -36,6 +36,7 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
   bool _matchExistingByKey = false;
   int _pagesScanned = 1;
   bool _isSaving = false;
+  bool _showGridDividers = false;
 
   @override
   void initState() {
@@ -268,22 +269,36 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text('Table Editor • Page $_pagesScanned'),
+        title: Text('Edit Sheet • ${_grid.cells.length} rows'),
         actions: [
           IconButton(
-            tooltip: 'Sheet Access & Ownership',
-            onPressed: () => showSheetAccessDialog(context, ref),
-            icon: const Icon(Icons.admin_panel_settings_outlined),
-          ),
-          IconButton(
-            tooltip: 'Save Table Template',
-            onPressed: _saveTemplate,
-            icon: const Icon(Icons.bookmark_add_outlined),
+            tooltip: 'Adjust Grid Lines',
+            onPressed: () =>
+                setState(() => _showGridDividers = !_showGridDividers),
+            icon: Icon(
+              _showGridDividers ? Icons.grid_off_rounded : Icons.grid_on_rounded,
+            ),
           ),
           IconButton(
             tooltip: 'Add Blank Row',
             onPressed: canEdit ? _addNextPageRows : null,
             icon: const Icon(Icons.post_add_rounded),
+          ),
+          PopupMenuButton<String>(
+            onSelected: (val) {
+              if (val == 'template') _saveTemplate();
+              if (val == 'access') showSheetAccessDialog(context, ref);
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'template',
+                child: Text('Save Table Template'),
+              ),
+              PopupMenuItem(
+                value: 'access',
+                child: Text('Sheet Access'),
+              ),
+            ],
           ),
         ],
       ),
@@ -300,89 +315,235 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
             ),
             const SizedBox(height: AppTheme.s16),
           ],
-          Text(
-            'Drag blue/green lines to adjust detected rows & columns',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          const SizedBox(height: AppTheme.s8),
-          SizedBox(
-            height: 190,
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final w = constraints.maxWidth;
-                final h = constraints.maxHeight;
-                return Container(
-                  decoration: BoxDecoration(
-                    color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: scheme.outlineVariant),
-                  ),
-                  child: Stack(
-                    children: [
-                      for (var i = 0; i < _grid.rowDividers.length; i++)
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          top: (_grid.rowDividers[i] * h - 10).clamp(0, h - 20),
-                          height: 20,
-                          child: GestureDetector(
-                            onVerticalDragUpdate: (d) {
-                              setState(() {
-                                final divs = [..._grid.rowDividers];
-                                divs[i] = ((divs[i] * h + d.delta.dy) / h)
-                                    .clamp(0.04, 0.96);
-                                divs.sort();
-                                _grid = _grid.copyWith(rowDividers: divs);
-                              });
-                            },
-                            child: Center(
-                              child: Container(
-                                height: 2.5,
-                                color: AppTheme.primary.withValues(alpha: 0.75),
+          if (_showGridDividers) ...[
+            Text(
+              'Drag blue/green lines to adjust detected rows & columns',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: AppTheme.s8),
+            SizedBox(
+              height: 170,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final w = constraints.maxWidth;
+                  final h = constraints.maxHeight;
+                  return Container(
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: scheme.outlineVariant),
+                    ),
+                    child: Stack(
+                      children: [
+                        for (var i = 0; i < _grid.rowDividers.length; i++)
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            top: (_grid.rowDividers[i] * h - 10).clamp(0, h - 20),
+                            height: 20,
+                            child: GestureDetector(
+                              onVerticalDragUpdate: (d) {
+                                setState(() {
+                                  final divs = [..._grid.rowDividers];
+                                  divs[i] = ((divs[i] * h + d.delta.dy) / h)
+                                      .clamp(0.04, 0.96);
+                                  divs.sort();
+                                  _grid = _grid.copyWith(rowDividers: divs);
+                                });
+                              },
+                              child: Center(
+                                child: Container(
+                                  height: 2.5,
+                                  color: AppTheme.primary.withValues(alpha: 0.75),
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                      for (var j = 0; j < _grid.colDividers.length; j++)
-                        Positioned(
-                          top: 0,
-                          bottom: 0,
-                          left: (_grid.colDividers[j] * w - 10).clamp(0, w - 20),
-                          width: 20,
-                          child: GestureDetector(
-                            onHorizontalDragUpdate: (d) {
-                              setState(() {
-                                final divs = [..._grid.colDividers];
-                                divs[j] = ((divs[j] * w + d.delta.dx) / w)
-                                    .clamp(0.04, 0.96);
-                                divs.sort();
-                                _grid = _grid.copyWith(colDividers: divs);
-                              });
-                            },
-                            child: Center(
-                              child: Container(
-                                width: 2.5,
-                                color: AppTheme.accent.withValues(alpha: 0.85),
+                        for (var j = 0; j < _grid.colDividers.length; j++)
+                          Positioned(
+                            top: 0,
+                            bottom: 0,
+                            left: (_grid.colDividers[j] * w - 10).clamp(0, w - 20),
+                            width: 20,
+                            child: GestureDetector(
+                              onHorizontalDragUpdate: (d) {
+                                setState(() {
+                                  final divs = [..._grid.colDividers];
+                                  divs[j] = ((divs[j] * w + d.delta.dx) / w)
+                                      .clamp(0.04, 0.96);
+                                  divs.sort();
+                                  _grid = _grid.copyWith(colDividers: divs);
+                                });
+                              },
+                              child: Center(
+                                child: Container(
+                                  width: 2.5,
+                                  color: AppTheme.accent.withValues(alpha: 0.85),
+                                ),
                               ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: AppTheme.s16),
+          ],
+
+          // Mobile Spreadsheet Table (front and center!)
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Tap any cell to edit',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+              Text(
+                'Page $_pagesScanned',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: scheme.primary,
+                      fontWeight: FontWeight.w700,
+                    ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppTheme.s8),
+          Container(
+            decoration: BoxDecoration(
+              color: scheme.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: scheme.outlineVariant),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Table(
+                defaultColumnWidth: const IntrinsicColumnWidth(),
+                border: TableBorder.symmetric(
+                  inside: BorderSide(
+                    color: scheme.outlineVariant.withValues(alpha: 0.65),
+                    width: 0.8,
+                  ),
+                ),
+                children: [
+                  TableRow(
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(alpha: 0.08),
+                    ),
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                        child: Text(
+                          '#',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+                        ),
+                      ),
+                      for (var c = 0; c < _grid.colCount; c++)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          child: Text(
+                            '${_columnMapping[c]?.excelColumnLetter ?? ''} • ${_columnMapping[c]?.headerName ?? 'Col ${c + 1}'}',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 12.5,
+                              color: scheme.primary,
                             ),
                           ),
                         ),
                     ],
                   ),
-                );
-              },
+                  for (var r = 0; r < _grid.cells.length; r++)
+                    TableRow(
+                      decoration: BoxDecoration(
+                        color: r.isOdd
+                            ? scheme.surfaceContainerHighest.withValues(alpha: 0.25)
+                            : scheme.surface,
+                      ),
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 11,
+                          ),
+                          child: Text(
+                            '${r + 1}',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSurface.withValues(alpha: 0.5),
+                            ),
+                          ),
+                        ),
+                        for (var c = 0; c < _grid.colCount; c++)
+                          Builder(
+                            builder: (_) {
+                              final val = c < _grid.cells[r].length
+                                  ? _grid.cells[r][c]
+                                  : '';
+                              final conf = (r < _grid.cellConfidences.length &&
+                                      c < _grid.cellConfidences[r].length)
+                                  ? _grid.cellConfidences[r][c]
+                                  : 0.95;
+                              final isLow = conf < 0.78;
+                              return InkWell(
+                                onTap: canEdit ? () => _editCell(r, c) : null,
+                                child: Container(
+                                  constraints: const BoxConstraints(minWidth: 96),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 11,
+                                  ),
+                                  color: isLow
+                                      ? AppTheme.danger.withValues(alpha: 0.12)
+                                      : null,
+                                  child: Text(
+                                    val.isEmpty ? '—' : val,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      color: isLow
+                                          ? AppTheme.danger
+                                          : (val.isEmpty
+                                              ? scheme.onSurface.withValues(alpha: 0.35)
+                                              : scheme.onSurface),
+                                      fontWeight:
+                                          isLow ? FontWeight.w700 : FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                      ],
+                    ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: AppTheme.s16),
 
-          Text(
-            'Map Detected Columns to Sheet',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          const SizedBox(height: AppTheme.s8),
+          // Collapsible Column Mapping
           SmartCard(
-            child: Column(
+            padding: const EdgeInsets.symmetric(horizontal: AppTheme.s16, vertical: 4),
+            child: ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text(
+                'Column Mapping',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
+              ),
+              subtitle: Text(
+                '${_grid.colCount} columns mapped to Excel',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
               children: [
+                const SizedBox(height: 6),
                 for (var colIdx = 0; colIdx < _grid.colCount; colIdx++)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
@@ -501,86 +662,11 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   dense: true,
-                  title: const Text('Update existing row if ID / Key matches'),
-                  subtitle: const Text('Off = append all rows to bottom of sheet'),
+                  title: const Text('Update existing row by ID'),
                   value: _matchExistingByKey,
                   onChanged: (v) => setState(() => _matchExistingByKey = v),
                 ),
               ],
-            ),
-          ),
-          const SizedBox(height: AppTheme.s16),
-
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Text(
-                  'Editable Preview (${_grid.cells.length} rows)',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              ),
-              const SizedBox(width: 8),
-              const StatusPill(
-                label: 'Tap any cell to edit',
-                color: AppTheme.primary,
-              ),
-            ],
-          ),
-          const SizedBox(height: AppTheme.s8),
-          SmartCard(
-            padding: const EdgeInsets.all(8),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: DataTable(
-                columnSpacing: 18,
-                columns: List.generate(
-                  _grid.colCount,
-                  (c) => DataColumn(
-                    label: Text(
-                      '${_columnMapping[c]?.headerName ?? 'Col ${c + 1}'} (${_columnMapping[c]?.excelColumnLetter ?? ''})',
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                ),
-                rows: List.generate(_grid.cells.length, (r) {
-                  return DataRow(
-                    cells: List.generate(_grid.colCount, (c) {
-                      final val = c < _grid.cells[r].length ? _grid.cells[r][c] : '';
-                      final conf = (r < _grid.cellConfidences.length &&
-                              c < _grid.cellConfidences[r].length)
-                          ? _grid.cellConfidences[r][c]
-                          : 0.95;
-                      final isLow = conf < 0.78;
-                      return DataCell(
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: isLow
-                              ? BoxDecoration(
-                                  color: AppTheme.danger.withValues(alpha: 0.14),
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: AppTheme.danger),
-                                )
-                              : null,
-                          child: Text(
-                            val,
-                            style: TextStyle(
-                              color: isLow ? AppTheme.danger : null,
-                              fontWeight: isLow ? FontWeight.w700 : null,
-                            ),
-                          ),
-                        ),
-                        onTap: canEdit ? () => _editCell(r, c) : null,
-                      );
-                    }),
-                  );
-                }),
-              ),
             ),
           ),
           const SizedBox(height: AppTheme.s24),
@@ -594,7 +680,7 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
             ),
             label: Text(
               canEdit
-                  ? 'Save All ${_grid.cells.length} Rows to Sheet'
+                  ? 'Save ${_grid.cells.length} Rows to Sheet'
                   : 'Locked (${policy?.accessMode.label ?? 'View Only'})',
             ),
           ),

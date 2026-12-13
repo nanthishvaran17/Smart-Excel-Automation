@@ -135,6 +135,35 @@ class AppTheme {
       colorScheme: scheme,
       scaffoldBackgroundColor: scaffoldBg,
       textTheme: textTheme,
+      appBarTheme: AppBarTheme(
+        backgroundColor: scaffoldBg,
+        foregroundColor: scheme.onSurface,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        centerTitle: false,
+        titleTextStyle: textTheme.titleLarge?.copyWith(
+          fontSize: 20,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      listTileTheme: ListTileThemeData(
+        contentPadding: const EdgeInsets.symmetric(horizontal: s16, vertical: 2),
+        iconColor: scheme.onSurface.withValues(alpha: 0.72),
+        titleTextStyle: textTheme.bodyLarge?.copyWith(
+          fontSize: 15,
+          fontWeight: FontWeight.w600,
+          color: scheme.onSurface,
+        ),
+        subtitleTextStyle: textTheme.bodySmall?.copyWith(
+          fontSize: 12.5,
+          color: scheme.onSurface.withValues(alpha: 0.62),
+        ),
+      ),
+      dividerTheme: DividerThemeData(
+        color: scheme.outlineVariant.withValues(alpha: 0.7),
+        thickness: 0.8,
+        space: 1,
+      ),
       cardTheme: CardThemeData(
         elevation: 0,
         color: scheme.surface,
@@ -146,7 +175,7 @@ class AppTheme {
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          minimumSize: const Size(48, 52),
+          minimumSize: const Size(48, 50),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
           ),
@@ -158,7 +187,7 @@ class AppTheme {
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          minimumSize: const Size(48, 48),
+          minimumSize: const Size(48, 46),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
           ),
@@ -169,7 +198,7 @@ class AppTheme {
         fillColor: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: s16,
-          vertical: 14,
+          vertical: 13,
         ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
@@ -181,13 +210,29 @@ class AppTheme {
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        height: 68,
-        indicatorColor: scheme.primary.withValues(alpha: 0.14),
+        height: 64,
+        backgroundColor: scheme.surface,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+        indicatorColor: scheme.primary.withValues(alpha: 0.13),
+        iconTheme: WidgetStateProperty.resolveWith((states) {
+          final selected = states.contains(WidgetState.selected);
+          return IconThemeData(
+            size: 24,
+            color: selected
+                ? scheme.primary
+                : scheme.onSurface.withValues(alpha: 0.62),
+          );
+        }),
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           return TextStyle(
-            fontSize: 12,
+            fontSize: 11.5,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected
+                ? scheme.primary
+                : scheme.onSurface.withValues(alpha: 0.68),
           );
         }),
       ),

@@ -9,7 +9,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
 import '../../core/widgets/empty_state_view.dart';
 import '../../core/widgets/top_pull_down_drawer.dart';
-import '../../domain/entities/governance.dart';
+import '../../data/services/google_auth_service.dart';
 import '../../domain/entities/scanning.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
@@ -20,7 +20,6 @@ import '../widgets/sheet_access_dialog.dart';
 enum EntryReviewFilter {
   all('All'),
   needsReview('Needs Review'),
-  lowConfidence('Low Confidence'),
   verified('Verified');
 
   final String label;
@@ -154,7 +153,6 @@ List<ScanResult> applyEntriesFilter(
       case EntryReviewFilter.all:
         break;
       case EntryReviewFilter.needsReview:
-      case EntryReviewFilter.lowConfidence:
         if (!r.hasLowConfidenceDigits && r.overallConfidence >= 0.78) {
           return false;
         }
@@ -738,28 +736,13 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     return Scaffold(
       appBar: AppBar(
         title: Text(l10n.t('files_title')),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: AppTheme.s8),
-            child: Badge(
-              isLabelVisible: activeCount > 0,
-              label: Text('$activeCount'),
-              child: IconButton.filledTonal(
-                key: const ValueKey('files_appbar_filter_button'),
-                tooltip: l10n.t('filter_options'),
-                onPressed: _openFilterDrawer,
-                icon: const Icon(Icons.tune_rounded),
-              ),
-            ),
-          ),
-        ],
       ),
       body: Column(
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(
               AppTheme.s16,
-              AppTheme.s8,
+              AppTheme.s4,
               AppTheme.s16,
               AppTheme.s8,
             ),
@@ -794,14 +777,14 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                         key: const ValueKey('files_filter_button'),
                         tooltip: l10n.t('filter_options'),
                         style: IconButton.styleFrom(
-                          minimumSize: const Size(52, 52),
+                          minimumSize: const Size(50, 50),
                           backgroundColor: activeCount > 0
                               ? scheme.primary.withValues(alpha: 0.16)
                               : null,
                         ),
                         onPressed: _openFilterDrawer,
                         icon: Icon(
-                          Icons.filter_list_rounded,
+                          Icons.tune_rounded,
                           color: activeCount > 0 ? scheme.primary : null,
                         ),
                       ),
@@ -812,16 +795,17 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                 SizedBox(
                   width: double.infinity,
                   child: SegmentedButton<int>(
+                    showSelectedIcon: false,
                     segments: const [
                       ButtonSegment(
                         value: 0,
-                        label: Text('Scanned Entries'),
+                        label: Text('Entries'),
                         icon: Icon(Icons.image_search_rounded),
                       ),
                       ButtonSegment(
                         value: 1,
-                        label: Text('Sheets & Drive'),
-                        icon: Icon(Icons.folder_copy_outlined),
+                        label: Text('Workbooks'),
+                        icon: Icon(Icons.table_chart_outlined),
                       ),
                     ],
                     selected: {_tabIndex},
@@ -831,21 +815,43 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                     },
                   ),
                 ),
-                const SizedBox(height: AppTheme.s8),
-                _QuickFilterStrip(
-                  tabIndex: _tabIndex,
-                  entriesFilter: _entriesFilter,
-                  sessionsFilter: _sessionsFilter,
-                  onOpenDrawer: _openFilterDrawer,
-                  onUpdateEntriesFilter: (next) {
-                    HapticFeedback.selectionClick();
-                    setState(() => _entriesFilter = next);
-                  },
-                  onUpdateSessionsFilter: (next) {
-                    HapticFeedback.selectionClick();
-                    setState(() => _sessionsFilter = next);
-                  },
-                ),
+                if (activeCount > 0) ...[
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '$activeCount filter${activeCount > 1 ? 's' : ''} applied',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    color: scheme.primary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          setState(() {
+                            if (_tabIndex == 0) {
+                              _entriesFilter = EntriesFilterState.empty;
+                            } else {
+                              _sessionsFilter = SessionsFilterState.empty;
+                            }
+                          });
+                        },
+                        icon: const Icon(Icons.close_rounded, size: 16),
+                        label: Text(l10n.t('clear_all')),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
@@ -905,140 +911,6 @@ class _DrawerSectionLabel extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _QuickFilterStrip extends StatelessWidget {
-  final int tabIndex;
-  final EntriesFilterState entriesFilter;
-  final SessionsFilterState sessionsFilter;
-  final VoidCallback onOpenDrawer;
-  final ValueChanged<EntriesFilterState> onUpdateEntriesFilter;
-  final ValueChanged<SessionsFilterState> onUpdateSessionsFilter;
-
-  const _QuickFilterStrip({
-    required this.tabIndex,
-    required this.entriesFilter,
-    required this.sessionsFilter,
-    required this.onOpenDrawer,
-    required this.onUpdateEntriesFilter,
-    required this.onUpdateSessionsFilter,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    final scheme = Theme.of(context).colorScheme;
-    final activeCount =
-        tabIndex == 0 ? entriesFilter.activeCount : sessionsFilter.activeCount;
-
-    return SizedBox(
-      height: 40,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        children: [
-          ActionChip(
-            avatar: Icon(
-              Icons.keyboard_arrow_down_rounded,
-              size: 18,
-              color: activeCount > 0 ? scheme.primary : null,
-            ),
-            backgroundColor: activeCount > 0
-                ? scheme.primary.withValues(alpha: 0.12)
-                : null,
-            label: Text(
-              activeCount > 0
-                  ? '${l10n.t('filter_options')} ($activeCount)'
-                  : l10n.t('filter_options'),
-              style: TextStyle(
-                fontWeight: FontWeight.w600,
-                color: activeCount > 0 ? scheme.primary : null,
-              ),
-            ),
-            onPressed: onOpenDrawer,
-          ),
-          const SizedBox(width: 6),
-          if (tabIndex == 0) ...[
-            FilterChip(
-              label: Text(l10n.t('needs_review')),
-              selected: entriesFilter.reviewFilter == EntryReviewFilter.needsReview,
-              onSelected: (v) => onUpdateEntriesFilter(
-                entriesFilter.copyWith(
-                  reviewFilter:
-                      v ? EntryReviewFilter.needsReview : EntryReviewFilter.all,
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            FilterChip(
-              label: Text(l10n.t('verified')),
-              selected: entriesFilter.reviewFilter == EntryReviewFilter.verified,
-              onSelected: (v) => onUpdateEntriesFilter(
-                entriesFilter.copyWith(
-                  reviewFilter:
-                      v ? EntryReviewFilter.verified : EntryReviewFilter.all,
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            FilterChip(
-              label: const Text('Has Proof'),
-              selected: entriesFilter.withProofOnly,
-              onSelected: (v) => onUpdateEntriesFilter(
-                entriesFilter.copyWith(withProofOnly: v),
-              ),
-            ),
-          ] else ...[
-            FilterChip(
-              label: const Text('Table'),
-              selected: sessionsFilter.modeFilter == SessionModeFilter.table,
-              onSelected: (v) => onUpdateSessionsFilter(
-                sessionsFilter.copyWith(
-                  modeFilter:
-                      v ? SessionModeFilter.table : SessionModeFilter.all,
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            FilterChip(
-              label: const Text('Form / Text'),
-              selected: sessionsFilter.modeFilter == SessionModeFilter.document,
-              onSelected: (v) => onUpdateSessionsFilter(
-                sessionsFilter.copyWith(
-                  modeFilter:
-                      v ? SessionModeFilter.document : SessionModeFilter.all,
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            FilterChip(
-              label: const Text('Synced'),
-              selected: sessionsFilter.syncFilter == SessionSyncFilter.synced,
-              onSelected: (v) => onUpdateSessionsFilter(
-                sessionsFilter.copyWith(
-                  syncFilter:
-                      v ? SessionSyncFilter.synced : SessionSyncFilter.all,
-                ),
-              ),
-            ),
-          ],
-          if (activeCount > 0) ...[
-            const SizedBox(width: 6),
-            ActionChip(
-              avatar: const Icon(Icons.close_rounded, size: 16),
-              label: Text(l10n.t('clear_all')),
-              onPressed: () {
-                if (tabIndex == 0) {
-                  onUpdateEntriesFilter(EntriesFilterState.empty);
-                } else {
-                  onUpdateSessionsFilter(SessionsFilterState.empty);
-                }
-              },
-            ),
-          ],
-        ],
-      ),
     );
   }
 }
@@ -1452,10 +1324,37 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                 if (preview != null) ...[
                   Row(
                     children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: AppTheme.accent.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.table_chart_rounded,
+                          color: AppTheme.accent,
+                          size: 20,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
                       Expanded(
-                        child: Text(
-                          'Active Sheet: ${preview.fileName}',
-                          style: Theme.of(context).textTheme.titleMedium,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              preview.fileName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            Text(
+                              '${preview.activeSheet} • ${preview.totalDataRows} rows'
+                              '${googleCfg != null ? ' • Google' : ''}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
                         ),
                       ),
                       IconButton(
@@ -1464,127 +1363,85 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                             showExcelWorkbookPreviewSheet(context, preview),
                         icon: const Icon(Icons.visibility_outlined),
                       ),
-                      IconButton(
-                        tooltip: 'Export PDF',
-                        onPressed: () async {
-                          final pdfSvc = ref.read(pdfReportServiceProvider);
-                          final bytes = await pdfSvc.buildSheetPdf(
-                            title: preview.fileName,
-                            sheetName: preview.activeSheet,
-                            headers: preview.headers,
-                            rows: preview.sampleRows,
-                            accountEmail: ws.googleAccount?.email,
-                          );
-                          await pdfSvc.shareOrPrintPdf(
-                            bytes: bytes,
-                            fileName: '${preview.fileName}.pdf',
-                          );
-                        },
-                        icon: const Icon(Icons.picture_as_pdf_outlined),
-                      ),
-                      IconButton(
-                        tooltip: 'Export CSV',
-                        onPressed: ws.activeSession == null
-                            ? null
-                            : () async {
-                                final path = await ref
-                                    .read(excelServiceProvider)
-                                    .exportResultsToCsv(
-                                      sessionTitle: ws.activeSession!.title,
-                                      results: ws.activeSessionResults,
-                                    );
-                                if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      backgroundColor: AppTheme.accent,
-                                      content: Text('CSV exported to $path'),
-                                    ),
-                                  );
-                                }
-                              },
-                        icon: const Icon(Icons.table_rows_outlined),
-                      ),
-                      IconButton(
-                        tooltip: 'Share Workbook',
-                        onPressed: () async {
-                          final f = File(preview.filePath);
-                          if (!await f.exists()) {
+                      PopupMenuButton<String>(
+                        tooltip: 'More Options',
+                        onSelected: (action) async {
+                          if (action == 'pdf') {
+                            final pdfSvc = ref.read(pdfReportServiceProvider);
+                            final bytes = await pdfSvc.buildSheetPdf(
+                              title: preview.fileName,
+                              sheetName: preview.activeSheet,
+                              headers: preview.headers,
+                              rows: preview.sampleRows,
+                              accountEmail: ws.googleAccount?.email,
+                            );
+                            await pdfSvc.shareOrPrintPdf(
+                              bytes: bytes,
+                              fileName: '${preview.fileName}.pdf',
+                            );
+                          } else if (action == 'csv' &&
+                              ws.activeSession != null) {
+                            final path = await ref
+                                .read(excelServiceProvider)
+                                .exportResultsToCsv(
+                                  sessionTitle: ws.activeSession!.title,
+                                  results: ws.activeSessionResults,
+                                );
                             if (context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                    'Workbook file not found on disk yet.',
-                                  ),
+                                SnackBar(
+                                  backgroundColor: AppTheme.accent,
+                                  content: Text('CSV exported to $path'),
                                 ),
                               );
                             }
-                            return;
+                          } else if (action == 'share') {
+                            final f = File(preview.filePath);
+                            if (!await f.exists()) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Workbook file not found on disk yet.',
+                                    ),
+                                  ),
+                                );
+                              }
+                              return;
+                            }
+                            await SharePlus.instance.share(
+                              ShareParams(
+                                files: [XFile(preview.filePath)],
+                                text:
+                                    '${preview.fileName} (${preview.activeSheet})',
+                              ),
+                            );
+                          } else if (action == 'access') {
+                            await showSheetAccessDialog(context, ref);
                           }
-                          await SharePlus.instance.share(
-                            ShareParams(
-                              files: [XFile(preview.filePath)],
-                              text: '${preview.fileName} (${preview.activeSheet})',
-                            ),
-                          );
                         },
-                        icon: const Icon(Icons.share_outlined),
+                        itemBuilder: (_) => [
+                          const PopupMenuItem(
+                            value: 'share',
+                            child: Text('Share .xlsx'),
+                          ),
+                          const PopupMenuItem(
+                            value: 'pdf',
+                            child: Text('Export PDF'),
+                          ),
+                          if (ws.activeSession != null)
+                            const PopupMenuItem(
+                              value: 'csv',
+                              child: Text('Export CSV'),
+                            ),
+                          if (policy != null)
+                            const PopupMenuItem(
+                              value: 'access',
+                              child: Text('Sheet Access'),
+                            ),
+                        ],
                       ),
                     ],
-                  ),
-                  if (googleCfg != null) ...[
-                    const SizedBox(height: 6),
-                    StatusPill(
-                      label:
-                          'Google Sheet • ${googleCfg.googleEmail}${googleCfg.isOfflineMirror ? ' (Offline Mirror)' : ''}',
-                      color: AppTheme.accent,
-                      icon: Icons.cloud_done_outlined,
-                    ),
-                  ],
-                  if (policy != null) ...[
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: StatusPill(
-                            label:
-                                '${policy.accessMode.label} • Owner: ${policy.ownerName}',
-                            color: switch (policy.accessMode) {
-                              SheetAccessMode.edit => AppTheme.primary,
-                              SheetAccessMode.viewOnly => AppTheme.warning,
-                              SheetAccessMode.restricted => AppTheme.danger,
-                            },
-                            icon: policy.accessMode == SheetAccessMode.edit
-                                ? Icons.edit_outlined
-                                : Icons.lock_outline_rounded,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        TextButton.icon(
-                          onPressed: () => showSheetAccessDialog(context, ref),
-                          icon: const Icon(
-                            Icons.admin_panel_settings_outlined,
-                            size: 18,
-                          ),
-                          label: const Text('Manage'),
-                        ),
-                      ],
-                    ),
-                  ],
-                  const SizedBox(height: 6),
-                  Text(
-                    'Tab: ${preview.activeSheet} (${preview.sheetNames.length} tabs) • '
-                    '${preview.totalDataRows} rows',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: preview.headers
-                        .where((h) => h.trim().isNotEmpty)
-                        .take(12)
-                        .map((h) => StatusPill(label: h, color: AppTheme.primary))
-                        .toList(),
                   ),
                   const SizedBox(height: 12),
                 ] else ...[
@@ -1594,65 +1451,90 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Upload a local .xlsx / .csv or connect your Google Sheet to start converting scans.',
+                    'Upload an Excel file or connect Google Drive.',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                   const SizedBox(height: 12),
                 ],
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.tonalIcon(
-                    onPressed: () => pickAndUploadExcelWorkbook(
-                      context,
-                      ref,
-                      activateOnCurrentSession: true,
-                    ),
-                    icon: const Icon(Icons.upload_file_rounded),
-                    label: const Text('Upload Excel / CSV (.xlsx / .csv)'),
-                  ),
-                ),
-                const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
                       child: OutlinedButton.icon(
-                        onPressed: () => showGoogleDrivePickerSheet(context, ref),
-                        icon: const Icon(Icons.add_to_drive_rounded),
-                        label: Text(
-                          ws.googleAccount != null
-                              ? 'Drive Sheets'
-                              : 'Google Sign-In',
+                        onPressed: () => pickAndUploadExcelWorkbook(
+                          context,
+                          ref,
+                          activateOnCurrentSession: true,
+                        ),
+                        icon: const Icon(Icons.upload_file_rounded, size: 18),
+                        label: const Text(
+                          'Upload File',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: FilledButton.tonalIcon(
-                        onPressed: () async {
-                          try {
-                            await ref
-                                .read(workspaceProvider.notifier)
-                                .syncActiveWorkbookToGoogleDrive();
-                            if (!context.mounted) return;
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                backgroundColor: AppTheme.accent,
-                                content: Text(
-                                  'Workbook synced to Google Drive!',
-                                ),
-                              ),
-                            );
-                          } catch (_) {
-                            if (!context.mounted) return;
-                            await showGoogleDrivePickerSheet(context, ref);
-                          }
-                        },
-                        icon: const Icon(Icons.cloud_upload_outlined),
-                        label: const Text('Sync to Drive'),
+                      child: OutlinedButton.icon(
+                        onPressed: () => showGoogleDrivePickerSheet(context, ref),
+                        icon: const Icon(Icons.add_to_drive_rounded, size: 18),
+                        label: Text(
+                          ws.googleAccount != null ? 'Drive Files' : 'Google Drive',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     ),
                   ],
                 ),
+                if (preview != null) ...[
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.tonalIcon(
+                      onPressed: () async {
+                        try {
+                          await ref
+                              .read(workspaceProvider.notifier)
+                              .syncActiveWorkbookToGoogleDrive(
+                                convertToGoogleSheet: true,
+                              );
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              backgroundColor: AppTheme.accent,
+                              content: Text(
+                                'Converted Excel to Google Sheet in Drive!',
+                              ),
+                            ),
+                          );
+                        } on GoogleAuthException catch (e) {
+                          if (!context.mounted) return;
+                          if (e.requiresScopeAuthorization) {
+                            await showGoogleDrivePickerSheet(context, ref);
+                          } else {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                backgroundColor: AppTheme.danger,
+                                content: Text(e.message),
+                              ),
+                            );
+                          }
+                        } catch (e) {
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              backgroundColor: AppTheme.danger,
+                              content: Text('$e'),
+                            ),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.cloud_upload_outlined, size: 18),
+                      label: const Text('Convert to Google Sheet (Drive)'),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),

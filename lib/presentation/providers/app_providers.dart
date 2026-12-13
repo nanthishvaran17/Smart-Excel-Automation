@@ -1589,7 +1589,9 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     return outcome;
   }
 
-  Future<String> syncActiveWorkbookToGoogleDrive() async {
+  Future<String> syncActiveWorkbookToGoogleDrive({
+    bool convertToGoogleSheet = false,
+  }) async {
     final authSvc = ref.read(googleAuthServiceProvider);
     final account = state.googleAccount ?? await authSvc.tryAutoSilentSignIn();
     final token = (account?.accessToken.isNotEmpty ?? false)
@@ -1616,10 +1618,10 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
 
     final fileName = state.excelPreview?.fileName ??
         filePath.split('/').last.split('\\').last;
-    final existingDriveId =
-        (state.googleExcelConfig?.isDriveXlsxFile == true)
-            ? state.googleExcelConfig?.spreadsheetId
-            : null;
+    final existingDriveId = (!convertToGoogleSheet &&
+            state.googleExcelConfig?.isDriveXlsxFile == true)
+        ? state.googleExcelConfig?.spreadsheetId
+        : null;
     final driveOverride =
         (authSvc.currentSession?.hasDriveAccess == true) ? null : token;
     final driveId = await authSvc.uploadWorkbookToDrive(
@@ -1627,6 +1629,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       xlsxBytes: await File(filePath).readAsBytes(),
       existingDriveFileId: existingDriveId,
       overrideToken: driveOverride,
+      convertToGoogleSheet: convertToGoogleSheet,
     );
 
     final latestAcc = authSvc.currentSession ?? account;
@@ -1638,12 +1641,14 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       final newCfg = GoogleExcelAccountConfig(
         googleEmail: latestAcc.email,
         spreadsheetId: driveId,
-        sheetUrl: 'https://drive.google.com/file/d/$driveId/view',
+        sheetUrl: convertToGoogleSheet
+            ? 'https://docs.google.com/spreadsheets/d/$driveId/edit'
+            : 'https://drive.google.com/file/d/$driveId/view',
         sheetName: state.excelPreview?.activeSheet ?? 'Sheet1',
         localMirrorPath: filePath,
         accessToken: latestToken,
         isOfflineMirror: false,
-        isDriveXlsxFile: true,
+        isDriveXlsxFile: !convertToGoogleSheet,
         connectedAt: DateTime.now(),
       );
       await ref.read(googleSheetsServiceProvider).saveConfig(newCfg);

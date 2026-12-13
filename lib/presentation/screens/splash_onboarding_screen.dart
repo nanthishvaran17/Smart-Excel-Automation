@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -18,13 +20,15 @@ class SplashOnboardingScreen extends ConsumerStatefulWidget {
 class _SplashOnboardingScreenState
     extends ConsumerState<SplashOnboardingScreen> {
   final PageController _pageController = PageController();
+  Timer? _splashTimer;
   bool _showSplash = true;
   int _pageIndex = 0;
 
   @override
   void initState() {
     super.initState();
-    Future.delayed(const Duration(milliseconds: 900), () async {
+    _splashTimer = Timer(const Duration(milliseconds: 900), () async {
+      if (!mounted) return;
       await ref.read(authProvider.notifier).restoreSession();
       if (!mounted) return;
       final auth = ref.read(authProvider);
@@ -42,6 +46,7 @@ class _SplashOnboardingScreenState
 
   @override
   void dispose() {
+    _splashTimer?.cancel();
     _pageController.dispose();
     super.dispose();
   }
@@ -137,26 +142,31 @@ class _SplashOnboardingScreenState
     return Scaffold(
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.all(AppTheme.s24),
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppTheme.s24,
+            vertical: AppTheme.s16,
+          ),
           child: Column(
             children: [
-              // First-launch English / Tamil switcher + Skip
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Flexible(
-                    child: SegmentedButton<String>(
-                      segments: const [
-                        ButtonSegment(value: 'en', label: Text('English')),
-                        ButtonSegment(value: 'ta', label: Text('தமிழ்')),
-                      ],
-                      selected: {locale.languageCode},
-                      onSelectionChanged: (val) {
-                        ref
-                            .read(localeProvider.notifier)
-                            .setLocale(Locale(val.first));
-                      },
+                  SegmentedButton<String>(
+                    showSelectedIcon: false,
+                    style: SegmentedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
                     ),
+                    segments: const [
+                      ButtonSegment(value: 'en', label: Text('EN')),
+                      ButtonSegment(value: 'ta', label: Text('தமிழ்')),
+                    ],
+                    selected: {locale.languageCode},
+                    onSelectionChanged: (val) {
+                      ref
+                          .read(localeProvider.notifier)
+                          .setLocale(Locale(val.first));
+                    },
                   ),
                   TextButton(
                     onPressed: _finishOnboarding,
@@ -171,40 +181,44 @@ class _SplashOnboardingScreenState
                   onPageChanged: (i) => setState(() => _pageIndex = i),
                   itemBuilder: (context, index) {
                     final (icon, title, desc, color) = slides[index];
-                    return Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Container(
-                          width: 140,
-                          height: 140,
-                          decoration: BoxDecoration(
-                            color: color.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(36),
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Container(
+                            width: 118,
+                            height: 118,
+                            decoration: BoxDecoration(
+                              color: color.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(32),
+                            ),
+                            child: Icon(icon, size: 58, color: color),
                           ),
-                          child: Icon(icon, size: 72, color: color),
-                        ),
-                        const SizedBox(height: AppTheme.s32),
-                        Text(
-                          title,
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.headlineMedium,
-                        ),
-                        const SizedBox(height: AppTheme.s16),
-                        Text(
-                          desc,
-                          textAlign: TextAlign.center,
-                          style:
-                              Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                    fontSize: 15,
-                                    color: scheme.onSurface.withValues(alpha: 0.72),
-                                  ),
-                        ),
-                      ],
+                          const SizedBox(height: AppTheme.s24),
+                          Text(
+                            title,
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context).textTheme.headlineMedium,
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            desc,
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodyMedium
+                                ?.copyWith(
+                                  fontSize: 14.5,
+                                  color: scheme.onSurface.withValues(alpha: 0.7),
+                                ),
+                          ),
+                        ],
+                      ),
                     );
                   },
                 ),
               ),
-              // Page dots
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: List.generate(

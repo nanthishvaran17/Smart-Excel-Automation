@@ -4,7 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
-import '../../core/widgets/shimmer_loader.dart';
+import '../../data/services/google_auth_service.dart';
 import '../../domain/entities/scanning.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
@@ -37,13 +37,11 @@ class HomeScreen extends ConsumerWidget {
               style: Theme.of(context).textTheme.titleLarge,
             ),
             Text(
-              googleAcc != null
-                  ? '${googleAcc.email} • Google Drive Ready'
-                  : 'Offline Ready • Local .xlsx & Google Sheets',
+              googleAcc != null ? googleAcc.email : 'Offline Mode',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: scheme.onSurface.withValues(alpha: 0.65),
+                    color: scheme.onSurface.withValues(alpha: 0.6),
                   ),
             ),
           ],
@@ -55,12 +53,12 @@ class HomeScreen extends ConsumerWidget {
               avatar: Icon(
                 googleAcc != null
                     ? Icons.cloud_done_rounded
-                    : Icons.account_circle_outlined,
+                    : Icons.add_to_drive_rounded,
                 size: 18,
                 color: googleAcc != null ? AppTheme.accent : scheme.primary,
               ),
               label: Text(
-                googleAcc != null ? 'Drive' : 'Google',
+                googleAcc != null ? 'Drive' : 'Connect',
                 style: const TextStyle(fontWeight: FontWeight.w700),
               ),
               onPressed: () => showGoogleDrivePickerSheet(context, ref),
@@ -73,13 +71,13 @@ class HomeScreen extends ConsumerWidget {
         child: ListView(
           padding: const EdgeInsets.all(AppTheme.s16),
           children: [
-            // Hero Quick Scan CTA
+            // Hero Quick Scan CTA (single clean title + single primary CTA)
             Container(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   colors: [
                     scheme.primary,
-                    Color.lerp(scheme.primary, Colors.black, 0.28) ??
+                    Color.lerp(scheme.primary, Colors.black, 0.25) ??
                         scheme.primary,
                   ],
                   begin: Alignment.topLeft,
@@ -88,9 +86,9 @@ class HomeScreen extends ConsumerWidget {
                 borderRadius: BorderRadius.circular(20),
                 boxShadow: [
                   BoxShadow(
-                    color: scheme.primary.withValues(alpha: 0.28),
-                    blurRadius: 18,
-                    offset: const Offset(0, 8),
+                    color: scheme.primary.withValues(alpha: 0.22),
+                    blurRadius: 16,
+                    offset: const Offset(0, 6),
                   ),
                 ],
               ),
@@ -98,30 +96,26 @@ class HomeScreen extends ConsumerWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    alignment: WrapAlignment.spaceBetween,
+                  Row(
                     children: [
-                      const StatusPill(
-                        label: 'AUTO SCAN TO SHEET',
-                        color: Colors.white,
-                        icon: Icons.bolt_rounded,
+                      const Expanded(
+                        child: Text(
+                          'Scan to Sheet',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 22,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.3,
+                          ),
+                        ),
                       ),
                       if (workspace.pendingSyncCount > 0)
                         StatusPill(
-                          label: '${workspace.pendingSyncCount} Queued',
+                          label: '${workspace.pendingSyncCount} Pending',
                           color: const Color(0xFFFDE68A),
                           icon: Icons.cloud_upload_outlined,
                         ),
                     ],
-                  ),
-                  const SizedBox(height: AppTheme.s16),
-                  Text(
-                    l10n.t('start_scan'),
-                    style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                          color: Colors.white,
-                        ),
                   ),
                   const SizedBox(height: 6),
                   Text(
@@ -131,88 +125,78 @@ class HomeScreen extends ConsumerWidget {
                         ),
                   ),
                   const SizedBox(height: AppTheme.s16),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: AppTheme.accent,
-                            foregroundColor: Colors.white,
-                          ),
-                          onPressed: () {
-                            HapticFeedback.mediumImpact();
-                            ref.read(navIndexProvider.notifier).setIndex(1);
-                          },
-                          icon: const Icon(Icons.document_scanner_rounded),
-                          label: Text(l10n.t('start_scan')),
-                        ),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppTheme.accent,
+                        foregroundColor: Colors.white,
                       ),
-                      const SizedBox(width: AppTheme.s8),
-                      IconButton.filledTonal(
-                        style: IconButton.styleFrom(
-                          backgroundColor: Colors.white.withValues(alpha: 0.16),
-                          foregroundColor: Colors.white,
-                          minimumSize: const Size(52, 52),
-                        ),
-                        tooltip: 'Choose Sheet & Columns',
-                        onPressed: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => const SetupScreen(),
-                            ),
-                          );
-                        },
-                        icon: const Icon(Icons.tune_rounded),
-                      ),
-                    ],
+                      onPressed: () {
+                        HapticFeedback.mediumImpact();
+                        ref.read(navIndexProvider.notifier).setIndex(1);
+                      },
+                      icon: const Icon(Icons.document_scanner_rounded),
+                      label: Text(l10n.t('start_scan')),
+                    ),
                   ),
                 ],
               ),
             ),
             const SizedBox(height: AppTheme.s16),
 
-            // Active Destination Sheet Card
+            // Active Excel & Google Sheet Conversion Card
             SmartCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
-                      Icon(Icons.table_chart_rounded, color: scheme.primary),
-                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: scheme.primary.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(
+                          Icons.table_chart_rounded,
+                          color: scheme.primary,
+                          size: 20,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
                       Expanded(
-                        child: Text(
-                          preview?.fileName ?? 'No Sheet Selected',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.titleMedium,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              preview?.fileName ?? 'No Sheet Selected',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            if (preview != null)
+                              Text(
+                                '${preview.activeSheet} • ${preview.totalDataRows} rows',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                          ],
                         ),
                       ),
                       if (preview != null)
-                        TextButton.icon(
+                        IconButton(
+                          tooltip: 'View Excel',
                           onPressed: () =>
                               showExcelWorkbookPreviewSheet(context, preview),
-                          icon: const Icon(Icons.visibility_outlined, size: 18),
-                          label: const Text('View'),
+                          icon: const Icon(Icons.visibility_outlined),
                         ),
                     ],
                   ),
-                  if (preview != null) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      'Tab: ${preview.activeSheet} • ${preview.totalDataRows} rows • '
-                      '${workspace.googleExcelConfig != null ? 'Synced with Google' : 'Local .xlsx'}',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                   Row(
                     children: [
                       Expanded(
                         child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                          ),
                           onPressed: () {
                             Navigator.of(context).push(
                               MaterialPageRoute(
@@ -222,7 +206,7 @@ class HomeScreen extends ConsumerWidget {
                           },
                           icon: const Icon(Icons.swap_horiz_rounded, size: 18),
                           label: const Text(
-                            'Switch Sheet',
+                            'Change',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -230,15 +214,12 @@ class HomeScreen extends ConsumerWidget {
                       ),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: FilledButton.tonalIcon(
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                          ),
+                        child: OutlinedButton.icon(
                           onPressed: () =>
                               _showQuickCreateSheetDialog(context, ref),
                           icon: const Icon(Icons.add_rounded, size: 18),
                           label: const Text(
-                            'New Sheet',
+                            'New Excel',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -246,6 +227,54 @@ class HomeScreen extends ConsumerWidget {
                       ),
                     ],
                   ),
+                  if (preview != null) ...[
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.tonalIcon(
+                        onPressed: () async {
+                          try {
+                            await ref
+                                .read(workspaceProvider.notifier)
+                                .syncActiveWorkbookToGoogleDrive(
+                                  convertToGoogleSheet: true,
+                                );
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                backgroundColor: AppTheme.accent,
+                                content: Text(
+                                  'Converted Excel to Google Sheet in Drive!',
+                                ),
+                              ),
+                            );
+                          } on GoogleAuthException catch (e) {
+                            if (!context.mounted) return;
+                            if (e.requiresScopeAuthorization) {
+                              await showGoogleDrivePickerSheet(context, ref);
+                            } else {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  backgroundColor: AppTheme.danger,
+                                  content: Text(e.message),
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                backgroundColor: AppTheme.danger,
+                                content: Text('$e'),
+                              ),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.add_to_drive_rounded, size: 18),
+                        label: const Text('Convert to Google Sheet (Drive)'),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -284,94 +313,41 @@ class HomeScreen extends ConsumerWidget {
                 ],
               ),
             ),
-            const SizedBox(height: AppTheme.s24),
+            const SizedBox(height: AppTheme.s16),
 
-            // Recent Sheets & Sessions
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Text(
-                    l10n.t('recent_sessions'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                ),
-                TextButton(
-                  onPressed: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const SetupScreen()),
-                    );
-                  },
-                  child: const Text('+ Setup'),
-                ),
-              ],
-            ),
-            const SizedBox(height: AppTheme.s8),
-            if (workspace.isLoading)
-              const ShimmerLoader(height: 92)
-            else
-              ...workspace.sessions.map(
-                (s) => Padding(
-                  padding: const EdgeInsets.only(bottom: AppTheme.s8),
-                  child: SmartCard(
-                    onTap: () async {
-                      await ref
-                          .read(workspaceProvider.notifier)
-                          .selectSession(s);
-                      ref.read(navIndexProvider.notifier).setIndex(1);
-                    },
+            // Single clean link to Sheets tab (avoids duplicating the full list on Home)
+            SmartCard(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppTheme.s16,
+                vertical: 12,
+              ),
+              onTap: () {
+                HapticFeedback.selectionClick();
+                ref.read(navIndexProvider.notifier).setIndex(2);
+              },
+              child: Row(
+                children: [
+                  Icon(Icons.folder_copy_outlined, color: scheme.primary),
+                  const SizedBox(width: 12),
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                s.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.titleMedium,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            StatusPill(
-                              label: s.mode.label,
-                              color: AppTheme.primary,
-                            ),
-                          ],
+                        Text(
+                          'All Scanned Sheets (${workspace.sessions.length})',
+                          style: Theme.of(context).textTheme.titleMedium,
                         ),
-                        const SizedBox(height: AppTheme.s8),
-                        Row(
-                          children: [
-                            Icon(
-                              Icons.table_view_rounded,
-                              size: 16,
-                              color: scheme.onSurface.withValues(alpha: 0.6),
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                '${s.excelFilePath.split('/').last.split('\\').last} • ${s.sheetName} • ${s.scannedCount} scanned',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                            ),
-                            StatusPill(
-                              label: s.isSynced ? 'Synced' : 'Saved',
-                              color: s.isSynced
-                                  ? AppTheme.accent
-                                  : AppTheme.primary,
-                            ),
-                          ],
+                        Text(
+                          'View Excel files, entries & Drive sync',
+                          style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ],
                     ),
                   ),
-                ),
+                  const Icon(Icons.chevron_right_rounded),
+                ],
               ),
+            ),
           ],
         ),
       ),

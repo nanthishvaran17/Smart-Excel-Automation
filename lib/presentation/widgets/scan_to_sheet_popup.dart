@@ -1,11 +1,15 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
 import '../../core/widgets/top_pull_down_drawer.dart';
 import '../../data/services/excel_service.dart';
+import '../../data/services/google_auth_service.dart';
 import '../../data/services/ocr_service.dart';
 import '../../data/services/table_detector_service.dart';
 import '../../domain/entities/scanning.dart';
@@ -65,6 +69,11 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
   bool _matchByKey = false;
   bool _rememberForNextScans = false;
   bool _isSaving = false;
+  bool _convertedToExcel = false;
+  bool _isConvertingDrive = false;
+  bool _convertedToGoogleSheet = false;
+  String? _driveError;
+  int _savedRowCount = 0;
 
   // For creating a new sheet inline
   bool _creatingNewSheet = false;
@@ -259,15 +268,11 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
         );
 
         if (!mounted) return;
-        Navigator.of(context).pop(true);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: AppTheme.accent,
-            content: Text(
-              'Converted $written rows into "$_selectedSheetName"!',
-            ),
-          ),
-        );
+        setState(() {
+          _isSaving = false;
+          _convertedToExcel = true;
+          _savedRowCount = written;
+        });
         return;
       }
 
@@ -339,15 +344,11 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
       }
 
       if (!mounted) return;
-      Navigator.of(context).pop(true);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: AppTheme.accent,
-          content: Text(
-            'Saved to "$_selectedSheetName" (Col $_targetColumn)!',
-          ),
-        ),
-      );
+      setState(() {
+        _isSaving = false;
+        _convertedToExcel = true;
+        _savedRowCount = 1;
+      });
     } catch (e) {
       if (!mounted) return;
       setState(() => _isSaving = false);
@@ -357,6 +358,42 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
           content: Text('Could not convert to sheet: $e'),
         ),
       );
+    }
+  }
+
+  Future<void> _convertExcelToGoogleSheet() async {
+    if (_isConvertingDrive) return;
+    setState(() {
+      _isConvertingDrive = true;
+      _driveError = null;
+    });
+    HapticFeedback.mediumImpact();
+    try {
+      await ref
+          .read(workspaceProvider.notifier)
+          .syncActiveWorkbookToGoogleDrive(convertToGoogleSheet: true);
+      if (!mounted) return;
+      setState(() {
+        _isConvertingDrive = false;
+        _convertedToGoogleSheet = true;
+      });
+    } on GoogleAuthException catch (e) {
+      if (!mounted) return;
+      setState(() => _isConvertingDrive = false);
+      if (e.requiresScopeAuthorization) {
+        await showGoogleDrivePickerSheet(context, ref);
+        if (mounted && ref.read(workspaceProvider).googleAccount?.hasDriveAccess == true) {
+          await _convertExcelToGoogleSheet();
+        }
+      } else {
+        setState(() => _driveError = e.message);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isConvertingDrive = false;
+        _driveError = '$e';
+      });
     }
   }
 
@@ -383,10 +420,14 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
           AppTheme.s16,
           MediaQuery.of(context).viewInsets.bottom + AppTheme.s24,
         ),
-        child: Column(
+        child: _convertedToExcel
+            ? _buildPostExcelConvertStep(context, ws, preview, scheme)
+            : Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            const _FlowStepBar(currentStep: 2),
+            const SizedBox(height: 12),
             // Header
             Row(
               children: [
@@ -481,13 +522,13 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                       ),
                     ],
                   ),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
+                  Row(
                     children: [
-                      ActionChip(
-                        avatar: const Icon(Icons.upload_file_rounded, size: 16),
-                        label: const Text('Local Excel'),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
                         onPressed: _isSaving
                             ? null
                             : () async {
@@ -502,13 +543,14 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                                   );
                                 }
                               },
+                        icon: const Icon(Icons.upload_file_rounded, size: 16),
+                        label: const Text('Local File'),
                       ),
-                      ActionChip(
-                        avatar: const Icon(Icons.add_to_drive_rounded, size: 16),
-                        label: Text(
-                          ws.googleAccount != null
-                              ? 'Google Drive'
-                              : 'Google Sign-In',
+                      const SizedBox(width: 4),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
                         ),
                         onPressed: _isSaving
                             ? null
@@ -524,6 +566,10 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                                   );
                                 }
                               },
+                        icon: const Icon(Icons.add_to_drive_rounded, size: 16),
+                        label: Text(
+                          ws.googleAccount != null ? 'Drive' : 'Google',
+                        ),
                       ),
                     ],
                   ),
@@ -758,21 +804,28 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
             ],
 
             const SizedBox(height: 8),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              title: const Text('Update existing row if ID / Key matches'),
-              subtitle: const Text('Off = always append as new rows'),
-              value: _matchByKey,
-              onChanged: (v) => setState(() => _matchByKey = v),
-            ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              title: const Text('Quick-save next scans automatically'),
-              subtitle: const Text('Use this sheet & columns without popup'),
-              value: _rememberForNextScans,
-              onChanged: (v) => setState(() => _rememberForNextScans = v),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text(
+                'Save Options',
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+              ),
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text('Update existing row by ID'),
+                  value: _matchByKey,
+                  onChanged: (v) => setState(() => _matchByKey = v),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text('Auto-save next scans'),
+                  value: _rememberForNextScans,
+                  onChanged: (v) => setState(() => _rememberForNextScans = v),
+                ),
+              ],
             ),
             const SizedBox(height: 10),
 
@@ -832,6 +885,239 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildPostExcelConvertStep(
+    BuildContext context,
+    ScanWorkspaceState ws,
+    ExcelWorkbookPreview? preview,
+    ColorScheme scheme,
+  ) {
+    final fileName = preview?.fileName ?? 'Quick_Scan_Sheet.xlsx';
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _FlowStepBar(currentStep: _convertedToGoogleSheet ? 4 : 3),
+        const SizedBox(height: 16),
+        SmartCard(
+          borderColor: AppTheme.accent.withValues(alpha: 0.5),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppTheme.accent.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(
+                  Icons.check_circle_rounded,
+                  color: AppTheme.accent,
+                  size: 26,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _convertedToGoogleSheet
+                          ? 'Converted to Google Sheet!'
+                          : 'Saved to Excel!',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '$fileName • $_selectedSheetName ($_savedRowCount saved)',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (_driveError != null) ...[
+          const SizedBox(height: 10),
+          Text(
+            _driveError!,
+            style: TextStyle(color: scheme.error, fontSize: 12.5),
+          ),
+        ],
+        const SizedBox(height: 14),
+        FilledButton.icon(
+          style: FilledButton.styleFrom(
+            backgroundColor:
+                _convertedToGoogleSheet ? AppTheme.accent : scheme.primary,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: (_isConvertingDrive || _convertedToGoogleSheet)
+              ? null
+              : _convertExcelToGoogleSheet,
+          icon: _isConvertingDrive
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : Icon(
+                  _convertedToGoogleSheet
+                      ? Icons.cloud_done_rounded
+                      : Icons.add_to_drive_rounded,
+                ),
+          label: Text(
+            _isConvertingDrive
+                ? 'Converting to Google Sheet...'
+                : (_convertedToGoogleSheet
+                    ? 'Saved in Google Drive ✓'
+                    : 'Convert to Google Sheet (Drive)'),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            if (preview != null)
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => showExcelWorkbookPreviewSheet(context, preview),
+                  icon: const Icon(Icons.table_chart_outlined, size: 18),
+                  label: const Text(
+                    'View Excel',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            if (preview != null) const SizedBox(width: 8),
+            if (preview != null)
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () async {
+                    final f = File(preview.filePath);
+                    if (!await f.exists()) return;
+                    await SharePlus.instance.share(
+                      ShareParams(
+                        files: [XFile(preview.filePath)],
+                        text: '${preview.fileName} (${preview.activeSheet})',
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.share_outlined, size: 18),
+                  label: const Text(
+                    'Share .xlsx',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        FilledButton.tonal(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Done & Scan Next'),
+        ),
+      ],
+    );
+  }
+}
+
+class _FlowStepBar extends StatelessWidget {
+  final int currentStep; // 2 = Excel, 3 = Drive/Google Sheet, 4 = Done
+
+  const _FlowStepBar({required this.currentStep});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _StepChip(label: '1. Scan', done: true, active: false, scheme: scheme),
+          SizedBox(
+            width: 20,
+            child: Divider(color: AppTheme.accent.withValues(alpha: 0.5)),
+          ),
+          _StepChip(
+            label: '2. Excel',
+            done: currentStep > 2,
+            active: currentStep == 2,
+            scheme: scheme,
+          ),
+          SizedBox(
+            width: 20,
+            child: Divider(
+              color: currentStep >= 3
+                  ? AppTheme.accent.withValues(alpha: 0.5)
+                  : scheme.outlineVariant,
+            ),
+          ),
+          _StepChip(
+            label: '3. Drive Sheet',
+            done: currentStep >= 4,
+            active: currentStep == 3,
+            scheme: scheme,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StepChip extends StatelessWidget {
+  final String label;
+  final bool done;
+  final bool active;
+  final ColorScheme scheme;
+
+  const _StepChip({
+    required this.label,
+    required this.done,
+    required this.active,
+    required this.scheme,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final color = done
+        ? AppTheme.accent
+        : (active ? scheme.primary : scheme.onSurface.withValues(alpha: 0.45));
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: (done || active) ? 0.12 : 0.05),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: color.withValues(alpha: (done || active) ? 0.45 : 0.2),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (done) ...[
+            Icon(Icons.check_circle_rounded, size: 13, color: color),
+            const SizedBox(width: 4),
+          ],
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
+          ),
+        ],
       ),
     );
   }
