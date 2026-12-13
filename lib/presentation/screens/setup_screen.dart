@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
 import '../../core/widgets/top_pull_down_drawer.dart';
+import '../../data/services/excel_automation_service.dart';
 import '../../data/services/excel_service.dart';
 import '../../data/services/google_sheets_service.dart';
 import '../../domain/entities/governance.dart';
@@ -48,7 +49,9 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
         ws.activeSession?.targetColumn ??
         'C';
     _sessionTitleCtrl = TextEditingController(
-      text: ws.excelPreview?.fileName.replaceAll('.xlsx', '') ?? 'Quick Scan Sheet',
+      text: ws.excelPreview != null
+          ? ExcelService.cleanDisplayTitle(ws.excelPreview!.fileName)
+          : 'Quick Scan Sheet',
     );
   }
 
@@ -71,7 +74,8 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
         setState(() {
           _excelPath = preview.filePath;
           _sheetName = preview.activeSheet;
-          _sessionTitleCtrl.text = preview.fileName.replaceAll('.xlsx', '');
+          _sessionTitleCtrl.text =
+              ExcelService.cleanDisplayTitle(preview.fileName);
           if (preview.suggestedTargetColumnLetter != null) {
             _selectedColumn = preview.suggestedTargetColumnLetter!;
           }
@@ -314,7 +318,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                 _excelPath = outcome.config.localMirrorPath;
                 _sheetName = outcome.preview.activeSheet;
                 _sessionTitleCtrl.text =
-                    outcome.preview.fileName.replaceAll('.xlsx', '');
+                    ExcelService.cleanDisplayTitle(outcome.preview.fileName);
               });
               Navigator.pop(ctx);
               ScaffoldMessenger.of(context).showSnackBar(
@@ -592,22 +596,67 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
 
   Future<void> _createNewSheetDialog() async {
     final titleCtrl = TextEditingController(
-      text: 'Scan_Sheet_${DateTime.now().month}_${DateTime.now().day}',
+      text: ExcelService.defaultSheetBaseName(),
     );
     final tabCtrl = TextEditingController(text: 'Sheet1');
     final headersCtrl = TextEditingController(text: 'ID, Item, Amount, Date');
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showMobileBottomSheet<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Create New Sheet'),
-        content: SingleChildScrollView(
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
+        ),
+        child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Row(
+                children: [
+                  const Icon(Icons.add_box_outlined, color: AppTheme.primary),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Create New Sheet',
+                      style: Theme.of(ctx).textTheme.titleLarge,
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Quick Real-Life Templates',
+                style: Theme.of(ctx).textTheme.titleSmall,
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: ExcelTemplatePreset.presets
+                    .map(
+                      (preset) => ActionChip(
+                        label: Text(preset.label),
+                        onPressed: () {
+                          titleCtrl.text = preset.defaultFileName;
+                          tabCtrl.text = preset.defaultTabName;
+                          headersCtrl.text = preset.headers.join(', ');
+                        },
+                      ),
+                    )
+                    .toList(),
+              ),
+              const SizedBox(height: 12),
               TextField(
                 controller: titleCtrl,
-                decoration: const InputDecoration(labelText: 'Sheet / File Name'),
+                decoration: const InputDecoration(labelText: 'Sheet Name'),
               ),
               const SizedBox(height: 10),
               TextField(
@@ -621,19 +670,29 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                   labelText: 'Columns (comma separated)',
                 ),
               ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('Cancel'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton.icon(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      icon: const Icon(Icons.check_rounded),
+                      label: const Text('Create Sheet'),
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Create'),
-          ),
-        ],
       ),
     );
 
@@ -654,7 +713,8 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
       setState(() {
         _excelPath = preview.filePath;
         _sheetName = preview.activeSheet;
-        _sessionTitleCtrl.text = preview.fileName.replaceAll('.xlsx', '');
+        _sessionTitleCtrl.text =
+            ExcelService.cleanDisplayTitle(preview.fileName);
       });
     }
   }
@@ -779,6 +839,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
     final preview = ws.excelPreview;
     final googleCfg = ws.googleExcelConfig;
     final policy = ws.activeSheetPolicy;
+    final scheme = Theme.of(context).colorScheme;
     final accessColor = switch (policy?.accessMode ?? SheetAccessMode.edit) {
       SheetAccessMode.edit => AppTheme.accent,
       SheetAccessMode.viewOnly => AppTheme.warning,
@@ -787,73 +848,121 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.t('setup_scan'))),
-      body: ListView(
-        padding: const EdgeInsets.all(AppTheme.s16),
-        children: [
-          // Step 1: Sheet Source Picker
-          SmartCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  l10n.t('pick_excel'),
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: AppTheme.s8),
-                if (googleCfg != null) ...[
-                  StatusPill(
-                    label:
-                        'Google Sheet • ${googleCfg.googleEmail}${googleCfg.isOfflineMirror ? ' (Offline Mirror)' : ''}',
-                    color: AppTheme.primary,
-                    icon: Icons.cloud_done_outlined,
-                  ),
-                  const SizedBox(height: AppTheme.s8),
-                ],
-                if (preview != null) ...[
+      body: SafeArea(
+        top: false,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s16,
+            AppTheme.s16,
+            AppTheme.s24,
+          ),
+          children: [
+            // Step 1: Clean Destination Sheet Card
+            SmartCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   Row(
                     children: [
-                      Expanded(
-                        child: StatusPill(
-                          label:
-                              '${preview.fileName} • ${preview.totalDataRows} rows',
-                          color: AppTheme.accent,
-                          icon: Icons.check_circle_outline,
+                      Text(
+                        l10n.t('pick_excel'),
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const Spacer(),
+                      if (policy != null)
+                        InkWell(
+                          borderRadius: BorderRadius.circular(16),
+                          onTap: () => showSheetAccessDialog(context, ref),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: accessColor.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  policy.accessMode == SheetAccessMode.edit
+                                      ? Icons.edit_outlined
+                                      : Icons.lock_outline_rounded,
+                                  size: 13,
+                                  color: accessColor,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  policy.accessMode.label,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: accessColor,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 6),
-                      TextButton.icon(
-                        onPressed: () =>
-                            showExcelWorkbookPreviewSheet(context, preview),
-                        icon: const Icon(Icons.visibility_outlined, size: 18),
-                        label: const Text('Preview'),
-                      ),
                     ],
                   ),
-                  const SizedBox(height: AppTheme.s8),
-                ],
-                if (policy != null) ...[
-                  Row(
-                    children: [
-                      Expanded(
-                        child: StatusPill(
-                          label:
-                              '${policy.accessMode.label} • Owner: ${policy.ownerName}',
-                          color: accessColor,
-                          icon: policy.accessMode == SheetAccessMode.edit
-                              ? Icons.edit_outlined
-                              : Icons.lock_outline_rounded,
+                  const SizedBox(height: 10),
+                  if (preview != null) ...[
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: (googleCfg != null
+                                    ? AppTheme.accent
+                                    : scheme.primary)
+                                .withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(
+                            googleCfg != null
+                                ? Icons.cloud_done_rounded
+                                : Icons.table_chart_rounded,
+                            color: googleCfg != null
+                                ? AppTheme.accent
+                                : scheme.primary,
+                            size: 20,
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      TextButton.icon(
-                        onPressed: () => showSheetAccessDialog(context, ref),
-                        icon: const Icon(Icons.admin_panel_settings_outlined, size: 18),
-                        label: const Text('Access'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: AppTheme.s8),
-                ],
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                preview.fileName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.titleSmall,
+                              ),
+                              Text(
+                                googleCfg != null
+                                    ? '${preview.totalDataRows} rows • Google: ${googleCfg.googleEmail}'
+                                    : '${preview.totalDataRows} rows • Local .xlsx',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Preview Sheet',
+                          onPressed: () =>
+                              showExcelWorkbookPreviewSheet(context, preview),
+                          icon: const Icon(Icons.visibility_outlined),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                 if (preview != null && preview.sheetNames.isNotEmpty) ...[
                   MobilePickerField(
                     label: 'Worksheet Tab',
@@ -970,10 +1079,18 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                 const SizedBox(height: AppTheme.s16),
                 TextField(
                   controller: _sessionTitleCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Sheet / Batch Label',
-                    prefixIcon: Icon(Icons.label_outline_rounded),
+                  decoration: InputDecoration(
+                    labelText: 'Session / Sheet Label',
+                    prefixIcon: const Icon(Icons.label_outline_rounded),
+                    suffixIcon: _sessionTitleCtrl.text.isNotEmpty
+                        ? IconButton(
+                            tooltip: 'Clear',
+                            onPressed: () => setState(() => _sessionTitleCtrl.clear()),
+                            icon: const Icon(Icons.close_rounded, size: 18),
+                          )
+                        : null,
                   ),
+                  onChanged: (_) => setState(() {}),
                 ),
               ],
             ),
@@ -1109,6 +1226,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
             ],
           ),
         ],
+        ),
       ),
     );
   }

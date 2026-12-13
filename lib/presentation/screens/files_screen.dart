@@ -13,6 +13,7 @@ import '../../data/services/google_auth_service.dart';
 import '../../domain/entities/scanning.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
+import '../widgets/excel_power_sheets.dart';
 import '../widgets/excel_preview_sheet.dart';
 import '../widgets/google_drive_picker_sheet.dart';
 import '../widgets/sheet_access_dialog.dart';
@@ -1324,48 +1325,116 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                 if (preview != null) ...[
                   Row(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: AppTheme.accent.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: const Icon(
-                          Icons.table_chart_rounded,
-                          color: AppTheme.accent,
-                          size: 20,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
                       Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              preview.fileName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
-                            Text(
-                              '${preview.activeSheet} • ${preview.totalDataRows} rows'
-                              '${googleCfg != null ? ' • Google' : ''}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                          ],
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: () =>
+                              showExcelWorkbookPreviewSheet(context, preview),
+                          child: Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.accent.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: const Icon(
+                                  Icons.table_chart_rounded,
+                                  color: AppTheme.accent,
+                                  size: 20,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      preview.fileName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style:
+                                          Theme.of(context).textTheme.titleMedium,
+                                    ),
+                                    Text(
+                                      '${preview.activeSheet} • ${preview.totalDataRows} rows'
+                                      '${googleCfg != null ? ' • Google' : ''} • Tap to open',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(context).textTheme.bodySmall,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                       IconButton(
-                        tooltip: 'Preview Rows',
+                        tooltip: 'Open & Edit Excel',
                         onPressed: () =>
                             showExcelWorkbookPreviewSheet(context, preview),
-                        icon: const Icon(Icons.visibility_outlined),
+                        icon: const Icon(Icons.edit_note_rounded),
                       ),
-                      PopupMenuButton<String>(
+                      IconButton(
                         tooltip: 'More Options',
-                        onSelected: (action) async {
+                        icon: const Icon(Icons.more_horiz_rounded),
+                        onPressed: () async {
+                          final action = await showMobileBottomSheet<String>(
+                            context: context,
+                            builder: (ctx) => Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                AppTheme.s16,
+                                AppTheme.s8,
+                                AppTheme.s16,
+                                AppTheme.s24,
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    preview.fileName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(ctx).textTheme.titleLarge,
+                                  ),
+                                  const SizedBox(height: AppTheme.s8),
+                                  ListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: const Icon(Icons.ios_share_rounded),
+                                    title: const Text('Share .xlsx Workbook'),
+                                    onTap: () => Navigator.pop(ctx, 'share'),
+                                  ),
+                                  ListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: const Icon(
+                                      Icons.picture_as_pdf_outlined,
+                                    ),
+                                    title: const Text('Export A4 PDF'),
+                                    onTap: () => Navigator.pop(ctx, 'pdf'),
+                                  ),
+                                  if (ws.activeSession != null)
+                                    ListTile(
+                                      contentPadding: EdgeInsets.zero,
+                                      leading: const Icon(Icons.table_rows_outlined),
+                                      title: const Text('Export CSV'),
+                                      onTap: () => Navigator.pop(ctx, 'csv'),
+                                    ),
+                                  if (policy != null)
+                                    ListTile(
+                                      contentPadding: EdgeInsets.zero,
+                                      leading: const Icon(
+                                        Icons.admin_panel_settings_outlined,
+                                      ),
+                                      title: const Text('Sheet Access & Ownership'),
+                                      onTap: () => Navigator.pop(ctx, 'access'),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          );
+                          if (action == null || !context.mounted) return;
                           if (action == 'pdf') {
                             final pdfSvc = ref.read(pdfReportServiceProvider);
                             final bytes = await pdfSvc.buildSheetPdf(
@@ -1420,26 +1489,6 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                             await showSheetAccessDialog(context, ref);
                           }
                         },
-                        itemBuilder: (_) => [
-                          const PopupMenuItem(
-                            value: 'share',
-                            child: Text('Share .xlsx'),
-                          ),
-                          const PopupMenuItem(
-                            value: 'pdf',
-                            child: Text('Export PDF'),
-                          ),
-                          if (ws.activeSession != null)
-                            const PopupMenuItem(
-                              value: 'csv',
-                              child: Text('Export CSV'),
-                            ),
-                          if (policy != null)
-                            const PopupMenuItem(
-                              value: 'access',
-                              child: Text('Sheet Access'),
-                            ),
-                        ],
                       ),
                     ],
                   ),
@@ -1476,10 +1525,72 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                     const SizedBox(width: 8),
                     Expanded(
                       child: OutlinedButton.icon(
-                        onPressed: () => showGoogleDrivePickerSheet(context, ref),
+                        onPressed: () async {
+                          final outcome =
+                              await showGoogleDrivePickerSheet(context, ref);
+                          if (outcome != null && context.mounted) {
+                            await showExcelWorkbookPreviewSheet(
+                              context,
+                              outcome.preview,
+                            );
+                          }
+                        },
                         icon: const Icon(Icons.add_to_drive_rounded, size: 18),
                         label: Text(
                           ws.googleAccount != null ? 'Drive Files' : 'Google Drive',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          final updated = await showCompareTwoSheetsSheet(
+                            context,
+                            ref,
+                            preview,
+                          );
+                          if (updated != null && context.mounted) {
+                            await showExcelWorkbookPreviewSheet(
+                              context,
+                              updated,
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.compare_arrows_rounded, size: 18),
+                        label: const Text(
+                          'Compare / VLOOKUP',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          final updated =
+                              await showMergeOrSplitWorkbooksSheet(
+                            context,
+                            ref,
+                            preview,
+                          );
+                          if (updated != null && context.mounted) {
+                            await showExcelWorkbookPreviewSheet(
+                              context,
+                              updated,
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.call_merge_rounded, size: 18),
+                        label: const Text(
+                          'Merge / Split',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),

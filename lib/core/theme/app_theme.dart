@@ -73,7 +73,7 @@ class AppTheme {
       surfaceContainerHighest: const Color(0xFFF1F5F9),
       outlineVariant: const Color(0xFFE2E8F0),
     );
-    return _buildTheme(scheme, const Color(0xFFF8FAFC), Brightness.light);
+    return _buildTheme(scheme, const Color(0xFFF3F6FA), Brightness.light);
   }
 
   static ThemeData dark({AppColorPalette palette = AppColorPalette.royalBlue}) {
@@ -190,6 +190,13 @@ class AppTheme {
           minimumSize: const Size(48, 46),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
+          ),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
           ),
         ),
       ),

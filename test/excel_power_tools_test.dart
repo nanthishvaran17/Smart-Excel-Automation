@@ -1,0 +1,467 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:smart_mark_scan/app.dart';
+import 'package:smart_mark_scan/data/services/excel_automation_service.dart';
+import 'package:smart_mark_scan/data/services/excel_service.dart';
+import 'package:smart_mark_scan/data/services/ocr_service.dart';
+import 'package:smart_mark_scan/domain/services/validation_engine.dart';
+import 'package:smart_mark_scan/presentation/screens/setup_screen.dart';
+import 'package:smart_mark_scan/presentation/widgets/excel_preview_sheet.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    GoogleFonts.config.allowRuntimeFetching = false;
+  });
+
+  test('#1 Auto-Formula summary stats, Total Row & Calculated Column write real Excel formulas',
+      () async {
+    final tmp = await Directory.systemTemp.createTemp('sms_formula_');
+    addTearDown(() => tmp.delete(recursive: true));
+
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tmp);
+    final autoSvc =
+        ExcelAutomationService(excelSvc, documentsDirectoryProvider: () async => tmp);
+
+    final path = await excelSvc.createNewWorkbook(
+      title: 'Sales',
+      sheetName: 'Sales',
+      headers: ['Item', 'Qty', 'Price'],
+      initialRows: [
+        ['Pen', '10', '20'],
+        ['Book', '5', '100'],
+      ],
+    );
+
+    final preview = await excelSvc.inspectWorkbook(path);
+    final stats = autoSvc.computeColumnSummaries(preview);
+    expect(stats[1].sum, 15);
+    expect(stats[2].sum, 120);
+    expect(stats[2].average, 60);
+
+    final withCalc = await autoSvc.addCalculatedFormulaColumn(
+      filePath: path,
+      sheetName: 'Sales',
+      newColumnHeader: 'Amount',
+      operation: CalculatedColumnFormula.multiply,
+      colAIndex: 1,
+      colBIndex: 2,
+    );
+    expect(withCalc.headers, contains('Amount'));
+    expect(withCalc.sampleRows[0][3], '=B2*C2');
+
+    final withTotal = await autoSvc.addFormulaTotalRow(
+      filePath: path,
+      sheetName: 'Sales',
+      numericColumnIndices: [1, 2, 3],
+      kind: FormulaSummaryKind.sum,
+    );
+    expect(withTotal.sampleRows.last[0], 'SUM');
+    expect(withTotal.sampleRows.last[1], '=SUM(B2:B3)');
+    expect(withTotal.sampleRows.last[3], '=SUM(D2:D3)');
+  });
+
+  test('#2 Magic Clean deduplicates rows, cleans currency, normalizes dates & splits columns',
+      () async {
+    final tmp = await Directory.systemTemp.createTemp('sms_clean_');
+    addTearDown(() => tmp.delete(recursive: true));
+
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tmp);
+    final autoSvc =
+        ExcelAutomationService(excelSvc, documentsDirectoryProvider: () async => tmp);
+
+    final path = await excelSvc.createNewWorkbook(
+      title: 'Dirty',
+      sheetName: 'Data',
+      headers: ['Party', 'Date', 'Amount'],
+      initialRows: [
+        ['  ramesh - 9876543210  ', '13/12/2026', '₹ 1,250'],
+        ['ramesh - 9876543210', '13-12-2026', '₹ 1,250'],
+        ['  suresh - 9000011111 ', '01/02/2026', '₹ 500'],
+      ],
+    );
+
+    final res = await autoSvc.cleanAndDeduplicateSheet(
+      filePath: path,
+      sheetName: 'Data',
+      removeDuplicates: true,
+      trimWhitespace: true,
+      caseMode: CleanTextCase.titleCase,
+      normalizeDatesIso: true,
+      stripCurrencyFromNumbers: true,
+      splitColumnIndex: 0,
+      splitDelimiter: '-',
+    );
+
+    expect(res.duplicatesRemoved, 1);
+    expect(res.datesNormalized, greaterThanOrEqualTo(2));
+    expect(res.numbersCleaned, greaterThanOrEqualTo(2));
+    expect(res.splitApplied, isTrue);
+    expect(res.preview.totalDataRows, 2);
+    expect(res.preview.sampleRows[0][0], 'Ramesh');
+    expect(res.preview.sampleRows[0][1], '9876543210');
+    expect(res.preview.sampleRows[0][2], '2026-12-13');
+    expect(res.preview.sampleRows[0][3], '1250');
+  });
+
+  test('#3 OcrService extracts multi-item Invoice/Receipt headers & line items',
+      () {
+    final ocr = OcrService(ValidationEngine());
+    const rawBill = '''
+Sri Murugan Super Mart
+Invoice No: INV-2045
+Date: 13/12/2026
+GSTIN: 33AABCU9603R1ZM
+Sugar 2 x 50 100.00
+Filter Coffee 1 240.00 240.00
+Milk Packet 64.00
+CGST 18.00
+Grand Total 422.00
+''';
+
+    final res = ocr.extractStructuredReceiptOrCard(rawBill);
+    expect(res.vendorName, 'Sri Murugan Super Mart');
+    expect(res.invoiceNumber, 'INV-2045');
+    expect(res.date, '13/12/2026');
+    expect(res.gstin, '33AABCU9603R1ZM');
+    expect(res.grandTotal, '422.00');
+    expect(res.items.length, 3);
+    expect(res.items[0].itemName, 'Sugar');
+    expect(res.items[0].qty, '2');
+    expect(res.items[0].amount, '100.00');
+    expect(res.toLineItemRows().length, 3);
+  });
+
+  test('#4 Compare & VLOOKUP fills missing column values from secondary workbook',
+      () async {
+    final tmp = await Directory.systemTemp.createTemp('sms_vlookup_');
+    addTearDown(() => tmp.delete(recursive: true));
+
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tmp);
+    final autoSvc =
+        ExcelAutomationService(excelSvc, documentsDirectoryProvider: () async => tmp);
+
+    final masterPath = await excelSvc.createNewWorkbook(
+      title: 'Invoices',
+      sheetName: 'Invoices',
+      headers: ['InvNo', 'Customer'],
+      initialRows: [
+        ['INV-1', 'Arun'],
+        ['INV-2', 'Bala'],
+        ['INV-3', 'Chitra'],
+      ],
+    );
+    final bankPath = await excelSvc.createNewWorkbook(
+      title: 'Bank',
+      sheetName: 'Bank',
+      headers: ['RefNo', 'Status'],
+      initialRows: [
+        ['INV-1', 'Paid'],
+        ['INV-3', 'Paid'],
+        ['INV-9', 'Paid'],
+      ],
+    );
+
+    final diff = await autoSvc.compareWorkbooks(
+      primaryPath: masterPath,
+      primaryKeyCol: 0,
+      secondaryPath: bankPath,
+      secondaryKeyCol: 0,
+    );
+    expect(diff.matchedCount, 2);
+    expect(diff.onlyInPrimary.length, 1);
+    expect(diff.onlyInSecondary.length, 1);
+
+    final filled = await autoSvc.applyLookupFillToPrimary(
+      primaryPath: masterPath,
+      primarySheet: 'Invoices',
+      primaryKeyCol: 0,
+      secondaryPath: bankPath,
+      secondaryKeyCol: 0,
+      secondarySourceCol: 1,
+      targetHeaderName: 'Payment Status',
+    );
+    expect(filled.updatedRows, 2);
+    expect(filled.preview.headers, ['InvNo', 'Customer', 'Payment Status']);
+    expect(filled.preview.sampleRows[0][2], 'Paid');
+    expect(filled.preview.sampleRows[1][2], '');
+    expect(filled.preview.sampleRows[2][2], 'Paid');
+  });
+
+  test('#5 Universal real-life Excel templates initialize clean workbooks',
+      () async {
+    final tmp = await Directory.systemTemp.createTemp('sms_tpl_');
+    addTearDown(() => tmp.delete(recursive: true));
+
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tmp);
+    expect(ExcelTemplatePreset.presets.length, 6);
+
+    for (final preset in ExcelTemplatePreset.presets) {
+      final path = await excelSvc.createNewWorkbook(
+        title: preset.defaultFileName,
+        sheetName: preset.defaultTabName,
+        headers: preset.headers,
+      );
+      final preview = await excelSvc.inspectWorkbook(path);
+      expect(preview.activeSheet, preset.defaultTabName);
+      expect(preview.headers, preset.headers);
+    }
+  });
+
+  test('#6 Conditional Audit highlights issues & Bulk Column Transform fills/replaces',
+      () async {
+    final tmp = await Directory.systemTemp.createTemp('sms_audit_');
+    addTearDown(() => tmp.delete(recursive: true));
+
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tmp);
+    final autoSvc =
+        ExcelAutomationService(excelSvc, documentsDirectoryProvider: () async => tmp);
+
+    final path = await excelSvc.createNewWorkbook(
+      title: 'AuditTest',
+      sheetName: 'Sheet1',
+      headers: ['SNo', 'ID', 'Amount', 'Status'],
+      initialRows: [
+        ['', 'A1', '200', ''],
+        ['', 'A1', '-50', 'Unpaid'],
+        ['', 'A2', '1500', 'Unpaid'],
+      ],
+    );
+
+    final preview = await excelSvc.inspectWorkbook(path);
+    final audit = autoSvc.auditSheetCells(
+      preview,
+      keyColIndex: 1,
+      numericColIndex: 2,
+      maxAllowedValue: 1000,
+    );
+    expect(audit.blankCount, 4);
+    expect(audit.duplicateCount, 1);
+    expect(audit.negativeCount, 1);
+    expect(audit.thresholdCount, 1);
+
+    final numbered = await autoSvc.bulkTransformColumn(
+      filePath: path,
+      sheetName: 'Sheet1',
+      columnIndex: 0,
+      action: BulkColumnAction.autoNumber,
+    );
+    expect(numbered.affectedCells, 3);
+    expect(numbered.preview.sampleRows[2][0], '3');
+
+    final replaced = await autoSvc.bulkTransformColumn(
+      filePath: path,
+      sheetName: 'Sheet1',
+      columnIndex: 3,
+      action: BulkColumnAction.findAndReplace,
+      findText: 'Unpaid',
+      replaceText: 'Paid',
+    );
+    expect(replaced.affectedCells, 2);
+    expect(replaced.preview.sampleRows[1][3], 'Paid');
+  });
+
+  test('#7 Voice-to-Row parser maps both named dictation and comma values',
+      () {
+    final excelSvc = ExcelService();
+    final autoSvc = ExcelAutomationService(excelSvc);
+    const headers = ['Item', 'Qty', 'Amount', 'Status'];
+
+    final named = autoSvc.parseSpokenRowToColumns(
+      spokenText: 'Item Soap, Qty 4 and Amount 180 then Status Paid',
+      headers: headers,
+    );
+    expect(named, {'A': 'Soap', 'B': '4', 'C': '180', 'D': 'Paid'});
+
+    final positional = autoSvc.parseSpokenRowToColumns(
+      spokenText: 'Rice, 10, 650',
+      headers: headers,
+    );
+    expect(positional, {'A': 'Rice', 'B': '10', 'C': '650'});
+  });
+
+  test('#8 Multi-file Merge combines differing column orders & Split creates tabs',
+      () async {
+    final tmp = await Directory.systemTemp.createTemp('sms_merge_split_');
+    addTearDown(() => tmp.delete(recursive: true));
+
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tmp);
+    final autoSvc =
+        ExcelAutomationService(excelSvc, documentsDirectoryProvider: () async => tmp);
+
+    final f1 = await excelSvc.createNewWorkbook(
+      title: 'Jan',
+      sheetName: 'Jan',
+      headers: ['Category', 'Amount'],
+      initialRows: [
+        ['Food', '300'],
+        ['Travel', '500'],
+      ],
+    );
+    final f2 = await excelSvc.createNewWorkbook(
+      title: 'Feb',
+      sheetName: 'Feb',
+      headers: ['Amount', 'Category'],
+      initialRows: [
+        ['200', 'Food'],
+      ],
+    );
+
+    final merged = await autoSvc.mergeWorkbooksToMaster(
+      sourceFilePaths: [f1, f2],
+      outputTitle: 'Q1_Master',
+      includeSourceColumn: true,
+    );
+    expect(merged.totalMergedRows, 3);
+    expect(merged.preview.headers, ['Category', 'Amount', 'Source File']);
+    expect(merged.preview.sampleRows[2][0], 'Food');
+    expect(merged.preview.sampleRows[2][1], '200');
+
+    final split = await autoSvc.splitSheetIntoTabsByColumn(
+      filePath: merged.filePath,
+      sheetName: 'Merged',
+      groupColumnIndex: 0,
+    );
+    expect(split.createdTabs, containsAll(['Food', 'Travel']));
+  });
+
+  test('#9 Pivot Summary computes group totals & saves formatted Summary tab',
+      () async {
+    final tmp = await Directory.systemTemp.createTemp('sms_pivot_');
+    addTearDown(() => tmp.delete(recursive: true));
+
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tmp);
+    final autoSvc =
+        ExcelAutomationService(excelSvc, documentsDirectoryProvider: () async => tmp);
+
+    final path = await excelSvc.createNewWorkbook(
+      title: 'Expenses',
+      sheetName: 'Expenses',
+      headers: ['Category', 'Amount'],
+      initialRows: [
+        ['Travel', '400'],
+        ['Food', '150'],
+        ['Travel', '600'],
+      ],
+    );
+    final preview = await excelSvc.inspectWorkbook(path);
+    final pivot = autoSvc.buildPivotSummary(
+      preview,
+      groupColIndex: 0,
+      valueColIndex: 1,
+    );
+    expect(pivot.grandTotal, 1150);
+    expect(pivot.buckets.first.category, 'Travel');
+    expect(pivot.buckets.first.sum, 1000);
+    expect(pivot.buckets.first.rowCount, 2);
+
+    final savedTab = await autoSvc.savePivotSummaryTab(
+      filePath: path,
+      summary: pivot,
+    );
+    expect(savedTab.sheetNames, contains('Pivot_Summary'));
+    expect(savedTab.sampleRows.last[0], 'GRAND TOTAL');
+    expect(savedTab.sampleRows.last[2], '1150');
+  });
+
+  test('#10 Filtered Search/Sort preserves exact row indices & builds WhatsApp summary',
+      () async {
+    final tmp = await Directory.systemTemp.createTemp('sms_filter_');
+    addTearDown(() => tmp.delete(recursive: true));
+
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tmp);
+    final autoSvc =
+        ExcelAutomationService(excelSvc, documentsDirectoryProvider: () async => tmp);
+
+    final path = await excelSvc.createNewWorkbook(
+      title: 'Stock',
+      sheetName: 'Stock',
+      headers: ['Item', 'Amount'],
+      initialRows: [
+        ['Sugar', '120'],
+        ['Coffee', '450'],
+        ['Tea', '220'],
+      ],
+    );
+    final preview = await excelSvc.inspectWorkbook(path);
+    final sorted = autoSvc.filterAndSortPreviewRows(
+      preview,
+      sortColumnIndex: 1,
+      sortOrder: PreviewSortOrder.desc,
+    );
+    expect(sorted.rows.first[0], 'Coffee');
+    expect(sorted.sheetRowIndices.first, 2); // Original row index of Coffee in sheet
+
+    final whatsapp = autoSvc.buildWhatsAppTextSummary(preview);
+    expect(whatsapp, contains('*Stock*'));
+    expect(whatsapp, contains('Total: 790'));
+  });
+
+  testWidgets('ExcelPreviewSheet & SetupScreen template presets render without overflow at 360x640',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    const preview = ExcelWorkbookPreview(
+      filePath: 'Shop_Ledger.xlsx',
+      fileName: 'Shop_Ledger.xlsx',
+      sheetNames: ['Daily', 'Summary'],
+      activeSheet: 'Daily',
+      headers: ['Item', 'Qty', 'Amount'],
+      sampleRows: [
+        ['Milk', '2', '64'],
+        ['Bread', '1', '45'],
+      ],
+      keyToRowIndex: {'MILK': 1, 'BREAD': 2},
+      totalDataRows: 2,
+      sampleRowSheetIndices: [1, 2],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: SmartMarkScanApp(
+          homeOverride: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: FilledButton(
+                  onPressed: () => showExcelWorkbookPreviewSheet(context, preview),
+                  child: const Text('Open Sheet'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Open Sheet'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Formulas'), findsOneWidget);
+    expect(find.text('Clean'), findsOneWidget);
+    expect(find.text('Pivot'), findsOneWidget);
+    expect(find.text('Voice Row'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.ensureVisible(find.text('Done'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+
+    // Also verify SetupScreen template chips render cleanly
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: SmartMarkScanApp(homeOverride: SetupScreen()),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+  });
+}

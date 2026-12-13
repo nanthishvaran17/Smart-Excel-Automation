@@ -384,17 +384,21 @@ class ProfileSettingsScreen extends ConsumerWidget {
         builder: (ctx, sheetRef, _) {
           final settings = sheetRef.watch(appSettingsProvider);
           final ws = sheetRef.watch(workspaceProvider);
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppTheme.s16,
-              AppTheme.s8,
-              AppTheme.s16,
-              AppTheme.s24,
+          return ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(
+                AppTheme.s16,
+                AppTheme.s8,
+                AppTheme.s16,
+                AppTheme.s24,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                 Text(
                   'Advanced',
                   style: Theme.of(ctx).textTheme.titleLarge,
@@ -454,6 +458,7 @@ class ProfileSettingsScreen extends ConsumerWidget {
                   },
                 ),
               ],
+            ),
             ),
           );
         },

@@ -12,7 +12,9 @@ import 'package:smart_mark_scan/data/repositories/local_storage_repository.dart'
 import 'package:smart_mark_scan/data/services/auth_security_service.dart';
 import 'package:smart_mark_scan/data/services/excel_service.dart';
 import 'package:smart_mark_scan/data/services/ocr_service.dart';
+import 'package:smart_mark_scan/data/services/table_detector_service.dart';
 import 'package:smart_mark_scan/domain/entities/scanning.dart';
+import 'package:smart_mark_scan/domain/entities/templates.dart';
 import 'package:smart_mark_scan/domain/services/validation_engine.dart';
 import 'package:smart_mark_scan/presentation/providers/app_providers.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -220,5 +222,187 @@ void main() {
       preferredSheet: 'Expenses',
     );
     expect(afterWrite.sampleRows.first, ['INV-201', 'Desk Lamp', '650']);
+  });
+
+  test('ExcelService replaces starter headers on empty sheet and applies bold header borders and column widths', () async {
+    final tempDir = await Directory.systemTemp.createTemp('sms_excel_style_');
+    addTearDown(() => tempDir.delete(recursive: true));
+
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tempDir);
+    final starterPath = await excelSvc.createStarterWorkbook();
+
+    final written = await excelSvc.writeTableRows(
+      filePath: starterPath,
+      sheetName: 'Sheet1',
+      tableRows: const [
+        ['Problems Solved', '1 of 563 attended'],
+        ['Attended', '1'],
+      ],
+      columnMapping: const {
+        0: ColumnRule(
+          excelColumnLetter: 'A',
+          headerName: 'Item / Metric',
+          valueType: ColumnValueType.text,
+        ),
+        1: ColumnRule(
+          excelColumnLetter: 'B',
+          headerName: 'Value / Details',
+          valueType: ColumnValueType.number,
+        ),
+      },
+    );
+    expect(written, 2);
+
+    final preview = await excelSvc.inspectWorkbook(starterPath);
+    expect(preview.headers.take(2).toList(), ['Item / Metric', 'Value / Details']);
+    expect(preview.headers.skip(2).every((h) => h.isEmpty), isTrue);
+    expect(preview.sampleRows.length, 2);
+    expect(preview.sampleRows[0], ['Problems Solved', '1 of 563 attended', '', '', '']
+        .take(preview.headers.length)
+        .toList());
+
+    final rawBook = Excel.decodeBytes(await File(starterPath).readAsBytes());
+    final sheet = rawBook['Sheet1'];
+    final hCell = sheet.cell(CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: 0));
+    final dNumCell = sheet.cell(CellIndex.indexByColumnRow(columnIndex: 1, rowIndex: 2));
+
+    expect(hCell.cellStyle?.isBold, isTrue);
+    expect(hCell.cellStyle?.leftBorder.borderStyle, BorderStyle.Thin);
+    expect(hCell.cellStyle?.bottomBorder.borderStyle, BorderStyle.Medium);
+    expect(dNumCell.value, const IntCellValue(1));
+    expect(dNumCell.cellStyle?.leftBorder.borderStyle, BorderStyle.Thin);
+    expect(sheet.getColumnWidth(0), greaterThanOrEqualTo(14));
+    expect(sheet.getColumnWidth(1), greaterThanOrEqualTo(14));
+  });
+
+  test('TableDetectorService extracts structured card/screenshot metrics cleanly without empty grids', () {
+    final ocrSvc = OcrService(ValidationEngine());
+    final ocr = ocrSvc.interpretRecognizedText(
+      rawText: [
+        'Contest Solve & Rank Breakdown',
+        'Problems Solved',
+        '1 of 563 attended',
+        '4/4',
+        '0',
+        '0%',
+        '2/4',
+        '1',
+        '100%',
+        'Attended',
+        '1',
+        'Global Rank < 20,000',
+        '0',
+      ].join('\n'),
+      valueType: ColumnValueType.text,
+    );
+
+    final grid = TableDetectorService.buildStructuredGridFromOcrResult(ocr);
+    expect(grid.detectedHeaders, ['Item / Metric', 'Value / Details']);
+    expect(grid.colCount, 2);
+    expect(grid.cells, contains(equals(['Problems Solved', '1 of 563 attended'])));
+    expect(grid.cells, contains(equals(['4/4', '0 (0%)'])));
+    expect(grid.cells, contains(equals(['2/4', '1 (100%)'])));
+    expect(grid.cells, contains(equals(['Attended', '1'])));
+    expect(grid.cells, contains(equals(['Global Rank < 20,000', '0'])));
+    expect(TableDetectorService.isCoherentTableGrid(grid), isTrue);
+
+    const emptyGrid = DetectedTableGrid(
+      rowDividers: [0.1, 0.5, 0.9],
+      colDividers: [0.1, 0.5, 0.9],
+      cells: [['', ''], ['', '']],
+      cellConfidences: [[0.0, 0.0], [0.0, 0.0]],
+    );
+    expect(TableDetectorService.isCoherentTableGrid(emptyGrid), isFalse);
+  });
+
+  test('WorkspaceNotifier convertScanToSheet writes only selected fields and replaces starter headers', () async {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+
+    final tempDir = await Directory.systemTemp.createTemp('sms_selective_fields_');
+    addTearDown(() => tempDir.delete(recursive: true));
+
+    final db = LocalDatabase(customPath: p.join(tempDir.path, 'sel.db'));
+    final storage = SqliteStorageRepository(db);
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tempDir);
+
+    final container = ProviderContainer(
+      overrides: [
+        localDatabaseProvider.overrideWithValue(db),
+        storageRepositoryProvider.overrideWithValue(storage),
+        excelServiceProvider.overrideWithValue(excelSvc),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await db.close();
+    });
+
+    final notifier = container.read(workspaceProvider.notifier);
+    await notifier.loadAll();
+
+    // Simulate OCR scanning 6 fields, and user choosing ONLY Reg and Mark.
+    final ocr = OcrService(ValidationEngine()).interpretRecognizedText(
+      rawText: 'Name: Arun\nReg: 21CS101\nSection: A\nYear: III\nCollege: ABC\nMark: 94',
+      valueType: ColumnValueType.text,
+    );
+    expect(ocr.extractedKeyValues.keys, containsAll(['Name', 'Reg', 'Section', 'Year', 'College', 'Mark']));
+
+    await notifier.convertScanToSheet(
+      rowKey: '21CS101',
+      rowLabel: 'Arun',
+      rawOcrText: ocr.rawText,
+      confirmedValue: '21CS101 | 94',
+      digitConfidences: ocr.digitConfidences,
+      overallConfidence: ocr.overallConfidence,
+      croppedProofBytes: null,
+      multiColumnValues: const {'A': '21CS101', 'B': '94'},
+      multiColumnHeaders: const {'A': 'Reg', 'B': 'Mark'},
+      multiColumnTypes: const {'A': ColumnValueType.text, 'B': ColumnValueType.number},
+    );
+
+    final starterPath = container.read(workspaceProvider).activeSession!.excelFilePath;
+    final preview = await excelSvc.inspectWorkbook(starterPath);
+    expect(preview.headers.take(2).toList(), ['Reg', 'Mark']);
+    expect(preview.headers.skip(2).every((h) => h.isEmpty), isTrue);
+    expect(preview.sampleRows.first.take(2).toList(), ['21CS101', '94']);
+  });
+
+  test('ExcelService.createWorkbookFromSelectedColumns extracts only chosen columns into a formatted new Excel file', () async {
+    final tempDir = await Directory.systemTemp.createTemp('sms_extract_cols_');
+    addTearDown(() => tempDir.delete(recursive: true));
+
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tempDir);
+    final srcPath = await excelSvc.createNewWorkbook(
+      title: 'Full_College_Data',
+      sheetName: 'Marks',
+      headers: const ['Name', 'Reg', 'Section', 'Year', 'College', 'Mark'],
+      initialRows: const [
+        ['Arun', '21CS101', 'A', 'III', 'ABC', '94'],
+        ['Meena', '21CS102', 'B', 'III', 'ABC', '88'],
+      ],
+    );
+
+    final outPath = await excelSvc.createWorkbookFromSelectedColumns(
+      sourceFilePath: srcPath,
+      sourceSheetName: 'Marks',
+      selectedColumnIndices: const [1, 5],
+      newTitle: 'Reg_And_Mark_Only',
+    );
+    expect(outPath, isNot(srcPath));
+    expect(File(outPath).existsSync(), isTrue);
+
+    final outPreview = await excelSvc.inspectWorkbook(outPath);
+    expect(outPreview.activeSheet, 'Marks');
+    expect(outPreview.headers, ['Reg', 'Mark']);
+    expect(outPreview.sampleRows, [
+      ['21CS101', '94'],
+      ['21CS102', '88'],
+    ]);
+
+    final rawBook = Excel.decodeBytes(await File(outPath).readAsBytes());
+    final headerCell = rawBook['Marks'].cell(CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: 0));
+    expect(headerCell.cellStyle?.isBold, isTrue);
+    expect(headerCell.cellStyle?.leftBorder.borderStyle, BorderStyle.Thin);
   });
 }

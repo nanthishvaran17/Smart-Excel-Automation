@@ -468,4 +468,41 @@ void main() {
     expect(find.text('Android OAuth Web Client ID (Setup)'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  test('GoogleSheetsService opens Drive CSV/xlsx bytes cleanly with readable filename and ExcelService edits cells', () async {
+    final tempDir = await Directory.systemTemp.createTemp('sms_drive_open_edit_');
+    addTearDown(() => tempDir.delete(recursive: true));
+
+    final security = AuthSecurityService();
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tempDir);
+    final sheetsSvc = GoogleSheetsService(
+      excelSvc,
+      security,
+      documentsDirectoryProvider: () async => tempDir,
+    );
+
+    final csvBytes = Uint8List.fromList(utf8.encode('Reg,Name,Mark\n21CS101,Arun,88\n'));
+    final outcome = await sheetsSvc.connectFromDriveBytes(
+      googleEmail: 'user@gmail.com',
+      driveFileId: 'drive-csv-id-1234',
+      fileName: 'Semester_Marks.csv',
+      bytes: csvBytes,
+      isDriveXlsxFile: true,
+      accessToken: 'ya29.test',
+    );
+
+    expect(outcome.preview.fileName, contains('Semester_Marks'));
+    expect(outcome.preview.fileName.endsWith('.xlsx'), isTrue);
+    expect(outcome.preview.headers, ['Reg', 'Name', 'Mark']);
+    expect(outcome.preview.sampleRows.first, ['21CS101', 'Arun', '88']);
+
+    final editedPreview = await excelSvc.updateCellDirect(
+      filePath: outcome.config.localMirrorPath,
+      sheetName: outcome.preview.activeSheet,
+      rowIndex: 1,
+      colIndex: 2,
+      value: '96',
+    );
+    expect(editedPreview.sampleRows.first, ['21CS101', 'Arun', '96']);
+  });
 }

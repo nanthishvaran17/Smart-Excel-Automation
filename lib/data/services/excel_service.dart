@@ -23,6 +23,7 @@ class ExcelWorkbookPreview {
   final String labelColumnLetter;
   final String? suggestedTargetColumnLetter;
   final int totalDataRows;
+  final List<int> sampleRowSheetIndices;
 
   const ExcelWorkbookPreview({
     required this.filePath,
@@ -37,6 +38,7 @@ class ExcelWorkbookPreview {
     this.labelColumnLetter = 'B',
     this.suggestedTargetColumnLetter,
     this.totalDataRows = 0,
+    this.sampleRowSheetIndices = const [],
   });
 }
 
@@ -95,17 +97,48 @@ class ExcelService {
     return letter;
   }
 
+  static String cleanDisplayTitle(String fileName) {
+    final withoutExt = fileName.replaceAll(
+      RegExp(r'\.(xlsx|csv)$', caseSensitive: false),
+      '',
+    );
+    return withoutExt.replaceAll(RegExp(r'_\d{10,}$'), '').trim();
+  }
+
+  static String defaultSheetBaseName([DateTime? now]) {
+    final dt = now ?? DateTime.now();
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return 'Scan_${months[dt.month - 1]}_${dt.day}';
+  }
+
+  Future<String> _uniqueWorkbookPath(Directory excelDir, String baseName) async {
+    final stem = baseName.isEmpty ? 'Scan_Sheet' : baseName;
+    var candidate = p.join(excelDir.path, '$stem.xlsx');
+    var suffix = 2;
+    while (await File(candidate).exists()) {
+      candidate = p.join(excelDir.path, '${stem}_$suffix.xlsx');
+      suffix++;
+    }
+    return candidate;
+  }
+
+  /// Default header row seeded into an unused starter workbook.
+  static const List<String> defaultStarterHeaders = [
+    'ID / Key',
+    'Name / Item',
+    'Value / Amount',
+    'Date',
+    'Notes',
+  ];
+
   /// Creates a clean starter workbook on disk if none exists yet.
   Future<String> createStarterWorkbook({
     String fileName = 'Quick_Scan_Sheet.xlsx',
     String sheetName = 'Sheet1',
-    List<String> headers = const [
-      'ID / Key',
-      'Name / Item',
-      'Value / Amount',
-      'Date',
-      'Notes',
-    ],
+    List<String> headers = defaultStarterHeaders,
     Directory? overrideDirectory,
   }) async {
     final dir = overrideDirectory ?? await _documentsDirectoryProvider();
@@ -144,9 +177,9 @@ class ExcelService {
         .trim()
         .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
         .replaceAll(RegExp(r'^_+|_+$'), '');
-    final fileName = exactFileName ??
-        '${safeBase.isEmpty ? 'Scan_Sheet' : safeBase}_${DateTime.now().millisecondsSinceEpoch}.xlsx';
-    final outPath = p.join(excelDir.path, fileName);
+    final outPath = exactFileName != null
+        ? p.join(excelDir.path, exactFileName)
+        : await _uniqueWorkbookPath(excelDir, safeBase);
 
     final workbook = Excel.createExcel();
     final cleanTab = sheetName.trim().isEmpty ? 'Sheet1' : sheetName.trim();
@@ -163,10 +196,122 @@ class ExcelService {
       if (row.every((c) => c.trim().isEmpty)) continue;
       sheet.appendRow(row.map((c) => TextCellValue(c.trim())).toList());
     }
+    _applyProfessionalSheetStyle(sheet);
 
     final bytes = workbook.save();
     if (bytes != null) {
       await File(outPath).writeAsBytes(bytes, flush: true);
+    }
+    return outPath;
+  }
+
+  /// Creates a brand-new formatted `.xlsx` workbook containing ONLY the chosen
+  /// [selectedColumnIndices] (headers + all non-empty rows) from [sourceFilePath].
+  Future<String> createWorkbookFromSelectedColumns({
+    required String sourceFilePath,
+    required String sourceSheetName,
+    required List<int> selectedColumnIndices,
+    required String newTitle,
+    String? newSheetName,
+    Directory? overrideDirectory,
+  }) async {
+    final uniqueSortedCols = selectedColumnIndices.toSet().toList()..sort();
+    if (uniqueSortedCols.isEmpty) {
+      throw ArgumentError('Select at least one column to create a new Excel file.');
+    }
+
+    final srcFile = File(sourceFilePath);
+    if (!await srcFile.exists()) {
+      throw FileSystemException('Source workbook not found', sourceFilePath);
+    }
+
+    final srcBook = Excel.decodeBytes(await srcFile.readAsBytes());
+    final resolvedSheet = srcBook.tables.containsKey(sourceSheetName)
+        ? sourceSheetName
+        : (srcBook.tables.keys.isNotEmpty
+            ? srcBook.tables.keys.first
+            : sourceSheetName);
+    final srcSheet = srcBook.tables[resolvedSheet];
+    if (srcSheet == null || srcSheet.rows.isEmpty) {
+      throw StateError('Source worksheet "$resolvedSheet" has no rows to extract.');
+    }
+
+    final allRows = srcSheet.rows
+        .map((row) => row.map((c) => _cellToString(c?.value)).toList())
+        .toList();
+    final headerRowIdx = _detectHeaderRowIndex(allRows);
+    final rawHeaders = allRows[headerRowIdx];
+
+    final selectedHeaders = [
+      for (final c in uniqueSortedCols)
+        (c < rawHeaders.length && rawHeaders[c].trim().isNotEmpty)
+            ? rawHeaders[c].trim()
+            : 'Col ${indexToColumnLetter(c)}',
+    ];
+
+    final dir = overrideDirectory ?? await _documentsDirectoryProvider();
+    final excelDir = Directory(p.join(dir.path, 'excel_sheets'));
+    if (!await excelDir.exists()) {
+      await excelDir.create(recursive: true);
+    }
+    final safeBase = newTitle
+        .trim()
+        .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    final outPath = await _uniqueWorkbookPath(
+      excelDir,
+      safeBase.isEmpty ? 'Selected_Columns' : safeBase,
+    );
+
+    final outBook = Excel.createExcel();
+    final cleanTab = (newSheetName?.trim().isNotEmpty ?? false)
+        ? newSheetName!.trim()
+        : resolvedSheet;
+    final defaultSheet = outBook.getDefaultSheet();
+    if (defaultSheet != null && defaultSheet != cleanTab) {
+      outBook.rename(defaultSheet, cleanTab);
+    }
+    final dstSheet = outBook[cleanTab];
+
+    for (var i = 0; i < selectedHeaders.length; i++) {
+      dstSheet.updateCell(
+        CellIndex.indexByColumnRow(columnIndex: i, rowIndex: 0),
+        TextCellValue(selectedHeaders[i]),
+      );
+    }
+
+    var dstRow = 1;
+    for (var r = headerRowIdx + 1; r < srcSheet.rows.length; r++) {
+      final srcRow = srcSheet.rows[r];
+      final pickedVals = <CellValue?>[];
+      var hasContent = false;
+      for (final colIdx in uniqueSortedCols) {
+        final rawVal = colIdx < srcRow.length ? srcRow[colIdx]?.value : null;
+        final text = _cellToString(rawVal).trim();
+        if (text.isNotEmpty) hasContent = true;
+        pickedVals.add(rawVal);
+      }
+      if (!hasContent) continue;
+
+      for (var c = 0; c < pickedVals.length; c++) {
+        final v = pickedVals[c];
+        final cellVal = switch (v) {
+          IntCellValue() => v,
+          DoubleCellValue() => v,
+          _ => TextCellValue(_cellToString(v).trim()),
+        };
+        dstSheet.updateCell(
+          CellIndex.indexByColumnRow(columnIndex: c, rowIndex: dstRow),
+          cellVal,
+        );
+      }
+      dstRow++;
+    }
+
+    _applyProfessionalSheetStyle(dstSheet, headerRowIdx: 0);
+    final outBytes = outBook.save();
+    if (outBytes != null) {
+      await File(outPath).writeAsBytes(outBytes, flush: true);
     }
     return outPath;
   }
@@ -190,7 +335,11 @@ class ExcelService {
     if (sheet.rows.isEmpty && headers.any((h) => h.trim().isNotEmpty)) {
       sheet.appendRow(headers.map((h) => TextCellValue(h.trim())).toList());
     }
-    final bytes = workbook.save();
+    final bytes = _saveStyledWorkbook(
+      workbook,
+      targetSheetName: cleanTab,
+      targetHeaderRowIdx: 0,
+    );
     if (bytes != null) {
       await file.writeAsBytes(bytes, flush: true);
     }
@@ -255,10 +404,7 @@ class ExcelService {
         .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
         .replaceAll(RegExp(r'^_+|_+$'), '');
     final safeBase = baseName.isEmpty ? 'Uploaded_Sheet' : baseName;
-    final outPath = p.join(
-      excelDir.path,
-      '${safeBase}_${DateTime.now().millisecondsSinceEpoch}.xlsx',
-    );
+    final outPath = await _uniqueWorkbookPath(excelDir, safeBase);
 
     if (isCsv && !isZipXlsx) {
       final rawText = utf8.decode(data, allowMalformed: true);
@@ -276,6 +422,7 @@ class ExcelService {
       for (final row in rows) {
         sheet.appendRow(row.map((cell) => TextCellValue(cell)).toList());
       }
+      _applyProfessionalSheetStyle(sheet);
       final outBytes = workbook.save();
       if (outBytes == null || outBytes.isEmpty) {
         throw const FormatException('Failed to convert CSV into .xlsx workbook.');
@@ -374,6 +521,7 @@ class ExcelService {
     final targetColIdx = _guessTargetColumn(headers, keyColIdx, labelColIdx);
     final keyToRow = <String, int>{};
     final sampleRows = <List<String>>[];
+    final sampleRowSheetIndices = <int>[];
     var totalDataRows = 0;
 
     for (var r = headerRowIdx + 1; r < allRows.length; r++) {
@@ -381,8 +529,9 @@ class ExcelService {
       final hasAnyValue = strRow.any((cell) => cell.trim().isNotEmpty);
       if (!hasAnyValue) continue;
       totalDataRows++;
-      if (sampleRows.length < 50) {
+      if (sampleRows.length < 250) {
         sampleRows.add(strRow);
+        sampleRowSheetIndices.add(r);
       }
       if (keyColIdx < strRow.length) {
         final key = strRow[keyColIdx].trim().toUpperCase();
@@ -406,6 +555,7 @@ class ExcelService {
       suggestedTargetColumnLetter:
           targetColIdx != null ? indexToColumnLetter(targetColIdx) : null,
       totalDataRows: totalDataRows,
+      sampleRowSheetIndices: sampleRowSheetIndices,
     );
   }
 
@@ -468,11 +618,14 @@ class ExcelService {
   }
 
   /// Appends a single row of column-letter -> value pairs to the sheet.
+  /// If the sheet is empty or only contains untouched default starter headers
+  /// with no data rows, replaces those headers with [columnHeaders] or [createHeadersIfEmpty].
   Future<int> appendColumnValuesRow({
     required String filePath,
     required String sheetName,
     required Map<String, String> columnValues,
     Map<String, ColumnValueType> columnTypes = const {},
+    Map<String, String> columnHeaders = const {},
     List<String>? createHeadersIfEmpty,
   }) async {
     final file = File(filePath);
@@ -487,15 +640,24 @@ class ExcelService {
             : sheetName);
     final sheet = workbook[resolvedSheet];
 
-    if (sheet.rows.isEmpty &&
-        createHeadersIfEmpty != null &&
-        createHeadersIfEmpty.any((h) => h.trim().isNotEmpty)) {
-      sheet.appendRow(
-        createHeadersIfEmpty.map((h) => TextCellValue(h.trim())).toList(),
-      );
+    final desiredHeaders = <int, String>{};
+    if (columnHeaders.isNotEmpty) {
+      for (final e in columnHeaders.entries) {
+        if (e.value.trim().isNotEmpty) {
+          desiredHeaders[columnLetterToIndex(e.key)] = e.value.trim();
+        }
+      }
+    } else if (createHeadersIfEmpty != null) {
+      for (var i = 0; i < createHeadersIfEmpty.length; i++) {
+        if (createHeadersIfEmpty[i].trim().isNotEmpty) {
+          desiredHeaders[i] = createHeadersIfEmpty[i].trim();
+        }
+      }
     }
 
-    final targetRow = sheet.maxRows;
+    final prep = _prepareHeadersForWrite(sheet, desiredHeaders);
+    final targetRow =
+        prep.replacedStarter ? (prep.headerRowIdx + 1) : sheet.maxRows;
     for (final entry in columnValues.entries) {
       final colIdx = columnLetterToIndex(entry.key);
       final type = columnTypes[entry.key] ?? ColumnValueType.text;
@@ -505,7 +667,11 @@ class ExcelService {
       );
     }
 
-    final outBytes = workbook.save();
+    final outBytes = _saveStyledWorkbook(
+      workbook,
+      targetSheetName: resolvedSheet,
+      targetHeaderRowIdx: prep.headerRowIdx,
+    );
     if (outBytes != null) {
       await file.writeAsBytes(outBytes, flush: true);
     }
@@ -601,8 +767,11 @@ class ExcelService {
       CellIndex.indexByColumnRow(columnIndex: targetCol, rowIndex: targetRow),
       _toCellValue(value, valueType),
     );
-
-    final outBytes = workbook.save();
+    final outBytes = _saveStyledWorkbook(
+      workbook,
+      targetSheetName: resolvedSheet,
+      targetHeaderRowIdx: headerRowIdx,
+    );
     if (outBytes != null) {
       await file.writeAsBytes(outBytes, flush: true);
     }
@@ -645,21 +814,15 @@ class ExcelService {
             : sheetName);
     final sheet = workbook[resolvedSheet];
 
-    // If sheet has no rows at all, seed header row from columnMapping headers.
-    if (sheet.rows.isEmpty && columnMapping.isNotEmpty) {
-      for (final rule in columnMapping.values) {
-        final colIdx = columnLetterToIndex(rule.excelColumnLetter);
-        sheet.updateCell(
-          CellIndex.indexByColumnRow(columnIndex: colIdx, rowIndex: 0),
-          TextCellValue(rule.headerName),
-        );
-      }
-    }
+    final desiredHeaders = <int, String>{
+      for (final rule in columnMapping.values)
+        columnLetterToIndex(rule.excelColumnLetter): rule.headerName,
+    };
+    final prep = _prepareHeadersForWrite(sheet, desiredHeaders);
+    final allRows = prep.allRows;
+    final headerRowIdx = prep.headerRowIdx;
+    final isUntouchedStarter = prep.replacedStarter;
 
-    final allRows = sheet.rows
-        .map((row) => row.map((c) => _cellToString(c?.value)).toList())
-        .toList();
-    final headerRowIdx = allRows.isEmpty ? 0 : _detectHeaderRowIndex(allRows);
     final headers =
         headerRowIdx < allRows.length ? allRows[headerRowIdx] : const <String>[];
     final dataRows = headerRowIdx + 1 < allRows.length
@@ -692,7 +855,7 @@ class ExcelService {
           );
         }
       }
-      targetRow ??= sheet.maxRows;
+      targetRow ??= isUntouchedStarter ? (headerRowIdx + 1 + written) : sheet.maxRows;
 
       for (final entry in columnMapping.entries) {
         final srcIdx = entry.key;
@@ -709,7 +872,11 @@ class ExcelService {
       written++;
     }
 
-    final outBytes = workbook.save();
+    final outBytes = _saveStyledWorkbook(
+      workbook,
+      targetSheetName: resolvedSheet,
+      targetHeaderRowIdx: headerRowIdx,
+    );
     if (outBytes != null) {
       await file.writeAsBytes(outBytes, flush: true);
     }
@@ -744,22 +911,92 @@ class ExcelService {
     return entry;
   }
 
+  /// Directly edits any cell (header or data row) in an `.xlsx` file while
+  /// preserving professional styling, recording undo history, and returning
+  /// the refreshed workbook preview.
+  Future<ExcelWorkbookPreview> updateCellDirect({
+    required String filePath,
+    required String sheetName,
+    required int rowIndex,
+    required int colIndex,
+    required String value,
+    ColumnValueType valueType = ColumnValueType.text,
+  }) async {
+    final file = File(filePath);
+    if (!await file.exists()) {
+      throw FileSystemException('Workbook file not found', filePath);
+    }
+    final prevBytes = await file.readAsBytes();
+    final prevBook = Excel.decodeBytes(prevBytes);
+    final resolvedSheet = prevBook.tables.containsKey(sheetName)
+        ? sheetName
+        : (prevBook.tables.keys.isNotEmpty
+            ? prevBook.tables.keys.first
+            : sheetName);
+    final prevCell = prevBook[resolvedSheet].cell(
+      CellIndex.indexByColumnRow(columnIndex: colIndex, rowIndex: rowIndex),
+    );
+    final prevVal = _cellToString(prevCell.value);
+
+    await _applyRawCell(
+      filePath: filePath,
+      sheetName: resolvedSheet,
+      rowIndex: rowIndex,
+      colIndex: colIndex,
+      value: value,
+      valueType: valueType,
+    );
+
+    _undoStack.add(
+      ExcelUndoEntry(
+        filePath: filePath,
+        sheetName: resolvedSheet,
+        rowIndex: rowIndex,
+        colIndex: colIndex,
+        previousValue: prevVal,
+        newValue: value,
+      ),
+    );
+    _redoStack.clear();
+
+    return inspectWorkbook(filePath, preferredSheet: resolvedSheet);
+  }
+
   Future<void> _applyRawCell({
     required String filePath,
     required String sheetName,
     required int rowIndex,
     required int colIndex,
     required String value,
+    ColumnValueType valueType = ColumnValueType.text,
   }) async {
     final file = File(filePath);
     if (!await file.exists()) return;
     final workbook = Excel.decodeBytes(await file.readAsBytes());
-    final sheet = workbook[sheetName];
+    final resolvedSheet = workbook.tables.containsKey(sheetName)
+        ? sheetName
+        : (workbook.tables.keys.isNotEmpty
+            ? workbook.tables.keys.first
+            : sheetName);
+    final sheet = workbook[resolvedSheet];
+    final inferredType = valueType == ColumnValueType.text &&
+            rowIndex > 0 &&
+            double.tryParse(value.trim()) != null
+        ? ColumnValueType.number
+        : valueType;
     sheet.updateCell(
       CellIndex.indexByColumnRow(columnIndex: colIndex, rowIndex: rowIndex),
-      _toCellValue(value, ColumnValueType.text),
+      _toCellValue(value, inferredType),
     );
-    final out = workbook.save();
+    final styledRows = sheet.rows
+        .map((row) => row.map((c) => _cellToString(c?.value)).toList())
+        .toList();
+    final headerIdx = styledRows.isEmpty ? 0 : _detectHeaderRowIndex(styledRows);
+    final out = _saveStyledWorkbook(
+      workbook,
+      targetSheetName: resolvedSheet,
+      targetHeaderRowIdx: headerIdx,
+    );
     if (out != null) {
       await file.writeAsBytes(out, flush: true);
     }
@@ -855,7 +1092,7 @@ class ExcelService {
         .toList();
   }
 
-  int _detectHeaderRowIndex(List<List<String>> rows) {
+  static int detectHeaderRowIndex(List<List<String>> rows) {
     if (rows.isEmpty) return 0;
     final limit = rows.length < 10 ? rows.length : 10;
     var bestIdx = 0;
@@ -869,7 +1106,7 @@ class ExcelService {
       var score = 0;
       for (final cell in nonEmpty) {
         final l = cell.trim().toLowerCase();
-        if (_isStrongKeyHeader(l)) {
+        if (_isStrongKeyHeaderStatic(l)) {
           score += 4;
         } else if (l.contains('name') ||
             l.contains('item') ||
@@ -902,7 +1139,7 @@ class ExcelService {
     return firstNonEmpty == -1 ? 0 : firstNonEmpty;
   }
 
-  bool _isStrongKeyHeader(String lower) {
+  static bool _isStrongKeyHeaderStatic(String lower) {
     return lower == 'id' ||
         lower.endsWith(' id') ||
         lower.contains('code') ||
@@ -914,6 +1151,11 @@ class ExcelService {
         lower.contains('roll') ||
         lower.contains('key');
   }
+
+  int _detectHeaderRowIndex(List<List<String>> rows) =>
+      detectHeaderRowIndex(rows);
+
+  bool _isStrongKeyHeader(String lower) => _isStrongKeyHeaderStatic(lower);
 
   int _guessKeyColumn(
     List<String> headers, {
@@ -985,8 +1227,11 @@ class ExcelService {
     return null;
   }
 
-  CellValue _toCellValue(String raw, ColumnValueType type) {
+  static CellValue toTypedCellValue(String raw, ColumnValueType type) {
     final trimmed = raw.trim();
+    if (trimmed.startsWith('=') && trimmed.length > 1) {
+      return FormulaCellValue(trimmed.substring(1).trim());
+    }
     if (type == ColumnValueType.number) {
       final asInt = int.tryParse(trimmed);
       if (asInt != null) return IntCellValue(asInt);
@@ -996,7 +1241,7 @@ class ExcelService {
     return TextCellValue(trimmed);
   }
 
-  String _cellToString(CellValue? value) {
+  static String cellValueToString(CellValue? value) {
     return switch (value) {
       TextCellValue() => value.value.toString(),
       IntCellValue() => value.value.toString(),
@@ -1010,8 +1255,247 @@ class ExcelService {
       DateTimeCellValue() =>
         '${value.day.toString().padLeft(2, '0')}-${value.month.toString().padLeft(2, '0')}-${value.year}',
       TimeCellValue() => value.toString(),
-      FormulaCellValue() => value.formula,
+      FormulaCellValue() =>
+        value.formula.trim().startsWith('=') ? value.formula.trim() : '=${value.formula.trim()}',
       _ => value?.toString() ?? '',
     };
+  }
+
+  CellValue _toCellValue(String raw, ColumnValueType type) =>
+      toTypedCellValue(raw, type);
+
+  String _cellToString(CellValue? value) => cellValueToString(value);
+
+  /// Replaces untouched default starter headers (or seeds empty sheets)
+  /// with [desiredHeadersByCol] so the output Excel displays the user's chosen headers.
+  ({List<List<String>> allRows, int headerRowIdx, bool replacedStarter})
+      _prepareHeadersForWrite(
+    Sheet sheet,
+    Map<int, String> desiredHeadersByCol,
+  ) {
+    var allRows = sheet.rows
+        .map((row) => row.map((c) => _cellToString(c?.value)).toList())
+        .toList();
+    var headerRowIdx = allRows.isEmpty ? 0 : _detectHeaderRowIndex(allRows);
+    final hasNoExistingData = headerRowIdx + 1 >= allRows.length ||
+        allRows
+            .sublist(headerRowIdx + 1)
+            .every((r) => r.every((c) => c.trim().isEmpty));
+    final isUntouchedStarter = allRows.isNotEmpty &&
+        hasNoExistingData &&
+        _matchesStarterHeaders(allRows[headerRowIdx]);
+
+    if ((sheet.rows.isEmpty || isUntouchedStarter) &&
+        desiredHeadersByCol.isNotEmpty) {
+      final targetHeaderRow = isUntouchedStarter ? headerRowIdx : 0;
+      if (isUntouchedStarter) {
+        for (var c = 0; c < allRows[targetHeaderRow].length; c++) {
+          sheet.updateCell(
+            CellIndex.indexByColumnRow(
+              columnIndex: c,
+              rowIndex: targetHeaderRow,
+            ),
+            TextCellValue(''),
+          );
+        }
+      }
+      for (final entry in desiredHeadersByCol.entries) {
+        sheet.updateCell(
+          CellIndex.indexByColumnRow(
+            columnIndex: entry.key,
+            rowIndex: targetHeaderRow,
+          ),
+          TextCellValue(entry.value),
+        );
+      }
+      allRows = sheet.rows
+          .map((row) => row.map((c) => _cellToString(c?.value)).toList())
+          .toList();
+      headerRowIdx = allRows.isEmpty ? 0 : _detectHeaderRowIndex(allRows);
+    }
+
+    return (
+      allRows: allRows,
+      headerRowIdx: headerRowIdx,
+      replacedStarter: isUntouchedStarter,
+    );
+  }
+
+  bool _matchesStarterHeaders(List<String> row) {
+    final nonEmpty = row.map((c) => c.trim()).where((c) => c.isNotEmpty).toList();
+    if (nonEmpty.length != defaultStarterHeaders.length) return false;
+    for (var i = 0; i < defaultStarterHeaders.length; i++) {
+      if (nonEmpty[i].toLowerCase() != defaultStarterHeaders[i].toLowerCase()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Rebuilds into a fresh [Excel] instance so `excel: ^4.0.6` writes clean
+  /// bold fonts, header fills, borders, and alignment on repeated saves of
+  /// decoded workbooks instead of silently falling back to `fontId=0`/`fillId=0`.
+  List<int>? saveStyledWorkbook(
+    Excel source, {
+    required String targetSheetName,
+    int targetHeaderRowIdx = 0,
+  }) =>
+      _saveStyledWorkbook(
+        source,
+        targetSheetName: targetSheetName,
+        targetHeaderRowIdx: targetHeaderRowIdx,
+      );
+
+  List<int>? _saveStyledWorkbook(
+    Excel source, {
+    required String targetSheetName,
+    required int targetHeaderRowIdx,
+  }) {
+    final fresh = Excel.createExcel();
+    final sheetNames = source.tables.keys.toList();
+    if (sheetNames.isNotEmpty) {
+      final defaultSheet = fresh.getDefaultSheet();
+      if (defaultSheet != null && !sheetNames.contains(defaultSheet)) {
+        fresh.rename(defaultSheet, sheetNames.first);
+      }
+      for (final name in sheetNames) {
+        final srcSheet = source.tables[name];
+        final dstSheet = fresh[name];
+        if (srcSheet == null) continue;
+        for (var r = 0; r < srcSheet.rows.length; r++) {
+          final row = srcSheet.rows[r];
+          for (var c = 0; c < row.length; c++) {
+            final val = row[c]?.value;
+            if (val != null) {
+              dstSheet.updateCell(
+                CellIndex.indexByColumnRow(columnIndex: c, rowIndex: r),
+                val,
+              );
+            }
+          }
+        }
+        final rowsAsText = dstSheet.rows
+            .map((row) => row.map((c) => _cellToString(c?.value)).toList())
+            .toList();
+        final hIdx = name == targetSheetName
+            ? targetHeaderRowIdx
+            : (rowsAsText.isEmpty ? 0 : _detectHeaderRowIndex(rowsAsText));
+        _applyProfessionalSheetStyle(dstSheet, headerRowIdx: hIdx);
+      }
+    }
+    return fresh.save();
+  }
+
+  /// Applies bold colored headers, thin cell borders, balanced alignment,
+  /// subtle zebra striping, row heights, and fitted column widths across active cells.
+  void _applyProfessionalSheetStyle(Sheet sheet, {int headerRowIdx = 0}) {
+    final maxRow = sheet.maxRows;
+    if (maxRow <= 0) return;
+
+    var activeColCount = 0;
+    final colMaxChars = <int, int>{};
+
+    for (var r = 0; r < maxRow; r++) {
+      if (r >= sheet.rows.length) continue;
+      final row = sheet.rows[r];
+      for (var c = 0; c < row.length; c++) {
+        final txt = _cellToString(row[c]?.value).trim();
+        if (txt.isEmpty) continue;
+        if (c + 1 > activeColCount) activeColCount = c + 1;
+        final prev = colMaxChars[c] ?? 0;
+        if (txt.length > prev) colMaxChars[c] = txt.length;
+      }
+    }
+    if (activeColCount == 0) return;
+
+    final thinBorder = Border(
+      borderStyle: BorderStyle.Thin,
+      borderColorHex: ExcelColor.fromHexString('#CBD5E1'),
+    );
+    final headerBottomBorder = Border(
+      borderStyle: BorderStyle.Medium,
+      borderColorHex: ExcelColor.fromHexString('#1E3A8A'),
+    );
+
+    final headerStyle = CellStyle(
+      bold: true,
+      fontSize: 11,
+      fontColorHex: ExcelColor.fromHexString('#FFFFFF'),
+      backgroundColorHex: ExcelColor.fromHexString('#1D4ED8'),
+      horizontalAlign: HorizontalAlign.Center,
+      verticalAlign: VerticalAlign.Center,
+      leftBorder: thinBorder,
+      rightBorder: thinBorder,
+      topBorder: thinBorder,
+      bottomBorder: headerBottomBorder,
+    );
+
+    CellStyle makeDataStyle({
+      required String bgHex,
+      required HorizontalAlign align,
+    }) {
+      return CellStyle(
+        fontSize: 10,
+        fontColorHex: ExcelColor.fromHexString('#0F172A'),
+        backgroundColorHex: ExcelColor.fromHexString(bgHex),
+        horizontalAlign: align,
+        verticalAlign: VerticalAlign.Center,
+        leftBorder: thinBorder,
+        rightBorder: thinBorder,
+        topBorder: thinBorder,
+        bottomBorder: thinBorder,
+      );
+    }
+
+    final evenLeft = makeDataStyle(bgHex: '#FFFFFF', align: HorizontalAlign.Left);
+    final evenRight = makeDataStyle(bgHex: '#FFFFFF', align: HorizontalAlign.Right);
+    final oddLeft = makeDataStyle(bgHex: '#F8FAFC', align: HorizontalAlign.Left);
+    final oddRight = makeDataStyle(bgHex: '#F8FAFC', align: HorizontalAlign.Right);
+
+    var dataVisualIdx = 0;
+    for (var r = headerRowIdx; r < maxRow; r++) {
+      final rowValues = List<CellValue?>.generate(
+        activeColCount,
+        (c) => sheet
+            .cell(CellIndex.indexByColumnRow(columnIndex: c, rowIndex: r))
+            .value,
+      );
+      final hasContent =
+          rowValues.any((v) => _cellToString(v).trim().isNotEmpty);
+      if (r != headerRowIdx && !hasContent) continue;
+
+      if (r == headerRowIdx) {
+        sheet.setRowHeight(r, 26);
+        for (var c = 0; c < activeColCount; c++) {
+          sheet.updateCell(
+            CellIndex.indexByColumnRow(columnIndex: c, rowIndex: r),
+            rowValues[c] ?? TextCellValue(''),
+            cellStyle: headerStyle,
+          );
+        }
+      } else {
+        sheet.setRowHeight(r, 21);
+        final isEven = dataVisualIdx % 2 == 0;
+        dataVisualIdx++;
+        for (var c = 0; c < activeColCount; c++) {
+          final val = rowValues[c];
+          final isNum = val is IntCellValue || val is DoubleCellValue;
+          final style = isEven
+              ? (isNum ? evenRight : evenLeft)
+              : (isNum ? oddRight : oddLeft);
+          sheet.updateCell(
+            CellIndex.indexByColumnRow(columnIndex: c, rowIndex: r),
+            val ?? TextCellValue(''),
+            cellStyle: style,
+          );
+        }
+      }
+    }
+
+    for (var c = 0; c < activeColCount; c++) {
+      final maxChars = colMaxChars[c] ?? 10;
+      final width = (maxChars + 5).clamp(14, 42).toDouble();
+      sheet.setColumnWidth(c, width);
+    }
   }
 }

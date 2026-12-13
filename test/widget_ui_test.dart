@@ -208,6 +208,95 @@ void main() {
     expect(find.text('Convert & Save to Sheet'), findsOneWidget);
   });
 
+  testWidgets('ScanToSheetPopup lets user pick only Reg & Mark from 6 detected fields and table columns',
+      (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    // 1. Key-value / Text scan with 6 fields -> pick only Reg and Mark
+    const studentOcr = OcrRecognitionResult(
+      rawText: 'Name: Arun\nReg: 21CS101\nSection: A\nYear: III\nCollege: ABC\nMark: 94',
+      filteredValue: '94',
+      detectedKey: '21CS101',
+      extractedLines: ['Name: Arun', 'Reg: 21CS101', 'Section: A', 'Year: III', 'College: ABC', 'Mark: 94'],
+      extractedKeyValues: {
+        'Name': 'Arun',
+        'Reg': '21CS101',
+        'Section': 'A',
+        'Year': 'III',
+        'College': 'ABC',
+        'Mark': '94',
+      },
+      digitConfidences: [],
+      overallConfidence: 0.95,
+    );
+
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: SmartMarkScanApp(
+          homeOverride: Scaffold(
+            body: ScanToSheetPopup(ocrResult: studentOcr),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Choose Fields to Save (6/6)'), findsOneWidget);
+    // Deselect Name, Section, Year, College (columns compact dynamically after each tap)
+    for (final chipPrefix in ['Name: Arun', 'Section: A', 'Year: III', 'College: ABC']) {
+      final chip = find.textContaining(chipPrefix).first;
+      await tester.ensureVisible(chip);
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+    }
+
+    expect(find.text('Choose Fields to Save (2/6)'), findsOneWidget);
+    expect(find.text('Reg: 21CS101 → Col A'), findsOneWidget);
+    expect(find.text('Mark: 94 → Col B'), findsOneWidget);
+
+    // 2. Table scan with 6 columns -> pick only Reg and Mark
+    const studentTable = DetectedTableGrid(
+      rowDividers: [0.1, 0.5, 0.9],
+      colDividers: [0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95],
+      detectedHeaders: ['Name', 'Reg', 'Section', 'Year', 'College', 'Mark'],
+      cells: [
+        ['Arun', '21CS101', 'A', 'III', 'ABC', '94'],
+      ],
+      cellConfidences: [
+        [0.95, 0.95, 0.95, 0.95, 0.95, 0.95],
+      ],
+    );
+
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: SmartMarkScanApp(
+          homeOverride: Scaffold(
+            body: ScanToSheetPopup(
+              key: ValueKey('student-table-popup'),
+              tableGrid: studentTable,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Choose Columns (6/6)'), findsOneWidget);
+    for (final colName in ['Name →', 'Section →', 'Year →', 'College →']) {
+      final chip = find.textContaining(colName).first;
+      await tester.ensureVisible(chip);
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+    }
+
+    expect(find.text('Choose Columns (2/6)'), findsOneWidget);
+    expect(find.text('Reg → Col A'), findsOneWidget);
+    expect(find.text('Mark → Col B'), findsOneWidget);
+    expect(find.text('21CS101  •  94'), findsOneWidget);
+  });
+
   for (final entry in <String, Widget>{
     'HomeScreen': const HomeScreen(),
     'ScanScreen': const ScanScreen(),
@@ -310,8 +399,29 @@ void main() {
 
     expect(find.text('Expenses.xlsx'), findsOneWidget);
     expect(find.text('INV-101'), findsOneWidget);
+    expect(find.text('Add Row'), findsOneWidget);
+    expect(find.text('Pick Cols → New Excel'), findsOneWidget);
     expect(find.text('Convert to Google Sheet (Drive)'), findsOneWidget);
     expect(find.text('Share .xlsx'), findsOneWidget);
+
+    await tester.tap(find.text('Pick Cols → New Excel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Create New Excel (Pick Columns)'), findsOneWidget);
+    expect(find.text('Create New Excel (3 cols)'), findsOneWidget);
+
+    await tester.tap(find.text('Clear'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilterChip, 'A • ID'));
+    await tester.tap(find.widgetWithText(FilterChip, 'C • Amount'));
+    await tester.pumpAndSettle();
+    expect(find.text('Create New Excel (2 cols)'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.close_rounded).last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('INV-101'));
+    await tester.pumpAndSettle();
+    expect(find.text('Edit ID (Row 1)'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

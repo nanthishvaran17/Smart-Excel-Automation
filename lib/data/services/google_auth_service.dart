@@ -411,7 +411,10 @@ class GoogleAuthService {
     final filterParts = <String>[
       'trashed = false',
       "(mimeType = 'application/vnd.google-apps.spreadsheet' "
-          "or mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')",
+          "or mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' "
+          "or mimeType = 'text/csv' "
+          "or name contains '.xlsx' "
+          "or name contains '.csv')",
     ];
     final cleanQ = searchQuery?.trim().replaceAll("'", "\\'");
     if (cleanQ != null && cleanQ.isNotEmpty) {
@@ -422,7 +425,9 @@ class GoogleAuthService {
       'q': filterParts.join(' and '),
       'fields': 'files(id,name,mimeType,modifiedTime)',
       'orderBy': 'modifiedTime desc',
-      'pageSize': '30',
+      'pageSize': '50',
+      'supportsAllDrives': 'true',
+      'includeItemsFromAllDrives': 'true',
     });
 
     for (var attempt = 0; attempt < 2; attempt++) {
@@ -487,8 +492,12 @@ class GoogleAuthService {
         ? _buildDriveUri('/drive/v3/files/${file.id}/export', {
             'mimeType':
                 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'supportsAllDrives': 'true',
           })
-        : _buildDriveUri('/drive/v3/files/${file.id}', {'alt': 'media'});
+        : _buildDriveUri('/drive/v3/files/${file.id}', {
+            'alt': 'media',
+            'supportsAllDrives': 'true',
+          });
 
     for (var attempt = 0; attempt < 2; attempt++) {
       final client = _httpClientFactory()
@@ -560,7 +569,10 @@ class GoogleAuthService {
             existingDriveFileId.isNotEmpty) {
           final patchUri = _buildDriveUri(
             '/upload/drive/v3/files/$existingDriveFileId',
-            {'uploadType': 'media'},
+            {
+              'uploadType': 'media',
+              'supportsAllDrives': 'true',
+            },
           );
           final req = await client.patchUrl(patchUri);
           req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
@@ -619,7 +631,10 @@ class GoogleAuthService {
 
         final postUri = _buildDriveUri(
           '/upload/drive/v3/files',
-          {'uploadType': 'multipart'},
+          {
+            'uploadType': 'multipart',
+            'supportsAllDrives': 'true',
+          },
         );
         final req = await client.postUrl(postUri);
         req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');

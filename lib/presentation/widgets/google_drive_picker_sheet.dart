@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
+import '../../core/widgets/top_pull_down_drawer.dart';
 import '../../data/services/google_auth_service.dart';
 import '../../data/services/google_sheets_service.dart';
 import '../providers/app_providers.dart';
@@ -13,10 +14,8 @@ Future<GoogleSheetConnectOutcome?> showGoogleDrivePickerSheet(
   BuildContext context,
   WidgetRef ref,
 ) {
-  return showModalBottomSheet<GoogleSheetConnectOutcome?>(
+  return showMobileBottomSheet<GoogleSheetConnectOutcome?>(
     context: context,
-    isScrollControlled: true,
-    showDragHandle: true,
     builder: (_) => const _GoogleDrivePickerSheet(),
   );
 }
@@ -397,38 +396,7 @@ class _GoogleDrivePickerSheetState
             ],
           ],
           const SizedBox(height: 8),
-          ExpansionTile(
-            key: ValueKey('oauth_setup_$_needsConfig'),
-            initiallyExpanded: _needsConfig,
-            tilePadding: EdgeInsets.zero,
-            title: Text(
-              'Android OAuth Web Client ID (Setup)',
-              style: Theme.of(context).textTheme.titleSmall,
-            ),
-            subtitle: Text(
-              'Required on Android unless google-services.json is bundled',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            children: [
-              TextField(
-                controller: _webClientCtrl,
-                decoration: const InputDecoration(
-                  isDense: true,
-                  labelText: 'Web OAuth Client ID (serverClientId)',
-                  hintText: '123456-abc.apps.googleusercontent.com',
-                ),
-              ),
-              const SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerRight,
-                child: FilledButton.tonalIcon(
-                  onPressed: _loading ? null : _saveWebClientId,
-                  icon: const Icon(Icons.save_outlined, size: 18),
-                  label: const Text('Save Client ID'),
-                ),
-              ),
-            ],
-          ),
+          if (_needsConfig) _buildOAuthSetupTile(context),
           if (_error != null) ...[
             const SizedBox(height: 10),
             SmartCard(
@@ -501,26 +469,69 @@ class _GoogleDrivePickerSheetState
                           children: [
                             Text(
                               f.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
                             Text(
                               f.isGoogleSpreadsheet
-                                  ? 'Google Sheet (Live Sync + Offline Mirror)'
-                                  : 'Excel Workbook (.xlsx in Drive)',
+                                  ? 'Google Sheet (Tap to Open & Edit)'
+                                  : 'Excel Workbook (Tap to Open & Edit)',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ],
                         ),
                       ),
-                      const Icon(Icons.cloud_download_outlined),
+                      const Icon(Icons.open_in_new_rounded, size: 20),
                     ],
                   ),
                 ),
               ),
             ),
           ],
+          if (!_needsConfig) ...[
+            const SizedBox(height: 8),
+            _buildOAuthSetupTile(context),
+          ],
         ],
       ),
+    );
+  }
+
+  Widget _buildOAuthSetupTile(BuildContext context) {
+    return ExpansionTile(
+      key: ValueKey('oauth_setup_$_needsConfig'),
+      initiallyExpanded: _needsConfig,
+      tilePadding: EdgeInsets.zero,
+      title: Text(
+        'Android OAuth Web Client ID (Setup)',
+        style: Theme.of(context).textTheme.titleSmall,
+      ),
+      subtitle: Text(
+        'Optional developer override (already configured)',
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+      children: [
+        TextField(
+          controller: _webClientCtrl,
+          decoration: const InputDecoration(
+            isDense: true,
+            labelText: 'Web OAuth Client ID (serverClientId)',
+            hintText: '123456-abc.apps.googleusercontent.com',
+          ),
+        ),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerRight,
+          child: FilledButton.tonalIcon(
+            onPressed: _loading ? null : _saveWebClientId,
+            icon: const Icon(Icons.save_outlined, size: 18),
+            label: const Text('Save Client ID'),
+          ),
+        ),
+      ],
     );
   }
 }

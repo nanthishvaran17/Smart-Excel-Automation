@@ -284,25 +284,54 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
             onPressed: canEdit ? _addNextPageRows : null,
             icon: const Icon(Icons.post_add_rounded),
           ),
-          PopupMenuButton<String>(
-            onSelected: (val) {
-              if (val == 'template') _saveTemplate();
+          IconButton(
+            tooltip: 'More Options',
+            icon: const Icon(Icons.more_horiz_rounded),
+            onPressed: () async {
+              final val = await showMobileBottomSheet<String>(
+                context: context,
+                builder: (ctx) => Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppTheme.s16,
+                    AppTheme.s8,
+                    AppTheme.s16,
+                    AppTheme.s24,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Table Options',
+                        style: Theme.of(ctx).textTheme.titleLarge,
+                      ),
+                      const SizedBox(height: AppTheme.s8),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.bookmark_add_outlined),
+                        title: const Text('Save Table Template'),
+                        onTap: () => Navigator.pop(ctx, 'template'),
+                      ),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.admin_panel_settings_outlined),
+                        title: const Text('Sheet Access & Ownership'),
+                        onTap: () => Navigator.pop(ctx, 'access'),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+              if (!context.mounted || val == null) return;
+              if (val == 'template') await _saveTemplate();
               if (val == 'access') showSheetAccessDialog(context, ref);
             },
-            itemBuilder: (_) => const [
-              PopupMenuItem(
-                value: 'template',
-                child: Text('Save Table Template'),
-              ),
-              PopupMenuItem(
-                value: 'access',
-                child: Text('Sheet Access'),
-              ),
-            ],
           ),
         ],
       ),
-      body: ListView(
+      body: SafeArea(
+        top: false,
+        child: ListView(
         padding: const EdgeInsets.all(AppTheme.s16),
         children: [
           if (!canEdit && policy != null) ...[
@@ -685,6 +714,7 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
             ),
           ),
         ],
+        ),
       ),
     );
   }

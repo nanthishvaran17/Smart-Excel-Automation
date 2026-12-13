@@ -1,0 +1,1657 @@
+import 'dart:io';
+
+import 'package:csv/csv.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+
+import '../../core/theme/app_theme.dart';
+import '../../core/widgets/common_cards.dart';
+import '../../core/widgets/top_pull_down_drawer.dart';
+import '../../data/services/excel_automation_service.dart';
+import '../../data/services/excel_service.dart';
+import '../providers/app_providers.dart';
+
+String _colLabel(ExcelWorkbookPreview preview, int idx) {
+  final ltr = ExcelService.indexToColumnLetter(idx);
+  final h = idx < preview.headers.length ? preview.headers[idx].trim() : '';
+  return h.isEmpty ? 'Col $ltr' : '$ltr • $h';
+}
+
+int _effectiveColCount(ExcelWorkbookPreview preview) {
+  if (preview.headers.isNotEmpty) return preview.headers.length;
+  if (preview.sampleRows.isNotEmpty) return preview.sampleRows.first.length;
+  return 0;
+}
+
+// -----------------------------------------------------------------------------
+// #1 Auto-Formula & Calculated Column Sheet
+// -----------------------------------------------------------------------------
+
+Future<ExcelWorkbookPreview?> showFormulaToolsSheet(
+  BuildContext context,
+  WidgetRef ref,
+  ExcelWorkbookPreview preview,
+) {
+  final colCount = _effectiveColCount(preview);
+  if (colCount == 0) return Future.value(null);
+
+  final autoSvc = ref.read(excelAutomationServiceProvider);
+  final summaries = autoSvc.computeColumnSummaries(preview);
+  final selectedNumericCols = <int>{
+    for (final s in summaries)
+      if (s.hasNumericData) s.colIndex,
+  };
+  if (selectedNumericCols.isEmpty && colCount > 1) {
+    selectedNumericCols.add(colCount - 1);
+  }
+
+  var tab = 0;
+  var summaryKind = FormulaSummaryKind.sum;
+  var calcOp = CalculatedColumnFormula.multiply;
+  var colA = summaries.indexWhere((s) => s.hasNumericData);
+  if (colA == -1) colA = 0;
+  var colB = (colA + 1 < colCount) ? colA + 1 : 0;
+  final newHeaderCtrl = TextEditingController(text: 'Calculated');
+  final gstCtrl = TextEditingController(text: '18');
+  var busy = false;
+
+  return showMobileBottomSheet<ExcelWorkbookPreview?>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setS) => ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.82),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s8,
+            AppTheme.s16,
+            AppTheme.s24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.functions_rounded, color: AppTheme.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Excel Formulas & Auto-Sum',
+                      style: Theme.of(ctx).textTheme.titleLarge,
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: busy ? null : () => Navigator.pop(ctx),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<int>(
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(value: 0, label: Text('Total Row')),
+                    ButtonSegment(value: 1, label: Text('Calc Column')),
+                  ],
+                  selected: {tab},
+                  onSelectionChanged: busy
+                      ? null
+                      : (v) => setS(() {
+                            tab = v.first;
+                          }),
+                ),
+              ),
+              const SizedBox(height: 12),
+              if (tab == 0) ...[
+                Text(
+                  'Formula Function',
+                  style: Theme.of(ctx).textTheme.titleSmall,
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: FormulaSummaryKind.values
+                      .map(
+                        (k) => ChoiceChip(
+                          label: Text('=${k.excelFunction}(...)'),
+                          selected: summaryKind == k,
+                          onSelected: busy
+                              ? null
+                              : (_) => setS(() => summaryKind = k),
+                        ),
+                      )
+                      .toList(),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Apply To Columns',
+                  style: Theme.of(ctx).textTheme.titleSmall,
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: List.generate(colCount, (c) {
+                    return FilterChip(
+                      label: Text(_colLabel(preview, c)),
+                      selected: selectedNumericCols.contains(c),
+                      onSelected: busy
+                          ? null
+                          : (v) => setS(() {
+                                if (v) {
+                                  selectedNumericCols.add(c);
+                                } else {
+                                  selectedNumericCols.remove(c);
+                                }
+                              }),
+                    );
+                  }),
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: busy || selectedNumericCols.isEmpty
+                        ? null
+                        : () async {
+                            setS(() => busy = true);
+                            try {
+                              final updated = await ref
+                                  .read(workspaceProvider.notifier)
+                                  .applyFormulaTotalRow(
+                                    numericColumnIndices:
+                                        selectedNumericCols.toList()..sort(),
+                                    kind: summaryKind,
+                                  );
+                              if (ctx.mounted) Navigator.pop(ctx, updated);
+                            } catch (e) {
+                              setS(() => busy = false);
+                              if (ctx.mounted) {
+                                ScaffoldMessenger.of(ctx).showSnackBar(
+                                  SnackBar(
+                                    backgroundColor: AppTheme.danger,
+                                    content: Text('$e'),
+                                  ),
+                                );
+                              }
+                            }
+                          },
+                    icon: const Icon(Icons.calculate_outlined),
+                    label: Text(
+                      busy
+                          ? 'Applying...'
+                          : 'Append =${summaryKind.excelFunction} Row',
+                    ),
+                  ),
+                ),
+              ] else ...[
+                TextField(
+                  controller: newHeaderCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'New Column Header (e.g. Amount, GST, Balance)',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: CalculatedColumnFormula.values
+                      .map(
+                        (op) => ChoiceChip(
+                          label: Text(op.label),
+                          selected: calcOp == op,
+                          onSelected: busy ? null : (_) => setS(() => calcOp = op),
+                        ),
+                      )
+                      .toList(),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<int>(
+                  initialValue: colA,
+                  decoration: const InputDecoration(labelText: 'Column A'),
+                  items: List.generate(
+                    colCount,
+                    (i) => DropdownMenuItem(
+                      value: i,
+                      child: Text(_colLabel(preview, i)),
+                    ),
+                  ),
+                  onChanged: busy ? null : (v) => setS(() => colA = v ?? 0),
+                ),
+                const SizedBox(height: 10),
+                if (calcOp == CalculatedColumnFormula.gstPercent)
+                  TextField(
+                    controller: gstCtrl,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Tax / GST % (e.g. 18)',
+                    ),
+                  )
+                else
+                  DropdownButtonFormField<int>(
+                    initialValue: colB,
+                    decoration: const InputDecoration(labelText: 'Column B'),
+                    items: List.generate(
+                      colCount,
+                      (i) => DropdownMenuItem(
+                        value: i,
+                        child: Text(_colLabel(preview, i)),
+                      ),
+                    ),
+                    onChanged: busy ? null : (v) => setS(() => colB = v ?? 0),
+                  ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            setS(() => busy = true);
+                            try {
+                              final rate = double.tryParse(gstCtrl.text.trim()) ?? 18;
+                              final updated = await ref
+                                  .read(workspaceProvider.notifier)
+                                  .addCalculatedFormulaColumn(
+                                    newColumnHeader: newHeaderCtrl.text,
+                                    operation: calcOp,
+                                    colAIndex: colA,
+                                    colBIndex: colB,
+                                    taxPercent: rate,
+                                  );
+                              if (ctx.mounted) Navigator.pop(ctx, updated);
+                            } catch (e) {
+                              setS(() => busy = false);
+                              if (ctx.mounted) {
+                                ScaffoldMessenger.of(ctx).showSnackBar(
+                                  SnackBar(
+                                    backgroundColor: AppTheme.danger,
+                                    content: Text('$e'),
+                                  ),
+                                );
+                              }
+                            }
+                          },
+                    icon: const Icon(Icons.add_chart_rounded),
+                    label: Text(busy ? 'Adding...' : 'Add Formula Column'),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    ),
+  ).whenComplete(() {
+    newHeaderCtrl.dispose();
+    gstCtrl.dispose();
+  });
+}
+
+// -----------------------------------------------------------------------------
+// #2 Magic Clean (Deduplicate, Trim, Dates, Currency, Split)
+// -----------------------------------------------------------------------------
+
+Future<MagicCleanResult?> showMagicCleanSheet(
+  BuildContext context,
+  WidgetRef ref,
+  ExcelWorkbookPreview preview,
+) {
+  final colCount = _effectiveColCount(preview);
+  var removeDupes = true;
+  var trimSpaces = true;
+  var normDates = true;
+  var cleanNumbers = true;
+  var caseMode = CleanTextCase.none;
+  int? splitCol;
+  final splitDelimCtrl = TextEditingController(text: '-');
+  var busy = false;
+
+  return showMobileBottomSheet<MagicCleanResult?>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setS) => ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.84),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s8,
+            AppTheme.s16,
+            AppTheme.s24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.cleaning_services_rounded, color: AppTheme.accent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Magic Clean & Deduplicate',
+                      style: Theme.of(ctx).textTheme.titleLarge,
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: busy ? null : () => Navigator.pop(ctx),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Remove Duplicate Rows'),
+                subtitle: const Text('Keep first occurrence, drop exact repeats'),
+                value: removeDupes,
+                onChanged: busy ? null : (v) => setS(() => removeDupes = v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Trim Extra Spaces'),
+                value: trimSpaces,
+                onChanged: busy ? null : (v) => setS(() => trimSpaces = v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Standardize Dates (YYYY-MM-DD)'),
+                value: normDates,
+                onChanged: busy ? null : (v) => setS(() => normDates = v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Strip ₹ / \$ / Commas in Numbers'),
+                value: cleanNumbers,
+                onChanged: busy ? null : (v) => setS(() => cleanNumbers = v),
+              ),
+              const SizedBox(height: 6),
+              Text('Text Case', style: Theme.of(ctx).textTheme.titleSmall),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                children: CleanTextCase.values
+                    .map(
+                      (c) => ChoiceChip(
+                        label: Text(c.label),
+                        selected: caseMode == c,
+                        onSelected: busy ? null : (_) => setS(() => caseMode = c),
+                      ),
+                    )
+                    .toList(),
+              ),
+              if (colCount > 0) ...[
+                const SizedBox(height: 12),
+                DropdownButtonFormField<int?>(
+                  initialValue: splitCol,
+                  decoration: const InputDecoration(
+                    labelText: 'Optional: Split Column Into 2',
+                  ),
+                  items: [
+                    const DropdownMenuItem<int?>(
+                      value: null,
+                      child: Text('Do not split'),
+                    ),
+                    ...List.generate(
+                      colCount,
+                      (i) => DropdownMenuItem<int?>(
+                        value: i,
+                        child: Text(_colLabel(preview, i)),
+                      ),
+                    ),
+                  ],
+                  onChanged: busy ? null : (v) => setS(() => splitCol = v),
+                ),
+                if (splitCol != null) ...[
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: splitDelimCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Split Delimiter (e.g. -, :, ,)',
+                    ),
+                  ),
+                ],
+              ],
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          setS(() => busy = true);
+                          try {
+                            final res = await ref
+                                .read(workspaceProvider.notifier)
+                                .runMagicClean(
+                                  removeDuplicates: removeDupes,
+                                  trimWhitespace: trimSpaces,
+                                  caseMode: caseMode,
+                                  normalizeDatesIso: normDates,
+                                  stripCurrencyFromNumbers: cleanNumbers,
+                                  splitColumnIndex: splitCol,
+                                  splitDelimiter: splitDelimCtrl.text,
+                                );
+                            if (ctx.mounted) Navigator.pop(ctx, res);
+                          } catch (e) {
+                            setS(() => busy = false);
+                            if (ctx.mounted) {
+                              ScaffoldMessenger.of(ctx).showSnackBar(
+                                SnackBar(
+                                  backgroundColor: AppTheme.danger,
+                                  content: Text('$e'),
+                                ),
+                              );
+                            }
+                          }
+                        },
+                  icon: const Icon(Icons.auto_fix_high_rounded),
+                  label: Text(busy ? 'Cleaning...' : 'Clean Sheet Now'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  ).whenComplete(splitDelimCtrl.dispose);
+}
+
+// -----------------------------------------------------------------------------
+// #6 Bulk Column Fill & Find/Replace
+// -----------------------------------------------------------------------------
+
+Future<({int affectedCells, ExcelWorkbookPreview preview})?>
+    showBulkFillAndReplaceSheet(
+  BuildContext context,
+  WidgetRef ref,
+  ExcelWorkbookPreview preview,
+) {
+  final colCount = _effectiveColCount(preview);
+  if (colCount == 0) return Future.value(null);
+
+  var colIdx = 0;
+  var action = BulkColumnAction.fillTodayDate;
+  final fillCtrl = TextEditingController();
+  final findCtrl = TextEditingController();
+  final replaceCtrl = TextEditingController();
+  var busy = false;
+
+  return showMobileBottomSheet<
+      ({int affectedCells, ExcelWorkbookPreview preview})?>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setS) => SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.format_color_fill_rounded, color: AppTheme.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Bulk Fill & Find/Replace',
+                    style: Theme.of(ctx).textTheme.titleLarge,
+                  ),
+                ),
+                IconButton(
+                  onPressed: busy ? null : () => Navigator.pop(ctx),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            DropdownButtonFormField<int>(
+              initialValue: colIdx,
+              decoration: const InputDecoration(labelText: 'Target Column'),
+              items: List.generate(
+                colCount,
+                (i) => DropdownMenuItem(
+                  value: i,
+                  child: Text(_colLabel(preview, i)),
+                ),
+              ),
+              onChanged: busy ? null : (v) => setS(() => colIdx = v ?? 0),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: BulkColumnAction.values
+                  .map(
+                    (a) => ChoiceChip(
+                      label: Text(a.label),
+                      selected: action == a,
+                      onSelected: busy ? null : (_) => setS(() => action = a),
+                    ),
+                  )
+                  .toList(),
+            ),
+            const SizedBox(height: 12),
+            if (action == BulkColumnAction.fillBlanks)
+              TextField(
+                controller: fillCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Value to fill into blank cells (e.g. Paid, N/A)',
+                ),
+              ),
+            if (action == BulkColumnAction.findAndReplace) ...[
+              TextField(
+                controller: findCtrl,
+                decoration: const InputDecoration(labelText: 'Find text'),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: replaceCtrl,
+                decoration: const InputDecoration(labelText: 'Replace with'),
+              ),
+            ],
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        setS(() => busy = true);
+                        try {
+                          final res = await ref
+                              .read(workspaceProvider.notifier)
+                              .runBulkColumnTransform(
+                                columnIndex: colIdx,
+                                action: action,
+                                fillValue: fillCtrl.text,
+                                findText: findCtrl.text,
+                                replaceText: replaceCtrl.text,
+                              );
+                          if (ctx.mounted) Navigator.pop(ctx, res);
+                        } catch (e) {
+                          setS(() => busy = false);
+                          if (ctx.mounted) {
+                            ScaffoldMessenger.of(ctx).showSnackBar(
+                              SnackBar(
+                                backgroundColor: AppTheme.danger,
+                                content: Text('$e'),
+                              ),
+                            );
+                          }
+                        }
+                      },
+                icon: const Icon(Icons.done_all_rounded),
+                label: Text(busy ? 'Applying...' : 'Apply to Column'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  ).whenComplete(() {
+    fillCtrl.dispose();
+    findCtrl.dispose();
+    replaceCtrl.dispose();
+  });
+}
+
+// -----------------------------------------------------------------------------
+// #9 Instant Mobile Pivot & Summary Tab
+// -----------------------------------------------------------------------------
+
+Future<ExcelWorkbookPreview?> showPivotInsightsSheet(
+  BuildContext context,
+  WidgetRef ref,
+  ExcelWorkbookPreview preview,
+) {
+  final colCount = _effectiveColCount(preview);
+  if (colCount == 0) return Future.value(null);
+
+  final autoSvc = ref.read(excelAutomationServiceProvider);
+  final summaries = autoSvc.computeColumnSummaries(preview);
+  var groupCol = summaries.indexWhere((s) => !s.hasNumericData);
+  if (groupCol == -1) groupCol = 0;
+  var valCol = summaries.indexWhere((s) => s.hasNumericData);
+  if (valCol == -1) valCol = colCount > 1 ? 1 : 0;
+  var busy = false;
+
+  return showMobileBottomSheet<ExcelWorkbookPreview?>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setS) {
+        final pivot = autoSvc.buildPivotSummary(
+          preview,
+          groupColIndex: groupCol,
+          valueColIndex: valCol,
+        );
+        final maxSum = pivot.buckets.isEmpty
+            ? 1.0
+            : pivot.buckets
+                .map((b) => b.sum.abs())
+                .reduce((a, b) => a > b ? a : b)
+                .clamp(1.0, double.infinity);
+
+        return ConstrainedBox(
+          constraints:
+              BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(
+              AppTheme.s16,
+              AppTheme.s8,
+              AppTheme.s16,
+              AppTheme.s24,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.bar_chart_rounded, color: AppTheme.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Mobile Pivot & Insights',
+                        style: Theme.of(ctx).textTheme.titleLarge,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: busy ? null : () => Navigator.pop(ctx),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<int>(
+                        initialValue: groupCol,
+                        isExpanded: true,
+                        decoration: const InputDecoration(labelText: 'Group By'),
+                        items: List.generate(
+                          colCount,
+                          (i) => DropdownMenuItem(
+                            value: i,
+                            child: Text(
+                              _colLabel(preview, i),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                        onChanged:
+                            busy ? null : (v) => setS(() => groupCol = v ?? 0),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: DropdownButtonFormField<int>(
+                        initialValue: valCol,
+                        isExpanded: true,
+                        decoration: const InputDecoration(labelText: 'Sum Value'),
+                        items: List.generate(
+                          colCount,
+                          (i) => DropdownMenuItem(
+                            value: i,
+                            child: Text(
+                              _colLabel(preview, i),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                        onChanged:
+                            busy ? null : (v) => setS(() => valCol = v ?? 0),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                SmartCard(
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Grand Total (${pivot.buckets.length} groups)',
+                        style: Theme.of(ctx).textTheme.titleSmall,
+                      ),
+                      Text(
+                        ExcelAutomationService.formatCompactNumber(
+                          pivot.grandTotal,
+                        ),
+                        style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                              color: AppTheme.accent,
+                              fontWeight: FontWeight.w800,
+                            ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                for (final b in pivot.buckets.take(15))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${b.category} (${b.rowCount})',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(ctx).textTheme.bodyMedium,
+                              ),
+                            ),
+                            Text(
+                              ExcelAutomationService.formatCompactNumber(b.sum),
+                              style: const TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(6),
+                          child: LinearProgressIndicator(
+                            value: (b.sum.abs() / maxSum).clamp(0.03, 1.0),
+                            minHeight: 7,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: busy || pivot.buckets.isEmpty
+                        ? null
+                        : () async {
+                            setS(() => busy = true);
+                            try {
+                              final updated = await ref
+                                  .read(workspaceProvider.notifier)
+                                  .savePivotSummaryTab(pivot);
+                              if (ctx.mounted) Navigator.pop(ctx, updated);
+                            } catch (e) {
+                              setS(() => busy = false);
+                              if (ctx.mounted) {
+                                ScaffoldMessenger.of(ctx).showSnackBar(
+                                  SnackBar(
+                                    backgroundColor: AppTheme.danger,
+                                    content: Text('$e'),
+                                  ),
+                                );
+                              }
+                            }
+                          },
+                    icon: const Icon(Icons.tab_rounded),
+                    label: Text(
+                      busy ? 'Saving Tab...' : 'Save Pivot as Summary Tab',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+// -----------------------------------------------------------------------------
+// #7 Voice-to-Row ("Speak & Add to Excel") Sheet
+// -----------------------------------------------------------------------------
+
+Future<ExcelWorkbookPreview?> showVoiceToRowSheet(
+  BuildContext context,
+  WidgetRef ref,
+  ExcelWorkbookPreview preview,
+) {
+  final autoSvc = ref.read(excelAutomationServiceProvider);
+  final voiceSvc = ref.read(voiceEntryServiceProvider);
+  final speechCtrl = TextEditingController();
+  var listening = false;
+  var busy = false;
+  String? statusHint;
+
+  return showMobileBottomSheet<ExcelWorkbookPreview?>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setS) {
+        final mapped = autoSvc.parseSpokenRowToColumns(
+          spokenText: speechCtrl.text,
+          headers: preview.headers,
+        );
+
+        Future<void> toggleMic() async {
+          if (listening) {
+            await voiceSvc.stop();
+            setS(() {
+              listening = false;
+              statusHint = 'Paused. Review mapped columns below.';
+            });
+            return;
+          }
+          setS(() {
+            listening = true;
+            statusHint = 'Initializing microphone...';
+          });
+          final ok = await voiceSvc.initialize(
+            onStatus: (s) {
+              if (s == 'done' || s == 'notListening') {
+                if (ctx.mounted) setS(() => listening = false);
+              }
+            },
+          );
+          if (!ok) {
+            if (ctx.mounted) {
+              setS(() {
+                listening = false;
+                statusHint =
+                    'Mic unavailable on this device — type comma-separated values below (e.g. "Soap, 5, 180").';
+              });
+            }
+            return;
+          }
+          setS(() => statusHint = 'Listening... Speak values separated by pauses or "and"');
+          await voiceSvc.startListening(
+            onResult: (words, isFinal) {
+              if (!ctx.mounted) return;
+              speechCtrl.text = words;
+              setS(() {
+                if (isFinal) {
+                  listening = false;
+                  statusHint = 'Captured! Check preview & tap Save.';
+                }
+              });
+            },
+          );
+        }
+
+        return SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s8,
+            AppTheme.s16,
+            AppTheme.s24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.mic_rounded, color: AppTheme.accent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Voice-to-Row Entry',
+                      style: Theme.of(ctx).textTheme.titleLarge,
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            await voiceSvc.stop();
+                            if (ctx.mounted) Navigator.pop(ctx);
+                          },
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              Text(
+                'Speak naturally (e.g. "Name Ravi, Amount 500, Paid") or say values in column order.',
+                style: Theme.of(ctx).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
+              Center(
+                child: FilledButton.tonalIcon(
+                  onPressed: busy ? null : toggleMic,
+                  icon: Icon(listening ? Icons.stop_rounded : Icons.mic_rounded),
+                  label: Text(listening ? 'Stop Listening' : 'Tap to Speak'),
+                ),
+              ),
+              if (statusHint != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  statusHint!,
+                  style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                        color: AppTheme.primary,
+                      ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              TextField(
+                controller: speechCtrl,
+                maxLines: 2,
+                onChanged: (_) => setS(() {}),
+                decoration: const InputDecoration(
+                  labelText: 'Spoken / Quick Row Text',
+                  hintText: 'e.g. Name Ravi, Amount 1250, Paid',
+                ),
+              ),
+              if (mapped.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  'Mapped Cells Preview:',
+                  style: Theme.of(ctx).textTheme.titleSmall,
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: mapped.entries.map((e) {
+                    final colIdx = ExcelService.columnLetterToIndex(e.key);
+                    final h = colIdx < preview.headers.length
+                        ? preview.headers[colIdx].trim()
+                        : e.key;
+                    return StatusPill(
+                      label: '${e.key} ($h): ${e.value}',
+                      color: AppTheme.accent,
+                    );
+                  }).toList(),
+                ),
+              ],
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: busy || mapped.isEmpty
+                      ? null
+                      : () async {
+                          setS(() => busy = true);
+                          try {
+                            await voiceSvc.stop();
+                            final updated = await ref
+                                .read(workspaceProvider.notifier)
+                                .addManualWorkbookRow(
+                                  columnValues: mapped,
+                                  sheetName: preview.activeSheet,
+                                );
+                            if (ref.read(appSettingsProvider).autoVoiceConfirm) {
+                              await ref
+                                  .read(ttsVoiceServiceProvider)
+                                  .speakConfirmation(
+                                    label: mapped.values.first,
+                                    value: mapped.values.last,
+                                    languageCode: ref
+                                        .read(localeProvider)
+                                        .languageCode,
+                                  );
+                            }
+                            if (ctx.mounted) Navigator.pop(ctx, updated);
+                          } catch (e) {
+                            setS(() => busy = false);
+                            if (ctx.mounted) {
+                              ScaffoldMessenger.of(ctx).showSnackBar(
+                                SnackBar(
+                                  backgroundColor: AppTheme.danger,
+                                  content: Text('$e'),
+                                ),
+                              );
+                            }
+                          }
+                        },
+                  icon: const Icon(Icons.playlist_add_check_rounded),
+                  label: Text(busy ? 'Saving Row...' : 'Save Row to Excel'),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    ),
+  ).whenComplete(() {
+    voiceSvc.stop();
+    speechCtrl.dispose();
+  });
+}
+
+// -----------------------------------------------------------------------------
+// #10 Filtered Export & WhatsApp Summary Sheet
+// -----------------------------------------------------------------------------
+
+Future<void> showExportFilteredSheet(
+  BuildContext context,
+  WidgetRef ref,
+  ExcelWorkbookPreview preview,
+  List<List<String>> rowsToExport,
+) async {
+  final autoSvc = ref.read(excelAutomationServiceProvider);
+  final isSubset = rowsToExport.length != preview.sampleRows.length;
+
+  await showMobileBottomSheet<void>(
+    context: context,
+    builder: (ctx) => Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppTheme.s16,
+        AppTheme.s8,
+        AppTheme.s16,
+        AppTheme.s24,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            isSubset
+                ? 'Export Filtered Rows (${rowsToExport.length})'
+                : 'Export & Share (${rowsToExport.length} rows)',
+            style: Theme.of(ctx).textTheme.titleLarge,
+          ),
+          const SizedBox(height: 8),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.chat_outlined, color: AppTheme.accent),
+            title: const Text('Share WhatsApp / Text Summary'),
+            subtitle: const Text('Formatted totals + top rows ready to paste'),
+            onTap: () async {
+              final text = autoSvc.buildWhatsAppTextSummary(
+                preview,
+                overrideRows: rowsToExport,
+              );
+              Navigator.pop(ctx);
+              await SharePlus.instance.share(ShareParams(text: text));
+            },
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.table_view_rounded, color: AppTheme.primary),
+            title: Text(isSubset ? 'Share Filtered .xlsx' : 'Share .xlsx Workbook'),
+            onTap: () async {
+              Navigator.pop(ctx);
+              final targetPath = isSubset
+                  ? await autoSvc.exportFilteredRowsWorkbook(
+                      preview: preview,
+                      rows: rowsToExport,
+                    )
+                  : preview.filePath;
+              await SharePlus.instance.share(
+                ShareParams(
+                  files: [XFile(targetPath)],
+                  text: '${preview.fileName} (${preview.activeSheet})',
+                ),
+              );
+            },
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.picture_as_pdf_outlined),
+            title: const Text('Export Clean A4 PDF'),
+            onTap: () async {
+              Navigator.pop(ctx);
+              final pdfSvc = ref.read(pdfReportServiceProvider);
+              final bytes = await pdfSvc.buildSheetPdf(
+                title: ExcelService.cleanDisplayTitle(preview.fileName),
+                sheetName: preview.activeSheet,
+                headers: preview.headers,
+                rows: rowsToExport,
+                accountEmail: ref.read(workspaceProvider).googleAccount?.email,
+              );
+              await pdfSvc.shareOrPrintPdf(
+                bytes: bytes,
+                fileName: '${ExcelService.cleanDisplayTitle(preview.fileName)}.pdf',
+              );
+            },
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.download_outlined),
+            title: const Text('Export RFC-4180 CSV'),
+            onTap: () async {
+              Navigator.pop(ctx);
+              final dir = await getApplicationDocumentsDirectory();
+              final csvDir = Directory(p.join(dir.path, 'exports'));
+              if (!await csvDir.exists()) await csvDir.create(recursive: true);
+              final csvPath = p.join(
+                csvDir.path,
+                '${ExcelService.cleanDisplayTitle(preview.fileName)}_${DateTime.now().millisecondsSinceEpoch}.csv',
+              );
+              final csvData = const ListToCsvConverter().convert([
+                preview.headers,
+                ...rowsToExport,
+              ]);
+              await File(csvPath).writeAsString(csvData, flush: true);
+              await SharePlus.instance.share(
+                ShareParams(files: [XFile(csvPath)]),
+              );
+            },
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+// -----------------------------------------------------------------------------
+// #4 Compare & Lookup (VLOOKUP) Two Sheets
+// -----------------------------------------------------------------------------
+
+Future<ExcelWorkbookPreview?> showCompareTwoSheetsSheet(
+  BuildContext context,
+  WidgetRef ref,
+  ExcelWorkbookPreview? activePreview,
+) async {
+  if (activePreview == null) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Load a primary Excel workbook first.')),
+    );
+    return null;
+  }
+
+  final autoSvc = ref.read(excelAutomationServiceProvider);
+  final excelSvc = ref.read(excelServiceProvider);
+  ExcelWorkbookPreview? secPreview;
+  var pKeyCol = ExcelService.columnLetterToIndex(activePreview.keyColumnLetter);
+  var sKeyCol = 0;
+  var sValCol = 0;
+  SheetComparisonResult? diff;
+  var busy = false;
+
+  return showMobileBottomSheet<ExcelWorkbookPreview?>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setS) {
+        final pColCount = _effectiveColCount(activePreview);
+        final sColCount = secPreview == null ? 0 : _effectiveColCount(secPreview!);
+
+        Future<void> pickSecondary() async {
+          setS(() => busy = true);
+          try {
+            final res = await FilePicker.pickFile(type: FileType.any);
+            if (res == null) {
+              setS(() => busy = false);
+              return;
+            }
+            final bytes = await res.readAsBytes().catchError((_) => Uint8List(0));
+            final saved = await excelSvc.persistUploadedWorkbook(
+              sourcePath: res.path,
+              bytes: bytes.isNotEmpty ? bytes : null,
+              originalFileName: res.name,
+            );
+            final loaded = await excelSvc.inspectWorkbook(saved);
+            setS(() {
+              secPreview = loaded;
+              sKeyCol = ExcelService.columnLetterToIndex(loaded.keyColumnLetter);
+              sValCol = _effectiveColCount(loaded) > 1 ? 1 : 0;
+              diff = null;
+              busy = false;
+            });
+          } catch (e) {
+            setS(() => busy = false);
+            if (ctx.mounted) {
+              ScaffoldMessenger.of(ctx).showSnackBar(
+                SnackBar(backgroundColor: AppTheme.danger, content: Text('$e')),
+              );
+            }
+          }
+        }
+
+        return ConstrainedBox(
+          constraints:
+              BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.86),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(
+              AppTheme.s16,
+              AppTheme.s8,
+              AppTheme.s16,
+              AppTheme.s24,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.compare_arrows_rounded, color: AppTheme.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Compare & VLOOKUP Sheets',
+                        style: Theme.of(ctx).textTheme.titleLarge,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: busy ? null : () => Navigator.pop(ctx),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+                Text(
+                  'Primary: ${activePreview.fileName} (${activePreview.totalDataRows} rows)',
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 10),
+                if (pColCount > 0)
+                  DropdownButtonFormField<int>(
+                    initialValue: pKeyCol,
+                    decoration:
+                        const InputDecoration(labelText: 'Primary Match Key Column'),
+                    items: List.generate(
+                      pColCount,
+                      (i) => DropdownMenuItem(
+                        value: i,
+                        child: Text(_colLabel(activePreview, i)),
+                      ),
+                    ),
+                    onChanged:
+                        busy ? null : (v) => setS(() => pKeyCol = v ?? 0),
+                  ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.tonalIcon(
+                    onPressed: busy ? null : pickSecondary,
+                    icon: const Icon(Icons.upload_file_rounded),
+                    label: Text(
+                      secPreview == null
+                          ? 'Pick Second Sheet (.xlsx / .csv)'
+                          : 'Second: ${secPreview!.fileName}',
+                    ),
+                  ),
+                ),
+                if (secPreview != null && sColCount > 0) ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<int>(
+                          initialValue: sKeyCol,
+                          isExpanded: true,
+                          decoration:
+                              const InputDecoration(labelText: 'Sheet 2 Key'),
+                          items: List.generate(
+                            sColCount,
+                            (i) => DropdownMenuItem(
+                              value: i,
+                              child: Text(
+                                _colLabel(secPreview!, i),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                          onChanged:
+                              busy ? null : (v) => setS(() => sKeyCol = v ?? 0),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: DropdownButtonFormField<int>(
+                          initialValue: sValCol,
+                          isExpanded: true,
+                          decoration:
+                              const InputDecoration(labelText: 'Copy Value Col'),
+                          items: List.generate(
+                            sColCount,
+                            (i) => DropdownMenuItem(
+                              value: i,
+                              child: Text(
+                                _colLabel(secPreview!, i),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                          onChanged:
+                              busy ? null : (v) => setS(() => sValCol = v ?? 0),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: busy
+                              ? null
+                              : () async {
+                                  setS(() => busy = true);
+                                  final res = await autoSvc.compareWorkbooks(
+                                    primaryPath: activePreview.filePath,
+                                    primarySheet: activePreview.activeSheet,
+                                    primaryKeyCol: pKeyCol,
+                                    secondaryPath: secPreview!.filePath,
+                                    secondarySheet: secPreview!.activeSheet,
+                                    secondaryKeyCol: sKeyCol,
+                                  );
+                                  if (ctx.mounted) {
+                                    setS(() {
+                                      diff = res;
+                                      busy = false;
+                                    });
+                                  }
+                                },
+                          icon: const Icon(Icons.difference_outlined),
+                          label: const Text('Compare'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: busy
+                              ? null
+                              : () async {
+                                  setS(() => busy = true);
+                                  final res = await ref
+                                      .read(workspaceProvider.notifier)
+                                      .applyVlookupFillFromSecondary(
+                                        secondaryPath: secPreview!.filePath,
+                                        secondarySheet: secPreview!.activeSheet,
+                                        primaryKeyCol: pKeyCol,
+                                        secondaryKeyCol: sKeyCol,
+                                        secondarySourceCol: sValCol,
+                                      );
+                                  if (ctx.mounted) {
+                                    ScaffoldMessenger.of(ctx).showSnackBar(
+                                      SnackBar(
+                                        backgroundColor: AppTheme.accent,
+                                        content: Text(
+                                          'VLOOKUP filled ${res.updatedRows} matching rows!',
+                                        ),
+                                      ),
+                                    );
+                                    Navigator.pop(ctx, res.preview);
+                                  }
+                                },
+                          icon: const Icon(Icons.merge_type_rounded),
+                          label: const Text('VLOOKUP Fill'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+                if (diff != null) ...[
+                  const SizedBox(height: 12),
+                  SmartCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Comparison Result',
+                          style: Theme.of(ctx).textTheme.titleSmall,
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            StatusPill(
+                              label: 'Matched: ${diff!.matchedCount}',
+                              color: AppTheme.accent,
+                            ),
+                            StatusPill(
+                              label: 'Only in Primary: ${diff!.onlyInPrimary.length}',
+                              color: AppTheme.warning,
+                            ),
+                            StatusPill(
+                              label:
+                                  'Only in Sheet 2: ${diff!.onlyInSecondary.length}',
+                              color: AppTheme.primary,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+// -----------------------------------------------------------------------------
+// #8 Multi-File Merge & Split Sheet Tools
+// -----------------------------------------------------------------------------
+
+Future<ExcelWorkbookPreview?> showMergeOrSplitWorkbooksSheet(
+  BuildContext context,
+  WidgetRef ref,
+  ExcelWorkbookPreview? activePreview,
+) {
+  final excelSvc = ref.read(excelServiceProvider);
+  final pickedPaths = <String>[
+    if (activePreview != null) activePreview.filePath,
+  ];
+  final titleCtrl = TextEditingController(text: 'Combined_Master_Sheet');
+  var includeSource = true;
+  var tab = 0;
+  var splitCol = 0;
+  var busy = false;
+
+  return showMobileBottomSheet<ExcelWorkbookPreview?>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setS) {
+        final colCount = activePreview == null ? 0 : _effectiveColCount(activePreview);
+
+        Future<void> addMoreFiles() async {
+          final res = await FilePicker.pickFiles(
+            type: FileType.any,
+          );
+          if (res.isEmpty) return;
+          setS(() => busy = true);
+          try {
+            for (final f in res) {
+              final bytes =
+                  await f.readAsBytes().catchError((_) => Uint8List(0));
+              final saved = await excelSvc.persistUploadedWorkbook(
+                sourcePath: f.path,
+                bytes: bytes.isNotEmpty ? bytes : null,
+                originalFileName: f.name,
+              );
+              if (!pickedPaths.contains(saved)) pickedPaths.add(saved);
+            }
+          } finally {
+            if (ctx.mounted) setS(() => busy = false);
+          }
+        }
+
+        return SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s8,
+            AppTheme.s16,
+            AppTheme.s24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.call_merge_rounded, color: AppTheme.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Merge & Split Workbooks',
+                      style: Theme.of(ctx).textTheme.titleLarge,
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: busy ? null : () => Navigator.pop(ctx),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<int>(
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(value: 0, label: Text('Merge Files')),
+                    ButtonSegment(value: 1, label: Text('Split Active')),
+                  ],
+                  selected: {tab},
+                  onSelectionChanged:
+                      busy ? null : (v) => setS(() => tab = v.first),
+                ),
+              ),
+              const SizedBox(height: 12),
+              if (tab == 0) ...[
+                TextField(
+                  controller: titleCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Merged Master Workbook Title',
+                  ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Add "Source File" column'),
+                  value: includeSource,
+                  onChanged: busy ? null : (v) => setS(() => includeSource = v),
+                ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final path in pickedPaths)
+                      Chip(
+                        label: Text(p.basename(path)),
+                        onDeleted: busy
+                            ? null
+                            : () => setS(() => pickedPaths.remove(path)),
+                      ),
+                    ActionChip(
+                      avatar: const Icon(Icons.add_rounded, size: 18),
+                      label: const Text('Add .xlsx / .csv'),
+                      onPressed: busy ? null : addMoreFiles,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: busy || pickedPaths.length < 2
+                        ? null
+                        : () async {
+                            setS(() => busy = true);
+                            try {
+                              final res = await ref
+                                  .read(workspaceProvider.notifier)
+                                  .mergeWorkbooksAndActivate(
+                                    sourceFilePaths: pickedPaths,
+                                    outputTitle: titleCtrl.text,
+                                    includeSourceColumn: includeSource,
+                                  );
+                              if (ctx.mounted) {
+                                ScaffoldMessenger.of(ctx).showSnackBar(
+                                  SnackBar(
+                                    backgroundColor: AppTheme.accent,
+                                    content: Text(
+                                      'Merged ${pickedPaths.length} files (${res.totalMergedRows} rows)!',
+                                    ),
+                                  ),
+                                );
+                                Navigator.pop(ctx, res.preview);
+                              }
+                            } catch (e) {
+                              setS(() => busy = false);
+                              if (ctx.mounted) {
+                                ScaffoldMessenger.of(ctx).showSnackBar(
+                                  SnackBar(
+                                    backgroundColor: AppTheme.danger,
+                                    content: Text('$e'),
+                                  ),
+                                );
+                              }
+                            }
+                          },
+                    icon: const Icon(Icons.merge_rounded),
+                    label: Text(
+                      busy
+                          ? 'Merging...'
+                          : 'Merge ${pickedPaths.length} Files Into Master',
+                    ),
+                  ),
+                ),
+              ] else ...[
+                if (activePreview == null || colCount == 0)
+                  const Text('Open a workbook with data rows first to split into tabs.')
+                else ...[
+                  DropdownButtonFormField<int>(
+                    initialValue: splitCol,
+                    decoration: const InputDecoration(
+                      labelText: 'Split Rows Into Tabs By Column',
+                    ),
+                    items: List.generate(
+                      colCount,
+                      (i) => DropdownMenuItem(
+                        value: i,
+                        child: Text(_colLabel(activePreview, i)),
+                      ),
+                    ),
+                    onChanged:
+                        busy ? null : (v) => setS(() => splitCol = v ?? 0),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              setS(() => busy = true);
+                              try {
+                                final res = await ref
+                                    .read(workspaceProvider.notifier)
+                                    .splitActiveSheetByColumn(splitCol);
+                                if (ctx.mounted) {
+                                  ScaffoldMessenger.of(ctx).showSnackBar(
+                                    SnackBar(
+                                      backgroundColor: AppTheme.accent,
+                                      content: Text(
+                                        'Created ${res.createdTabs.length} category tabs!',
+                                      ),
+                                    ),
+                                  );
+                                  Navigator.pop(ctx, res.preview);
+                                }
+                              } catch (e) {
+                                setS(() => busy = false);
+                                if (ctx.mounted) {
+                                  ScaffoldMessenger.of(ctx).showSnackBar(
+                                    SnackBar(
+                                      backgroundColor: AppTheme.danger,
+                                      content: Text('$e'),
+                                    ),
+                                  );
+                                }
+                              }
+                            },
+                      icon: const Icon(Icons.call_split_rounded),
+                      label: Text(busy ? 'Splitting...' : 'Split Into Worksheet Tabs'),
+                    ),
+                  ),
+                ],
+              ],
+            ],
+          ),
+        );
+      },
+    ),
+  ).whenComplete(titleCtrl.dispose);
+}

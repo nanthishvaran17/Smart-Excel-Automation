@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
+import '../../core/widgets/top_pull_down_drawer.dart';
+import '../../data/services/excel_service.dart';
 import '../../data/services/google_auth_service.dart';
 import '../../domain/entities/scanning.dart';
 import '../l10n/app_localizations.dart';
@@ -61,7 +63,12 @@ class HomeScreen extends ConsumerWidget {
                 googleAcc != null ? 'Drive' : 'Connect',
                 style: const TextStyle(fontWeight: FontWeight.w700),
               ),
-              onPressed: () => showGoogleDrivePickerSheet(context, ref),
+              onPressed: () async {
+                final outcome = await showGoogleDrivePickerSheet(context, ref);
+                if (outcome != null && context.mounted) {
+                  await showExcelWorkbookPreviewSheet(context, outcome.preview);
+                }
+              },
             ),
           ),
         ],
@@ -152,43 +159,62 @@ class HomeScreen extends ConsumerWidget {
                 children: [
                   Row(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: scheme.primary.withValues(alpha: 0.1),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Icon(
-                          Icons.table_chart_rounded,
-                          color: scheme.primary,
-                          size: 20,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
                       Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              preview?.fileName ?? 'No Sheet Selected',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
-                            if (preview != null)
-                              Text(
-                                '${preview.activeSheet} • ${preview.totalDataRows} rows',
-                                style: Theme.of(context).textTheme.bodySmall,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: preview == null
+                              ? null
+                              : () => showExcelWorkbookPreviewSheet(
+                                    context,
+                                    preview,
+                                  ),
+                          child: Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: scheme.primary.withValues(alpha: 0.1),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Icon(
+                                  Icons.table_chart_rounded,
+                                  color: scheme.primary,
+                                  size: 20,
+                                ),
                               ),
-                          ],
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      preview?.fileName ?? 'No Sheet Selected',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style:
+                                          Theme.of(context).textTheme.titleMedium,
+                                    ),
+                                    if (preview != null)
+                                      Text(
+                                        '${preview.activeSheet} • ${preview.totalDataRows} rows • Tap to open',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style:
+                                            Theme.of(context).textTheme.bodySmall,
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                       if (preview != null)
                         IconButton(
-                          tooltip: 'View Excel',
+                          tooltip: 'Open & Edit Excel',
                           onPressed: () =>
                               showExcelWorkbookPreviewSheet(context, preview),
-                          icon: const Icon(Icons.visibility_outlined),
+                          icon: const Icon(Icons.edit_note_rounded),
                         ),
                     ],
                   ),
@@ -365,22 +391,45 @@ class HomeScreen extends ConsumerWidget {
     WidgetRef ref,
   ) async {
     final titleCtrl = TextEditingController(
-      text: 'Scan_Sheet_${DateTime.now().month}_${DateTime.now().day}',
+      text: ExcelService.defaultSheetBaseName(),
     );
     final tabCtrl = TextEditingController(text: 'Sheet1');
     final headersCtrl = TextEditingController(text: 'ID, Item, Amount, Date');
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showMobileBottomSheet<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Create New Sheet'),
-        content: SingleChildScrollView(
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
+        ),
+        child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Row(
+                children: [
+                  const Icon(Icons.add_box_outlined, color: AppTheme.primary),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Create New Sheet',
+                      style: Theme.of(ctx).textTheme.titleLarge,
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
               TextField(
                 controller: titleCtrl,
-                decoration: const InputDecoration(labelText: 'Sheet / File Name'),
+                decoration: const InputDecoration(labelText: 'Sheet Name'),
               ),
               const SizedBox(height: 10),
               TextField(
@@ -394,19 +443,29 @@ class HomeScreen extends ConsumerWidget {
                   labelText: 'Columns (comma separated)',
                 ),
               ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('Cancel'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton.icon(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      icon: const Icon(Icons.check_rounded),
+                      label: const Text('Create Sheet'),
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Create'),
-          ),
-        ],
       ),
     );
 

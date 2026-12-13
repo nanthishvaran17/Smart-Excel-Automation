@@ -66,6 +66,15 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
   // For table scans: detected col index -> target Excel column letter
   late Map<int, String> _tableColLetters;
   late Set<int> _includedTableCols;
+  final Set<int> _customColOverrides = {};
+  late Set<int> _includedTableRows;
+
+  // For form/text/card scans with multiple detected fields (e.g. Name, Reg, Mark)
+  late List<({String label, String value, ColumnValueType type})> _detectedFields;
+  late Set<int> _selectedFieldIndices;
+  late Map<int, String> _fieldColLetters;
+  final Set<int> _customFieldColOverrides = {};
+
   bool _matchByKey = false;
   bool _rememberForNextScans = false;
   bool _isSaving = false;
@@ -115,17 +124,139 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
         c: ExcelService.indexToColumnLetter(c),
     };
     _includedTableCols = {for (var c = 0; c < colCount; c++) c};
+    _includedTableRows = _isTableScan
+        ? {for (var r = 0; r < widget.tableGrid!.cells.length; r++) r}
+        : <int>{};
 
-    final suggestedHeaders = _isTableScan &&
-            widget.tableGrid!.detectedHeaders.isNotEmpty
-        ? widget.tableGrid!.detectedHeaders.join(', ')
-        : (_ocrKeyHeadersFallback() ?? 'ID / Key, Item / Name, Value, Notes');
+    _detectedFields = _isTableScan ? const [] : _extractSelectableFields(ocr);
+    _selectedFieldIndices = {
+      for (var i = 0; i < _detectedFields.length; i++) i,
+    };
+    _fieldColLetters = {
+      for (var i = 0; i < _detectedFields.length; i++)
+        i: ExcelService.indexToColumnLetter(i),
+    };
+
+    final suggestedHeaders = _computeSuggestedHeaders();
 
     _newSheetTitleCtrl = TextEditingController(
-      text: 'Scan_${DateTime.now().month}_${DateTime.now().day}',
+      text: ExcelService.defaultSheetBaseName(),
     );
     _newTabNameCtrl = TextEditingController(text: 'Sheet1');
     _newHeadersCtrl = TextEditingController(text: suggestedHeaders);
+  }
+
+  ColumnValueType _inferFieldType(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isNotEmpty && double.tryParse(trimmed) != null) {
+      return ColumnValueType.number;
+    }
+    return ColumnValueType.text;
+  }
+
+  List<({String label, String value, ColumnValueType type})>
+      _extractSelectableFields(OcrRecognitionResult? ocr) {
+    if (ocr == null) return const [];
+    if (ocr.extractedKeyValues.isNotEmpty) {
+      return ocr.extractedKeyValues.entries
+          .map(
+            (e) => (
+              label: e.key.trim(),
+              value: e.value.trim(),
+              type: _inferFieldType(e.value),
+            ),
+          )
+          .where((e) => e.label.isNotEmpty && e.value.isNotEmpty)
+          .toList();
+    }
+    if (ocr.extractedLines.length >= 2) {
+      final structured = TableDetectorService.buildStructuredGridFromOcrResult(ocr);
+      final list = <({String label, String value, ColumnValueType type})>[];
+      for (var i = 0; i < structured.cells.length; i++) {
+        final row = structured.cells[i];
+        final left = row.isNotEmpty ? row[0].trim() : '';
+        final right = row.length > 1 ? row[1].trim() : '';
+        if (left.isEmpty && right.isEmpty) continue;
+        if (right.isNotEmpty) {
+          list.add((label: left, value: right, type: _inferFieldType(right)));
+        } else {
+          list.add((label: 'Field ${list.length + 1}', value: left, type: _inferFieldType(left)));
+        }
+      }
+      return list;
+    }
+    return const [];
+  }
+
+  String _computeSuggestedHeaders() {
+    if (_isTableScan) {
+      final sorted = _includedTableCols.toList()..sort();
+      final headers = sorted
+          .map((c) => c < widget.tableGrid!.detectedHeaders.length
+              ? widget.tableGrid!.detectedHeaders[c]
+              : 'Col ${c + 1}')
+          .where((h) => h.trim().isNotEmpty)
+          .toList();
+      if (headers.isNotEmpty) return headers.join(', ');
+    }
+    if (_detectedFields.isNotEmpty && _selectedFieldIndices.isNotEmpty) {
+      final sorted = _selectedFieldIndices.toList()..sort();
+      return sorted.map((i) => _detectedFields[i].label).join(', ');
+    }
+    return _ocrKeyHeadersFallback() ?? 'ID / Key, Item / Name, Value, Notes';
+  }
+
+  /// Packs all selected non-overridden indices sequentially into `Col A, Col B...`
+  /// so deselecting unwanted fields never leaves blank gap columns in Excel.
+  void _repackSequentialLetters(
+    Set<int> selectedIndices,
+    Map<int, String> colLetters,
+    Set<int> pinnedOverrides,
+  ) {
+    final sorted = selectedIndices.toList()..sort();
+    final usedPinnedLetters = <String>{
+      for (final idx in sorted)
+        if (pinnedOverrides.contains(idx) && colLetters[idx] != null)
+          colLetters[idx]!,
+    };
+    var nextCol = 0;
+    for (final idx in sorted) {
+      if (pinnedOverrides.contains(idx)) continue;
+      var candidate = ExcelService.indexToColumnLetter(nextCol);
+      while (usedPinnedLetters.contains(candidate)) {
+        nextCol++;
+        candidate = ExcelService.indexToColumnLetter(nextCol);
+      }
+      colLetters[idx] = candidate;
+      nextCol++;
+    }
+    _newHeadersCtrl.text = _computeSuggestedHeaders();
+  }
+
+  Future<String?> _pickExcelColumnLetter({
+    required String fieldLabel,
+    required String currentLetter,
+    required int availableColCount,
+    required ExcelWorkbookPreview? preview,
+  }) {
+    return showMobilePickerSheet<String>(
+      context: context,
+      title: 'Map "$fieldLabel" to Excel Column',
+      headerIcon: Icons.view_column_outlined,
+      selectedValue: currentLetter,
+      options: List.generate(availableColCount, (i) {
+        final ltr = ExcelService.indexToColumnLetter(i);
+        final h = (preview != null &&
+                i < preview.headers.length &&
+                preview.headers[i].trim().isNotEmpty)
+            ? ' (${preview.headers[i].trim()})'
+            : '';
+        return MobilePickerOption<String>(
+          value: ltr,
+          label: 'Col $ltr$h',
+        );
+      }),
+    );
   }
 
   String? _ocrKeyHeadersFallback() {
@@ -157,25 +288,63 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
 
   Future<void> _addNewTabDialog() async {
     final ctrl = TextEditingController(text: 'Scan_${DateTime.now().day}');
-    final tabName = await showDialog<String>(
+    final tabName = await showMobileBottomSheet<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('New Worksheet Tab'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(labelText: 'Tab Name'),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            child: const Text('Add Tab'),
-          ),
-        ],
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.tab_outlined, color: AppTheme.primary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'New Worksheet Tab',
+                    style: Theme.of(ctx).textTheme.titleLarge,
+                  ),
+                ),
+                IconButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              decoration: const InputDecoration(labelText: 'Tab Name'),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Cancel'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 2,
+                  child: FilledButton.icon(
+                    onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+                    icon: const Icon(Icons.add_rounded),
+                    label: const Text('Add Tab'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
     if (tabName != null && tabName.isNotEmpty) {
@@ -241,10 +410,34 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
       final notifier = ref.read(workspaceProvider.notifier);
 
       if (_isTableScan) {
-        final grid = widget.tableGrid!;
+        final rawGrid = widget.tableGrid!;
+        final sortedRows = _includedTableRows.toList()..sort();
+        final filteredCells = [
+          for (final r in sortedRows)
+            if (r < rawGrid.cells.length) rawGrid.cells[r],
+        ];
+        final filteredConfs = [
+          for (final r in sortedRows)
+            if (r < rawGrid.cellConfidences.length) rawGrid.cellConfidences[r],
+        ];
+        if (filteredCells.isEmpty || _includedTableCols.isEmpty) {
+          setState(() => _isSaving = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              backgroundColor: AppTheme.warning,
+              content: Text('Select at least one column and row to save.'),
+            ),
+          );
+          return;
+        }
+        final grid = rawGrid.copyWith(
+          cells: filteredCells,
+          cellConfidences: filteredConfs,
+        );
         final colTypes = TableDetectorService.inferColumnTypes(grid);
         final mapping = <int, ColumnRule>{};
-        for (final colIdx in _includedTableCols) {
+        final sortedCols = _includedTableCols.toList()..sort();
+        for (final colIdx in sortedCols) {
           final letter = _tableColLetters[colIdx] ??
               ExcelService.indexToColumnLetter(colIdx);
           final header = colIdx < grid.detectedHeaders.length
@@ -262,7 +455,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
         final written = await notifier.saveTableGridToExcel(
           grid: grid,
           columnMapping: mapping,
-          keyColIndex: _matchByKey ? 0 : null,
+          keyColIndex: _matchByKey && sortedCols.isNotEmpty ? sortedCols.first : null,
           matchExistingByKey: _matchByKey,
           overrideSheetName: _selectedSheetName,
         );
@@ -279,16 +472,22 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
       // Single / Form / Key-Value conversion
       final ws = ref.read(workspaceProvider);
       final preview = ws.excelPreview;
-      final kv = widget.ocrResult?.extractedKeyValues ?? const {};
       final keyCol = preview?.keyColumnLetter ?? 'A';
       final labelCol = preview?.labelColumnLetter ?? 'B';
 
       final multiValues = <String, String>{};
-      if (kv.length >= 2 && !_matchByKey) {
-        var colIdx = 0;
-        for (final entry in kv.entries) {
-          multiValues[ExcelService.indexToColumnLetter(colIdx)] = entry.value;
-          colIdx++;
+      final multiHeaders = <String, String>{};
+      final multiTypes = <String, ColumnValueType>{};
+      if (_detectedFields.length >= 2 && !_matchByKey) {
+        final sortedSelected = _selectedFieldIndices.toList()..sort();
+        for (var i = 0; i < sortedSelected.length; i++) {
+          final idx = sortedSelected[i];
+          final field = _detectedFields[idx];
+          final letter =
+              _fieldColLetters[idx] ?? ExcelService.indexToColumnLetter(i);
+          multiValues[letter] = field.value;
+          multiHeaders[letter] = field.label;
+          multiTypes[letter] = field.type;
         }
       } else {
         if (_keyCtrl.text.trim().isNotEmpty && _targetColumn != keyCol) {
@@ -302,16 +501,18 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
         multiValues[_targetColumn] = _valueCtrl.text.trim();
       }
 
-      final mainVal = _valueCtrl.text.trim().isNotEmpty
-          ? _valueCtrl.text.trim()
-          : (multiValues.values.isNotEmpty ? multiValues.values.last : '');
+      final mainVal = multiValues.isNotEmpty && _detectedFields.length >= 2 && !_matchByKey
+          ? multiValues.values.join(' | ')
+          : (_valueCtrl.text.trim().isNotEmpty
+              ? _valueCtrl.text.trim()
+              : (multiValues.values.isNotEmpty ? multiValues.values.last : ''));
 
       if (mainVal.isEmpty && multiValues.values.every((v) => v.isEmpty)) {
         setState(() => _isSaving = false);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             backgroundColor: AppTheme.warning,
-            content: Text('Please enter or scan a value to save.'),
+            content: Text('Please select or enter a field to save.'),
           ),
         );
         return;
@@ -330,6 +531,8 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
         overrideTargetColumn: _targetColumn,
         overrideValueType: _valueType,
         multiColumnValues: _matchByKey ? const {} : multiValues,
+        multiColumnHeaders: _matchByKey ? const {} : multiHeaders,
+        multiColumnTypes: _matchByKey ? const {} : multiTypes,
         matchByKey: _matchByKey,
       );
 
@@ -414,11 +617,11 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
         maxHeight: MediaQuery.sizeOf(context).height * 0.90,
       ),
       child: SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(
+        padding: const EdgeInsets.fromLTRB(
           AppTheme.s16,
           AppTheme.s8,
           AppTheme.s16,
-          MediaQuery.of(context).viewInsets.bottom + AppTheme.s24,
+          AppTheme.s24,
         ),
         child: _convertedToExcel
             ? _buildPostExcelConvertStep(context, ws, preview, scheme)
@@ -643,11 +846,53 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
             ),
             const SizedBox(height: 12),
 
-            // 3. Column Selection & Scanned Content Preview
+            // 3. Column / Field Selection & Scanned Content Preview
             if (_isTableScan) ...[
-              Text(
-                'Select Columns to Include & Target Excel Columns',
-                style: Theme.of(context).textTheme.labelLarge,
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Choose Columns (${_includedTableCols.length}/${widget.tableGrid!.colCount})',
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      minimumSize: Size.zero,
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () => setState(() {
+                      _includedTableCols = {
+                        for (var c = 0; c < widget.tableGrid!.colCount; c++) c,
+                      };
+                      _repackSequentialLetters(
+                        _includedTableCols,
+                        _tableColLetters,
+                        _customColOverrides,
+                      );
+                    }),
+                    child: const Text('All'),
+                  ),
+                  if (widget.tableGrid!.colCount > 1)
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        minimumSize: Size.zero,
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () => setState(() {
+                        _includedTableCols = {0};
+                        _customColOverrides.clear();
+                        _repackSequentialLetters(
+                          _includedTableCols,
+                          _tableColLetters,
+                          _customColOverrides,
+                        );
+                      }),
+                      child: const Text('Pick 1st'),
+                    ),
+                ],
               ),
               const SizedBox(height: 6),
               Wrap(
@@ -662,8 +907,12 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                       : 'Scan Col ${c + 1}';
                   return InputChip(
                     selected: included,
-                    label: Text('$header → Col $targetLetter'),
-                    deleteIcon: const Icon(Icons.edit_outlined, size: 16),
+                    label: Text(
+                      included ? '$header → Col $targetLetter' : header,
+                    ),
+                    deleteIcon: included
+                        ? const Icon(Icons.edit_outlined, size: 16)
+                        : null,
                     deleteButtonTooltipMessage: 'Change Excel Column',
                     onSelected: (v) {
                       setState(() {
@@ -671,136 +920,390 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                           _includedTableCols.add(c);
                         } else if (_includedTableCols.length > 1) {
                           _includedTableCols.remove(c);
+                          _customColOverrides.remove(c);
                         }
+                        _repackSequentialLetters(
+                          _includedTableCols,
+                          _tableColLetters,
+                          _customColOverrides,
+                        );
                       });
                     },
-                    onDeleted: () async {
-                      final picked = await showMobilePickerSheet<String>(
-                        context: context,
-                        title: 'Map "$header" to Excel Column',
-                        headerIcon: Icons.view_column_outlined,
-                        selectedValue: targetLetter,
-                        options: List.generate(availableColCount, (i) {
-                          final ltr = ExcelService.indexToColumnLetter(i);
-                          final h = (preview != null &&
-                                  i < preview.headers.length &&
-                                  preview.headers[i].trim().isNotEmpty)
-                              ? ' (${preview.headers[i].trim()})'
-                              : '';
-                          return MobilePickerOption<String>(
-                            value: ltr,
-                            label: 'Col $ltr$h',
-                          );
-                        }),
-                      );
-                      if (picked != null && mounted) {
-                        setState(() {
-                          _tableColLetters[c] = picked;
-                          _includedTableCols.add(c);
-                        });
-                      }
-                    },
+                    onDeleted: included
+                        ? () async {
+                            final picked = await _pickExcelColumnLetter(
+                              fieldLabel: header,
+                              currentLetter: targetLetter,
+                              availableColCount: availableColCount,
+                              preview: preview,
+                            );
+                            if (picked != null && mounted) {
+                              setState(() {
+                                _tableColLetters[c] = picked;
+                                _customColOverrides.add(c);
+                                _includedTableCols.add(c);
+                                _newHeadersCtrl.text = _computeSuggestedHeaders();
+                              });
+                            }
+                          }
+                        : null,
                   );
                 }),
               ),
               const SizedBox(height: 10),
-              // Quick preview of first 3 detected rows
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerHighest.withValues(alpha: 0.4),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (final row in widget.tableGrid!.cells.take(3))
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 2),
-                        child: Text(
-                          row.join('  •  '),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall,
+              // Live preview of ONLY selected columns (tap a row to include/skip it)
+              Builder(
+                builder: (ctx) {
+                  final selectedCols = _includedTableCols.toList()..sort();
+                  final previewLimit =
+                      widget.tableGrid!.cells.length <= 8 ? widget.tableGrid!.cells.length : 5;
+                  return Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest.withValues(alpha: 0.4),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Excel Preview (tap row to include/skip • ${_includedTableRows.length}/${widget.tableGrid!.cells.length} rows)',
+                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
                         ),
-                      ),
-                    if (widget.tableGrid!.cells.length > 3)
-                      Text(
-                        '+ ${widget.tableGrid!.cells.length - 3} more rows...',
-                        style: Theme.of(context).textTheme.labelSmall,
-                      ),
-                  ],
-                ),
+                        const SizedBox(height: 4),
+                        for (var r = 0; r < previewLimit; r++)
+                          InkWell(
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: () => setState(() {
+                              if (_includedTableRows.contains(r) &&
+                                  _includedTableRows.length > 1) {
+                                _includedTableRows.remove(r);
+                              } else {
+                                _includedTableRows.add(r);
+                              }
+                            }),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 3),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    _includedTableRows.contains(r)
+                                        ? Icons.check_box_rounded
+                                        : Icons.check_box_outline_blank_rounded,
+                                    size: 16,
+                                    color: _includedTableRows.contains(r)
+                                        ? scheme.primary
+                                        : scheme.outline,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      selectedCols
+                                          .map((c) => c < widget.tableGrid!.cells[r].length
+                                              ? widget.tableGrid!.cells[r][c]
+                                              : '')
+                                          .where((s) => s.isNotEmpty)
+                                          .join('  •  '),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                            decoration: _includedTableRows.contains(r)
+                                                ? null
+                                                : TextDecoration.lineThrough,
+                                          ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        if (widget.tableGrid!.cells.length > previewLimit)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              '+ ${widget.tableGrid!.cells.length - previewLimit} more rows included...',
+                              style: Theme.of(context).textTheme.labelSmall,
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                },
               ),
             ] else ...[
-              Text(
-                'Select Target Column',
-                style: Theme.of(context).textTheme.labelLarge,
-              ),
-              const SizedBox(height: 6),
-              SizedBox(
-                height: 40,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: availableColCount,
-                  separatorBuilder: (_, __) => const SizedBox(width: 6),
-                  itemBuilder: (_, i) {
-                    final letter = ExcelService.indexToColumnLetter(i);
-                    final h = (preview != null &&
-                            i < preview.headers.length &&
-                            preview.headers[i].trim().isNotEmpty)
-                        ? ': ${preview.headers[i].trim()}'
-                        : '';
-                    return ChoiceChip(
-                      label: Text('Col $letter$h'),
-                      selected: _targetColumn == letter,
-                      onSelected: (_) {
-                        HapticFeedback.selectionClick();
-                        setState(() => _targetColumn = letter);
+              if (_detectedFields.length >= 2) ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Choose Fields to Save (${_selectedFieldIndices.length}/${_detectedFields.length})',
+                        style: Theme.of(context).textTheme.labelLarge,
+                      ),
+                    ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        minimumSize: Size.zero,
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () => setState(() {
+                        _selectedFieldIndices = {
+                          for (var i = 0; i < _detectedFields.length; i++) i,
+                        };
+                        _repackSequentialLetters(
+                          _selectedFieldIndices,
+                          _fieldColLetters,
+                          _customFieldColOverrides,
+                        );
+                      }),
+                      child: const Text('All'),
+                    ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        minimumSize: Size.zero,
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () => setState(() {
+                        _selectedFieldIndices = {0};
+                        _customFieldColOverrides.clear();
+                        _repackSequentialLetters(
+                          _selectedFieldIndices,
+                          _fieldColLetters,
+                          _customFieldColOverrides,
+                        );
+                      }),
+                      child: const Text('Clear'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: List.generate(_detectedFields.length, (idx) {
+                    final f = _detectedFields[idx];
+                    final selected = _selectedFieldIndices.contains(idx);
+                    final letter = _fieldColLetters[idx] ??
+                        ExcelService.indexToColumnLetter(idx);
+                    return InputChip(
+                      selected: selected,
+                      label: Text(
+                        selected
+                            ? '${f.label}: ${f.value} → Col $letter'
+                            : '${f.label}: ${f.value}',
+                      ),
+                      deleteIcon: selected
+                          ? const Icon(Icons.edit_outlined, size: 16)
+                          : null,
+                      deleteButtonTooltipMessage: 'Change Excel Column',
+                      onSelected: (v) {
+                        setState(() {
+                          if (v) {
+                            _selectedFieldIndices.add(idx);
+                          } else if (_selectedFieldIndices.length > 1) {
+                            _selectedFieldIndices.remove(idx);
+                            _customFieldColOverrides.remove(idx);
+                          }
+                          _repackSequentialLetters(
+                            _selectedFieldIndices,
+                            _fieldColLetters,
+                            _customFieldColOverrides,
+                          );
+                        });
                       },
+                      onDeleted: selected
+                          ? () async {
+                              final picked = await _pickExcelColumnLetter(
+                                fieldLabel: f.label,
+                                currentLetter: letter,
+                                availableColCount: availableColCount,
+                                preview: preview,
+                              );
+                              if (picked != null && mounted) {
+                                setState(() {
+                                  _fieldColLetters[idx] = picked;
+                                  _customFieldColOverrides.add(idx);
+                                  _selectedFieldIndices.add(idx);
+                                  _newHeadersCtrl.text = _computeSuggestedHeaders();
+                                });
+                              }
+                            }
+                          : null,
                     );
-                  },
+                  }),
                 ),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _keyCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'ID / Key (Optional)',
-                        hintText: 'e.g. INV-101',
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: scheme.primaryContainer.withValues(alpha: 0.25),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    'Will save to Excel: ${((_selectedFieldIndices.toList()..sort()).map((i) => '${_detectedFields[i].label}=${_detectedFields[i].value} (Col ${_fieldColLetters[i]})')).join('  •  ')}',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+              if (_detectedFields.length >= 2)
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Manual Single-Cell Override (Optional)',
+                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                  ),
+                  children: [
+                    const SizedBox(height: 4),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'Select Target Column',
+                        style: Theme.of(context).textTheme.labelLarge,
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: _labelCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Label / Item (Optional)',
-                        hintText: 'e.g. Supplies',
+                    const SizedBox(height: 6),
+                    SizedBox(
+                      height: 40,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: availableColCount,
+                        separatorBuilder: (_, __) => const SizedBox(width: 6),
+                        itemBuilder: (_, i) {
+                          final letter = ExcelService.indexToColumnLetter(i);
+                          final h = (preview != null &&
+                                  i < preview.headers.length &&
+                                  preview.headers[i].trim().isNotEmpty)
+                              ? ': ${preview.headers[i].trim()}'
+                              : '';
+                          return ChoiceChip(
+                            label: Text('Col $letter$h'),
+                            selected: _targetColumn == letter,
+                            onSelected: (_) {
+                              HapticFeedback.selectionClick();
+                              setState(() => _targetColumn = letter);
+                            },
+                          );
+                        },
                       ),
                     ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _keyCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'ID / Key (Optional)',
+                              hintText: 'e.g. INV-101',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: _labelCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Label / Item (Optional)',
+                              hintText: 'e.g. Supplies',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _valueCtrl,
+                      maxLines: 2,
+                      minLines: 1,
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      decoration: InputDecoration(
+                        labelText: 'Scanned Value (Col $_targetColumn)',
+                        prefixIcon: const Icon(Icons.edit_note_rounded),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                )
+              else ...[
+                Text(
+                  'Select Target Column',
+                  style: Theme.of(context).textTheme.labelLarge,
+                ),
+                const SizedBox(height: 6),
+                SizedBox(
+                  height: 40,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: availableColCount,
+                    separatorBuilder: (_, __) => const SizedBox(width: 6),
+                    itemBuilder: (_, i) {
+                      final letter = ExcelService.indexToColumnLetter(i);
+                      final h = (preview != null &&
+                              i < preview.headers.length &&
+                              preview.headers[i].trim().isNotEmpty)
+                          ? ': ${preview.headers[i].trim()}'
+                          : '';
+                      return ChoiceChip(
+                        label: Text('Col $letter$h'),
+                        selected: _targetColumn == letter,
+                        onSelected: (_) {
+                          HapticFeedback.selectionClick();
+                          setState(() => _targetColumn = letter);
+                        },
+                      );
+                    },
                   ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _valueCtrl,
-                maxLines: 2,
-                minLines: 1,
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
                 ),
-                decoration: InputDecoration(
-                  labelText: 'Scanned Value (Col $_targetColumn)',
-                  prefixIcon: const Icon(Icons.edit_note_rounded),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _keyCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'ID / Key (Optional)',
+                          hintText: 'e.g. INV-101',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: _labelCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Label / Item (Optional)',
+                          hintText: 'e.g. Supplies',
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _valueCtrl,
+                  maxLines: 2,
+                  minLines: 1,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                  ),
+                  decoration: InputDecoration(
+                    labelText: 'Scanned Value (Col $_targetColumn)',
+                    prefixIcon: const Icon(Icons.edit_note_rounded),
+                  ),
+                ),
+              ],
             ],
 
             const SizedBox(height: 8),

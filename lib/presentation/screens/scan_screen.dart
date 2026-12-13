@@ -20,6 +20,7 @@ import '../../domain/entities/scanning.dart';
 import '../../domain/entities/templates.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
+import '../widgets/excel_power_sheets.dart';
 import '../widgets/scan_to_sheet_popup.dart';
 import 'template_designer_screen.dart';
 
@@ -343,20 +344,82 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         if (isSample) {
           finalGrid = TableDetectorService.defaultSampleGrid();
         } else {
+          final primaryBytes =
+              fromUploadedImage ? rawBytes : processed.enhancedBytes;
+          final secondaryBytes =
+              fromUploadedImage ? processed.enhancedBytes : rawBytes;
+          final ocrSvc = ref.read(ocrServiceProvider);
+
           List<OcrPositionedElement> tableElements = const [];
           try {
-            tableElements = await ref
-                .read(ocrServiceProvider)
-                .recognizeTableElementsFromBytes(processed.enhancedBytes);
+            tableElements =
+                await ocrSvc.recognizeTableElementsFromBytes(primaryBytes);
           } catch (_) {
             tableElements = const [];
           }
+          if (tableElements.isEmpty) {
+            try {
+              tableElements =
+                  await ocrSvc.recognizeTableElementsFromBytes(secondaryBytes);
+            } catch (_) {
+              tableElements = const [];
+            }
+          }
+
           finalGrid = await ref
               .read(tableDetectorServiceProvider)
               .detectTableGridWithOcr(
-                processed.enhancedBytes,
+                primaryBytes,
                 ocrElements: tableElements,
               );
+
+          if (!TableDetectorService.isCoherentTableGrid(finalGrid)) {
+            OcrRecognitionResult? fallbackOcr;
+            try {
+              fallbackOcr = await ocrSvc.recognizeFromBytes(
+                imageBytes: primaryBytes,
+                valueType: session.valueType,
+              );
+              if (fallbackOcr.rawText.trim().isEmpty &&
+                  fallbackOcr.extractedLines.isEmpty) {
+                fallbackOcr = await ocrSvc.recognizeFromBytes(
+                  imageBytes: secondaryBytes,
+                  valueType: session.valueType,
+                );
+              }
+            } catch (_) {
+              fallbackOcr = null;
+            }
+            if (fallbackOcr != null &&
+                (fallbackOcr.extractedLines.isNotEmpty ||
+                    fallbackOcr.extractedKeyValues.isNotEmpty ||
+                    fallbackOcr.filteredValue.trim().isNotEmpty)) {
+              final structured =
+                  TableDetectorService.buildStructuredGridFromOcrResult(
+                fallbackOcr,
+              );
+              if (structured.cells.any((r) => r.any((c) => c.trim().isNotEmpty))) {
+                finalGrid = structured;
+              }
+            }
+          }
+
+          final hasAnyExtractedCell = finalGrid.cells
+              .any((r) => r.any((c) => c.trim().isNotEmpty));
+          if (!hasAnyExtractedCell && !fromAutoCapture) {
+            if (mounted) {
+              setState(() => _isProcessing = false);
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  backgroundColor: AppTheme.warning,
+                  content: Text(
+                    'No readable text detected in this image. Try a sharper image.',
+                  ),
+                ),
+              );
+            }
+            return;
+          }
         }
 
         if (autoSaveMode && _canAutoSaveTableGrid(finalGrid)) {
@@ -413,7 +476,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
           await showScanToSheetPopup(
             context,
             tableGrid: finalGrid,
-            proofBytes: processed.croppedRegionBytes,
+            proofBytes: fromUploadedImage ? rawBytes : processed.croppedRegionBytes,
           );
         } finally {
           _isOverlayOpen = false;
@@ -430,9 +493,9 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
       };
 
       final primaryOcrBytes =
-          fromUploadedImage ? processed.enhancedBytes : processed.croppedRegionBytes;
+          fromUploadedImage ? rawBytes : processed.croppedRegionBytes;
       final proofBytes =
-          fromUploadedImage ? processed.enhancedBytes : processed.croppedRegionBytes;
+          fromUploadedImage ? rawBytes : processed.croppedRegionBytes;
 
       OcrRecognitionResult? ocr;
       try {
@@ -442,7 +505,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               ocrCorrections: corrections,
               knownKeys: knownKeys,
             );
-        if (!fromUploadedImage && ocr.filteredValue.isEmpty) {
+        if (ocr.filteredValue.isEmpty && ocr.rawText.isEmpty) {
           final fullPageOcr =
               await ref.read(ocrServiceProvider).recognizeFromBytes(
                     imageBytes: processed.enhancedBytes,
@@ -888,17 +951,21 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
       await showMobileBottomSheet<void>(
         context: context,
         builder: (ctx) => StatefulBuilder(
-          builder: (ctx, setSheetState) => Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppTheme.s16,
-              AppTheme.s8,
-              AppTheme.s16,
-              AppTheme.s24,
+          builder: (ctx, setSheetState) => ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.78,
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(
+                AppTheme.s16,
+                AppTheme.s8,
+                AppTheme.s16,
+                AppTheme.s24,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                 Text(
                   'Scanner Tools',
                   style: Theme.of(ctx).textTheme.titleLarge,
@@ -934,6 +1001,20 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                   },
                 ),
                 const Divider(height: 12),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.mic_rounded, color: AppTheme.accent),
+                  title: const Text('Voice-to-Row Entry'),
+                  subtitle: const Text('Speak values directly into active Excel'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    final activePreview = ref.read(workspaceProvider).excelPreview;
+                    Navigator.pop(ctx);
+                    if (activePreview != null && mounted) {
+                      showVoiceToRowSheet(context, ref, activePreview);
+                    }
+                  },
+                ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.document_scanner_outlined),
@@ -985,6 +1066,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                     },
                   ),
               ],
+            ),
             ),
           ),
         ),

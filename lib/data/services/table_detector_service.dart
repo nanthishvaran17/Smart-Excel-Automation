@@ -253,8 +253,18 @@ class TableDetectorService {
       colDarkRatio[x] = dark / h;
     }
 
-    final rows = _extractLinePeaks(rowDarkRatio, threshold: 0.45, minGap: h ~/ 18);
-    final cols = _extractLinePeaks(colDarkRatio, threshold: 0.45, minGap: w ~/ 12);
+    final rows = _extractLinePeaks(
+      rowDarkRatio,
+      threshold: 0.50,
+      minGap: h ~/ 18,
+      maxThickness: math.max(12, h ~/ 40),
+    );
+    final cols = _extractLinePeaks(
+      colDarkRatio,
+      threshold: 0.50,
+      minGap: w ~/ 12,
+      maxThickness: math.max(12, w ~/ 40),
+    );
 
     final hasRows = rows.length >= 3;
     final hasCols = cols.length >= 3;
@@ -309,7 +319,13 @@ class TableDetectorService {
   }
 
   static List<double> _inferColDividersFromOcr(List<OcrPositionedElement> items) {
-    final sorted = [...items]..sort((a, b) => a.left.compareTo(b.left));
+    const wideThreshold = 0.55;
+    final narrowItems = items
+        .where((e) => (e.right - e.left).abs() <= wideThreshold)
+        .toList();
+    final clusterSource = narrowItems.length >= 2 ? narrowItems : items;
+
+    final sorted = [...clusterSource]..sort((a, b) => a.left.compareTo(b.left));
     final colClusters = <({double minX, double maxX})>[];
 
     for (final el in sorted) {
@@ -332,8 +348,14 @@ class TableDetectorService {
     }
 
     colClusters.sort((a, b) => a.minX.compareTo(b.minX));
-    if (colClusters.length <= 1) {
-      return const [0.02, 0.34, 0.70, 0.98];
+    if (colClusters.isEmpty) {
+      return const [0.02, 0.98];
+    }
+    if (colClusters.length == 1) {
+      return [
+        (colClusters.first.minX - 0.02).clamp(0.0, 0.95),
+        (colClusters.first.maxX + 0.02).clamp(0.05, 1.0),
+      ];
     }
 
     final divs = <double>[
@@ -360,6 +382,16 @@ class TableDetectorService {
         joined.contains('total') ||
         joined.contains('date') ||
         joined.contains('reg') ||
+        joined.contains('section') ||
+        joined.contains('year') ||
+        joined.contains('college') ||
+        joined.contains('mark') ||
+        joined.contains('score') ||
+        joined.contains('dept') ||
+        joined.contains('roll') ||
+        joined.contains('grade') ||
+        joined.contains('student') ||
+        joined.contains('class') ||
         joined.contains('s.no') ||
         joined.contains('sl.no');
     final hasCodeValue = row.any(
@@ -375,16 +407,194 @@ class TableDetectorService {
     List<double> ratios, {
     required double threshold,
     required int minGap,
+    int maxThickness = 9999,
   }) {
     final peaks = <double>[];
+    var i = 0;
     var lastIdx = -minGap;
-    for (var i = 0; i < ratios.length; i++) {
-      if (ratios[i] >= threshold && (i - lastIdx) >= minGap) {
-        peaks.add(double.parse((i / ratios.length).toStringAsFixed(3)));
-        lastIdx = i;
+    while (i < ratios.length) {
+      if (ratios[i] >= threshold) {
+        final start = i;
+        var maxIdx = i;
+        while (i < ratios.length && ratios[i] >= threshold) {
+          if (ratios[i] > ratios[maxIdx]) maxIdx = i;
+          i++;
+        }
+        final runLength = i - start;
+        // Solid UI buttons/banners span too many rows/cols to be grid borders.
+        if (runLength <= maxThickness && (maxIdx - lastIdx) >= minGap) {
+          peaks.add(double.parse((maxIdx / ratios.length).toStringAsFixed(3)));
+          lastIdx = maxIdx;
+        }
+      } else {
+        i++;
       }
     }
     return peaks;
+  }
+
+  /// Builds a structured 2-column (Section/Item -> Value/Details) or multi-column
+  /// [DetectedTableGrid] from general OCR output when an uploaded screenshot,
+  /// card UI, or document does not form a strict bordered table grid.
+  static DetectedTableGrid buildStructuredGridFromOcrResult(
+    OcrRecognitionResult ocr,
+  ) {
+    final rawLines = ocr.extractedLines
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty && !RegExp(r'^[\W_]{1,2}$').hasMatch(l))
+        .toList();
+
+    final rows = <List<String>>[];
+    final keyValues = ocr.extractedKeyValues;
+
+    // 1) Try splitting delimited lines (`:`, `|`, `\t`) first if predominant.
+    final delimitedRows = <List<String>>[];
+    for (final line in rawLines) {
+      if (line.contains('\t')) {
+        final parts = line
+            .split('\t')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+        if (parts.length >= 2) {
+          delimitedRows.add([parts.first, parts.sublist(1).join(' | ')]);
+          continue;
+        }
+      }
+      if (line.contains('|')) {
+        final parts = line
+            .split('|')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+        if (parts.length >= 2) {
+          delimitedRows.add([parts.first, parts.sublist(1).join(' | ')]);
+          continue;
+        }
+      }
+      final colonIdx = line.indexOf(':');
+      if (colonIdx > 0 && colonIdx < line.length - 1) {
+        final left = line.substring(0, colonIdx).trim();
+        final right = line.substring(colonIdx + 1).trim();
+        if (left.isNotEmpty && right.isNotEmpty) {
+          delimitedRows.add([left, right]);
+        }
+      }
+    }
+
+    if (delimitedRows.length >= 2 && delimitedRows.length >= rawLines.length ~/ 2) {
+      rows.addAll(delimitedRows);
+    } else if (rawLines.isNotEmpty) {
+      // 2) Smart pairing for mobile UI cards & dashboards:
+      //    e.g., "Attended" followed by "1" -> ["Attended", "1"]
+      //    e.g., "4/4" followed by "0" and "0%" -> ["4/4", "0 (0%)"]
+      final valuePattern = RegExp(
+        r'^([0-9]+([.,][0-9]+)?(%|\s*of\s*[0-9]+.*)?|0\s*%|[0-9]+/[0-9]+)$',
+        caseSensitive: false,
+      );
+      var i = 0;
+      while (i < rawLines.length) {
+        final cur = rawLines[i];
+        final next = (i + 1 < rawLines.length) ? rawLines[i + 1] : null;
+        final next2 = (i + 2 < rawLines.length) ? rawLines[i + 2] : null;
+
+        final colonIdx = cur.indexOf(':');
+        if (colonIdx > 0 && colonIdx < cur.length - 1 && !cur.contains('http')) {
+          rows.add([
+            cur.substring(0, colonIdx).trim(),
+            cur.substring(colonIdx + 1).trim(),
+          ]);
+          i++;
+          continue;
+        }
+
+        if (next != null && !valuePattern.hasMatch(cur) && valuePattern.hasMatch(next)) {
+          if (next2 != null && next2.endsWith('%')) {
+            rows.add([cur, '$next ($next2)']);
+            i += 3;
+          } else {
+            rows.add([cur, next]);
+            i += 2;
+          }
+          continue;
+        }
+
+        // Fraction card labels like "4/4" followed by count "0" and percent "0%".
+        if (RegExp(r'^\d+/\d+$').hasMatch(cur) && next != null && RegExp(r'^\d+([.,]\d+)?$').hasMatch(next)) {
+          if (next2 != null && next2.endsWith('%')) {
+            rows.add([cur, '$next ($next2)']);
+            i += 3;
+          } else {
+            rows.add([cur, next]);
+            i += 2;
+          }
+          continue;
+        }
+
+        // Fallback to any matched key-value for the line if available.
+        final kvVal = keyValues[cur];
+        if (kvVal != null && kvVal.trim().isNotEmpty && kvVal != cur) {
+          rows.add([cur, kvVal.trim()]);
+        } else {
+          rows.add([cur, '']);
+        }
+        i++;
+      }
+    } else if (keyValues.isNotEmpty) {
+      for (final entry in keyValues.entries) {
+        rows.add([entry.key, entry.value]);
+      }
+    }
+
+    if (rows.isEmpty && ocr.filteredValue.trim().isNotEmpty) {
+      rows.add(['Extracted Value', ocr.filteredValue.trim()]);
+    }
+
+    if (rows.isEmpty) {
+      return const DetectedTableGrid(
+        rowDividers: [0.05, 0.95],
+        colDividers: [0.05, 0.50, 0.95],
+        detectedHeaders: ['Item / Metric', 'Value / Details'],
+        cells: [],
+        cellConfidences: [],
+      );
+    }
+
+    final rDivs = List<double>.generate(
+      rows.length + 1,
+      (idx) => double.parse((0.05 + (0.90 * idx / rows.length)).toStringAsFixed(3)),
+    );
+    final confs = List<List<double>>.generate(
+      rows.length,
+      (_) => [0.90, 0.90],
+    );
+
+    return DetectedTableGrid(
+      rowDividers: rDivs,
+      colDividers: const [0.04, 0.54, 0.96],
+      detectedHeaders: const ['Item / Metric', 'Value / Details'],
+      cells: rows,
+      cellConfidences: confs,
+    );
+  }
+
+  /// Returns true when [grid] represents a multi-column table rather than
+  /// empty cells or fragmented single-column/card UI text.
+  static bool isCoherentTableGrid(DetectedTableGrid grid) {
+    final nonEmptyRows = grid.cells
+        .where((r) => r.any((c) => c.trim().isNotEmpty))
+        .toList();
+    if (nonEmptyRows.isEmpty) return false;
+    if (grid.colCount <= 1) return false;
+
+    final multiCellRows = nonEmptyRows
+        .where((r) => r.where((c) => c.trim().isNotEmpty).length >= 2)
+        .length;
+    if (grid.detectedHeaders.isEmpty && multiCellRows < 2) return false;
+    if (grid.colCount >= 4 && multiCellRows * 2 < nonEmptyRows.length) {
+      return false;
+    }
+    return true;
   }
 
   /// Appends newly scanned table rows continuously for multi-page documents.

@@ -10,6 +10,7 @@ import '../../data/datasources/local_database.dart';
 import '../../data/repositories/local_storage_repository.dart';
 import '../../data/repositories/sync_backup_repository.dart';
 import '../../data/services/auth_security_service.dart';
+import '../../data/services/excel_automation_service.dart';
 import '../../data/services/excel_service.dart';
 import '../../data/services/google_auth_service.dart';
 import '../../data/services/google_sheets_service.dart';
@@ -20,6 +21,7 @@ import '../../data/services/permission_service.dart';
 import '../../data/services/sheet_access_service.dart';
 import '../../data/services/table_detector_service.dart';
 import '../../data/services/tts_voice_service.dart';
+import '../../data/services/voice_entry_service.dart';
 import '../../domain/entities/governance.dart';
 import '../../domain/entities/reports.dart';
 import '../../domain/entities/scanning.dart';
@@ -62,6 +64,14 @@ final ocrServiceProvider = Provider<OcrService>((ref) {
 
 final excelServiceProvider = Provider<ExcelService>((ref) {
   return ExcelService();
+});
+
+final excelAutomationServiceProvider = Provider<ExcelAutomationService>((ref) {
+  return ExcelAutomationService(ref.watch(excelServiceProvider));
+});
+
+final voiceEntryServiceProvider = Provider<VoiceEntryService>((ref) {
+  return VoiceEntryService();
 });
 
 final googleSheetsServiceProvider = Provider<GoogleSheetsService>((ref) {
@@ -1014,6 +1024,8 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     String? overrideTargetColumn,
     ColumnValueType? overrideValueType,
     Map<String, String> multiColumnValues = const {},
+    Map<String, String> multiColumnHeaders = const {},
+    Map<String, ColumnValueType> multiColumnTypes = const {},
     bool matchByKey = false,
   }) async {
     final storage = ref.read(storageRepositoryProvider);
@@ -1067,7 +1079,11 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
           filePath: session.excelFilePath,
           sheetName: targetSheet,
           columnValues: multiColumnValues,
-          columnTypes: {targetCol: valType},
+          columnTypes: {
+            targetCol: valType,
+            ...multiColumnTypes,
+          },
+          columnHeaders: multiColumnHeaders,
         );
       } else {
         writtenRow = await excelSvc.writeCellByKeyOrAppend(
@@ -1576,9 +1592,22 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
               title: file.name,
               excelFilePath: outcome.config.localMirrorPath,
               sheetName: outcome.preview.activeSheet,
+              keyColumnLetter: outcome.preview.keyColumnLetter,
+              targetColumn:
+                  outcome.preview.suggestedTargetColumnLetter ?? current.targetColumn,
               updatedAt: DateTime.now(),
             ),
           );
+    } else {
+      await createOrActivateSession(
+        title: file.name,
+        excelFilePath: outcome.config.localMirrorPath,
+        sheetName: outcome.preview.activeSheet,
+        targetColumn: outcome.preview.suggestedTargetColumnLetter ?? 'A',
+        keyColumnLetter: outcome.preview.keyColumnLetter,
+        valueType: ColumnValueType.text,
+        mode: ScanMode.table,
+      );
     }
     state = state.copyWith(
       excelPreview: outcome.preview,
@@ -1587,6 +1616,176 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     );
     await loadAll();
     return outcome;
+  }
+
+  /// Directly edits any cell (header or data row) in the active workbook and
+  /// pushes the change back to Google Drive `.xlsx` or Google Sheets if linked.
+  Future<ExcelWorkbookPreview> updateWorkbookCellAndSync({
+    required int rowIndex,
+    required int colIndex,
+    required String newValue,
+    String? sheetName,
+  }) async {
+    final activePreview = state.excelPreview;
+    final filePath = activePreview?.filePath ?? state.activeSession?.excelFilePath;
+    if (filePath == null || filePath.isEmpty) {
+      throw StateError('No active Excel workbook open.');
+    }
+    final user = ref.read(authProvider).user;
+    final policy = state.activeSheetPolicy;
+    if (policy != null && !policy.canEdit(user)) {
+      throw StateError(policy.editDeniedReason(user));
+    }
+
+    final targetSheet = sheetName ?? activePreview?.activeSheet ?? 'Sheet1';
+    final updatedPreview = await ref.read(excelServiceProvider).updateCellDirect(
+          filePath: filePath,
+          sheetName: targetSheet,
+          rowIndex: rowIndex,
+          colIndex: colIndex,
+          value: newValue,
+        );
+    state = state.copyWith(excelPreview: updatedPreview);
+
+    final googleCfg = state.googleExcelConfig;
+    if (googleCfg != null && googleCfg.localMirrorPath == filePath) {
+      try {
+        final authSvc = ref.read(googleAuthServiceProvider);
+        final token = state.googleAccount?.accessToken ??
+            await authSvc.getValidAccessToken();
+        if (googleCfg.isDriveXlsxFile && token != null && token.isNotEmpty) {
+          final driveOverride =
+              (authSvc.currentSession?.hasDriveAccess == true) ? null : token;
+          await authSvc.uploadWorkbookToDrive(
+            fileName: updatedPreview.fileName,
+            xlsxBytes: await File(filePath).readAsBytes(),
+            existingDriveFileId: googleCfg.spreadsheetId,
+            overrideToken: driveOverride,
+          );
+        } else if (!googleCfg.isDriveXlsxFile &&
+            (token != null && token.isNotEmpty || googleCfg.supportsLiveWriteBack)) {
+          await ref.read(googleSheetsServiceProvider).pushCellUpdateToGoogleSheet(
+                config: googleCfg.copyWith(sheetName: updatedPreview.activeSheet),
+                rowKey: '',
+                rowLabel: '',
+                targetColumnLetter: ExcelService.indexToColumnLetter(colIndex),
+                value: newValue,
+                excelRowIndex: rowIndex,
+                overrideAccessToken: token,
+              );
+        }
+      } catch (_) {}
+    }
+
+    return updatedPreview;
+  }
+
+  /// Appends a manual row inside the Excel editor and syncs back to Drive/Sheets.
+  Future<ExcelWorkbookPreview> addManualWorkbookRow({
+    required Map<String, String> columnValues,
+    String? sheetName,
+  }) async {
+    final activePreview = state.excelPreview;
+    final filePath = activePreview?.filePath ?? state.activeSession?.excelFilePath;
+    if (filePath == null || filePath.isEmpty) {
+      throw StateError('No active Excel workbook open.');
+    }
+    final user = ref.read(authProvider).user;
+    final policy = state.activeSheetPolicy;
+    if (policy != null && !policy.canEdit(user)) {
+      throw StateError(policy.editDeniedReason(user));
+    }
+
+    final targetSheet = sheetName ?? activePreview?.activeSheet ?? 'Sheet1';
+    final types = <String, ColumnValueType>{
+      for (final e in columnValues.entries)
+        e.key: double.tryParse(e.value.trim()) != null
+            ? ColumnValueType.number
+            : ColumnValueType.text,
+    };
+    await ref.read(excelServiceProvider).appendColumnValuesRow(
+          filePath: filePath,
+          sheetName: targetSheet,
+          columnValues: columnValues,
+          columnTypes: types,
+        );
+    final updatedPreview = await ref
+        .read(excelServiceProvider)
+        .inspectWorkbook(filePath, preferredSheet: targetSheet);
+    state = state.copyWith(excelPreview: updatedPreview);
+
+    await _pushLiveToGoogleIfConnected(
+      filePath: filePath,
+      sheetName: updatedPreview.activeSheet,
+      rowKey: columnValues.values.isNotEmpty ? columnValues.values.first : '',
+      rowLabel: '',
+      targetColumn: columnValues.keys.isNotEmpty ? columnValues.keys.first : 'A',
+      confirmedValue: columnValues.values.isNotEmpty ? columnValues.values.last : '',
+      writtenRow: null,
+      keyCol: updatedPreview.keyColumnLetter,
+      multiColumnValues: columnValues,
+    );
+
+    return updatedPreview;
+  }
+
+  /// Creates a brand-new active Excel workbook containing only
+  /// [selectedColumnIndices] extracted from [sourceFilePath] and activates it.
+  Future<ExcelWorkbookPreview> createNewWorkbookFromColumns({
+    required String sourceFilePath,
+    required String sourceSheetName,
+    required List<int> selectedColumnIndices,
+    required String newTitle,
+  }) async {
+    final excelSvc = ref.read(excelServiceProvider);
+    final newPath = await excelSvc.createWorkbookFromSelectedColumns(
+      sourceFilePath: sourceFilePath,
+      sourceSheetName: sourceSheetName,
+      selectedColumnIndices: selectedColumnIndices,
+      newTitle: newTitle,
+      newSheetName: sourceSheetName,
+    );
+    final newPreview = await excelSvc.inspectWorkbook(
+      newPath,
+      preferredSheet: sourceSheetName,
+    );
+
+    final current = state.activeSession;
+    if (current != null) {
+      await ref.read(storageRepositoryProvider).saveSession(
+            current.copyWith(
+              title: newPreview.fileName,
+              excelFilePath: newPath,
+              sheetName: newPreview.activeSheet,
+              keyColumnLetter: newPreview.keyColumnLetter,
+              targetColumn:
+                  newPreview.suggestedTargetColumnLetter ?? current.targetColumn,
+              updatedAt: DateTime.now(),
+            ),
+          );
+    } else {
+      await createOrActivateSession(
+        title: newPreview.fileName,
+        excelFilePath: newPath,
+        sheetName: newPreview.activeSheet,
+        targetColumn: newPreview.suggestedTargetColumnLetter ?? 'A',
+        keyColumnLetter: newPreview.keyColumnLetter,
+        valueType: ColumnValueType.text,
+        mode: ScanMode.table,
+      );
+    }
+
+    final policy = await _resolvePolicyFor(
+      excelFilePath: newPath,
+      sheetLabel: newPreview.fileName,
+      googleCfg: state.googleExcelConfig,
+    );
+    state = state.copyWith(
+      excelPreview: newPreview,
+      activeSheetPolicy: policy,
+    );
+    await loadAll();
+    return newPreview;
   }
 
   Future<String> syncActiveWorkbookToGoogleDrive({
@@ -1658,7 +1857,9 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       );
     }
 
-    await runCloudSync(CloudProviderType.googleDrive);
+    try {
+      await runCloudSync(CloudProviderType.googleDrive);
+    } catch (_) {}
     return driveId;
   }
 
@@ -1668,6 +1869,188 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
         .runEncryptedBackupAndSync(provider);
     await loadAll();
     return summary;
+  }
+
+  ExcelWorkbookPreview _requireEditablePreview() {
+    final preview = state.excelPreview;
+    if (preview == null) {
+      throw StateError('No active Excel workbook open.');
+    }
+    final user = ref.read(authProvider).user;
+    final policy = state.activeSheetPolicy;
+    if (policy != null && !policy.canEdit(user)) {
+      throw StateError(policy.editDeniedReason(user));
+    }
+    return preview;
+  }
+
+  Future<ExcelWorkbookPreview> applyFormulaTotalRow({
+    required List<int> numericColumnIndices,
+    FormulaSummaryKind kind = FormulaSummaryKind.sum,
+    String? rowLabel,
+  }) async {
+    final active = _requireEditablePreview();
+    final updated = await ref
+        .read(excelAutomationServiceProvider)
+        .addFormulaTotalRow(
+          filePath: active.filePath,
+          sheetName: active.activeSheet,
+          numericColumnIndices: numericColumnIndices,
+          kind: kind,
+          rowLabel: rowLabel,
+        );
+    state = state.copyWith(excelPreview: updated);
+    return updated;
+  }
+
+  Future<ExcelWorkbookPreview> addCalculatedFormulaColumn({
+    required String newColumnHeader,
+    required CalculatedColumnFormula operation,
+    required int colAIndex,
+    int? colBIndex,
+    double taxPercent = 18.0,
+  }) async {
+    final active = _requireEditablePreview();
+    final updated = await ref
+        .read(excelAutomationServiceProvider)
+        .addCalculatedFormulaColumn(
+          filePath: active.filePath,
+          sheetName: active.activeSheet,
+          newColumnHeader: newColumnHeader,
+          operation: operation,
+          colAIndex: colAIndex,
+          colBIndex: colBIndex,
+          taxPercent: taxPercent,
+        );
+    state = state.copyWith(excelPreview: updated);
+    return updated;
+  }
+
+  Future<MagicCleanResult> runMagicClean({
+    bool removeDuplicates = true,
+    bool trimWhitespace = true,
+    CleanTextCase caseMode = CleanTextCase.none,
+    bool normalizeDatesIso = true,
+    bool stripCurrencyFromNumbers = true,
+    int? splitColumnIndex,
+    String splitDelimiter = '-',
+  }) async {
+    final active = _requireEditablePreview();
+    final res = await ref
+        .read(excelAutomationServiceProvider)
+        .cleanAndDeduplicateSheet(
+          filePath: active.filePath,
+          sheetName: active.activeSheet,
+          removeDuplicates: removeDuplicates,
+          trimWhitespace: trimWhitespace,
+          caseMode: caseMode,
+          normalizeDatesIso: normalizeDatesIso,
+          stripCurrencyFromNumbers: stripCurrencyFromNumbers,
+          splitColumnIndex: splitColumnIndex,
+          splitDelimiter: splitDelimiter,
+        );
+    state = state.copyWith(excelPreview: res.preview);
+    return res;
+  }
+
+  Future<({int affectedCells, ExcelWorkbookPreview preview})>
+      runBulkColumnTransform({
+    required int columnIndex,
+    required BulkColumnAction action,
+    String fillValue = '',
+    String findText = '',
+    String replaceText = '',
+  }) async {
+    final active = _requireEditablePreview();
+    final res = await ref
+        .read(excelAutomationServiceProvider)
+        .bulkTransformColumn(
+          filePath: active.filePath,
+          sheetName: active.activeSheet,
+          columnIndex: columnIndex,
+          action: action,
+          fillValue: fillValue,
+          findText: findText,
+          replaceText: replaceText,
+        );
+    state = state.copyWith(excelPreview: res.preview);
+    return res;
+  }
+
+  Future<ExcelWorkbookPreview> savePivotSummaryTab(
+    PivotSummaryResult summary,
+  ) async {
+    final active = _requireEditablePreview();
+    final updated = await ref
+        .read(excelAutomationServiceProvider)
+        .savePivotSummaryTab(
+          filePath: active.filePath,
+          summary: summary,
+        );
+    state = state.copyWith(excelPreview: updated);
+    return updated;
+  }
+
+  Future<({List<String> createdTabs, ExcelWorkbookPreview preview})>
+      splitActiveSheetByColumn(int groupColumnIndex) async {
+    final active = _requireEditablePreview();
+    final res = await ref
+        .read(excelAutomationServiceProvider)
+        .splitSheetIntoTabsByColumn(
+          filePath: active.filePath,
+          sheetName: active.activeSheet,
+          groupColumnIndex: groupColumnIndex,
+        );
+    state = state.copyWith(excelPreview: res.preview);
+    return res;
+  }
+
+  Future<({String filePath, ExcelWorkbookPreview preview, int totalMergedRows})>
+      mergeWorkbooksAndActivate({
+    required List<String> sourceFilePaths,
+    required String outputTitle,
+    bool includeSourceColumn = true,
+  }) async {
+    final res = await ref
+        .read(excelAutomationServiceProvider)
+        .mergeWorkbooksToMaster(
+          sourceFilePaths: sourceFilePaths,
+          outputTitle: outputTitle,
+          includeSourceColumn: includeSourceColumn,
+        );
+    await loadWorkbookFromPath(
+      res.filePath,
+      preferredSheet: res.preview.activeSheet,
+    );
+    return res;
+  }
+
+  Future<({int updatedRows, ExcelWorkbookPreview preview})>
+      applyVlookupFillFromSecondary({
+    required String secondaryPath,
+    String? secondarySheet,
+    required int primaryKeyCol,
+    required int secondaryKeyCol,
+    required int secondarySourceCol,
+    String? targetHeaderName,
+    int? existingPrimaryTargetCol,
+  }) async {
+    final active = _requireEditablePreview();
+    final res = await ref
+        .read(excelAutomationServiceProvider)
+        .applyLookupFillToPrimary(
+          primaryPath: active.filePath,
+          primarySheet: active.activeSheet,
+          primaryKeyCol: primaryKeyCol,
+          secondaryPath: secondaryPath,
+          secondarySheet: secondarySheet,
+          secondaryKeyCol: secondaryKeyCol,
+          secondarySourceCol: secondarySourceCol,
+          targetHeaderName: targetHeaderName,
+          existingPrimaryTargetCol: existingPrimaryTargetCol,
+        );
+    state = state.copyWith(excelPreview: res.preview);
+    return res;
   }
 }
 

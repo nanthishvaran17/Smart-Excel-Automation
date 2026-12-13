@@ -32,6 +32,79 @@ class OcrPositionedElement {
   double get centerY => (top + bottom) / 2.0;
 }
 
+class ReceiptLineItem {
+  final String itemName;
+  final String qty;
+  final String rate;
+  final String amount;
+
+  const ReceiptLineItem({
+    required this.itemName,
+    this.qty = '1',
+    this.rate = '',
+    required this.amount,
+  });
+}
+
+/// #3 Structured invoice, bill, receipt & business card extraction result.
+class ReceiptParseResult {
+  final String? vendorName;
+  final String? invoiceNumber;
+  final String? date;
+  final String? phone;
+  final String? email;
+  final String? gstin;
+  final String? taxAmount;
+  final String? grandTotal;
+  final List<ReceiptLineItem> items;
+
+  const ReceiptParseResult({
+    this.vendorName,
+    this.invoiceNumber,
+    this.date,
+    this.phone,
+    this.email,
+    this.gstin,
+    this.taxAmount,
+    this.grandTotal,
+    this.items = const [],
+  });
+
+  bool get hasMeaningfulData =>
+      items.isNotEmpty ||
+      grandTotal != null ||
+      invoiceNumber != null ||
+      phone != null ||
+      email != null;
+
+  List<List<String>> toLineItemRows() {
+    if (items.isNotEmpty) {
+      return items
+          .map(
+            (i) => [
+              invoiceNumber ?? date ?? (vendorName ?? 'BILL'),
+              i.itemName,
+              i.qty,
+              i.rate.isEmpty ? i.amount : i.rate,
+              i.amount,
+              date ?? '',
+            ],
+          )
+          .toList();
+    }
+    return [
+      [
+        invoiceNumber ?? date ?? 'BILL',
+        vendorName ?? 'Receipt',
+        '1',
+        grandTotal ?? '',
+        grandTotal ?? '',
+        date ?? '',
+      ],
+    ];
+  }
+}
+
 class OcrRecognitionResult {
   final String rawText;
   final String filteredValue;
@@ -40,6 +113,7 @@ class OcrRecognitionResult {
   final String? detectedBarcode;
   final List<String> extractedLines;
   final Map<String, String> extractedKeyValues;
+  final ReceiptParseResult? receiptData;
   final List<DigitConfidence> digitConfidences;
   final double overallConfidence;
 
@@ -51,6 +125,7 @@ class OcrRecognitionResult {
     this.detectedBarcode,
     this.extractedLines = const [],
     this.extractedKeyValues = const {},
+    this.receiptData,
     required this.digitConfidences,
     required this.overallConfidence,
   });
@@ -261,6 +336,8 @@ class OcrService {
         : digitConfs.map((d) => d.confidence).reduce((a, b) => a + b) /
             digitConfs.length;
 
+    final parsedReceipt = extractStructuredReceiptOrCard(rawText);
+
     return OcrRecognitionResult(
       rawText: rawText,
       filteredValue: filtered,
@@ -269,6 +346,7 @@ class OcrService {
       detectedBarcode: barcodeValue,
       extractedLines: lines,
       extractedKeyValues: keyValues,
+      receiptData: parsedReceipt.hasMeaningfulData ? parsedReceipt : null,
       digitConfidences: digitConfs,
       overallConfidence: double.parse(avgConf.toStringAsFixed(2)),
     );
@@ -464,5 +542,155 @@ class OcrService {
     return allowPureLetters &&
         token.length <= 2 &&
         RegExp(r'^[OlISB]+$').hasMatch(token);
+  }
+
+  /// #3 Extracts structured Vendor, Invoice No, Date, Phone/Email/GSTIN,
+  /// Grand Total, and multi-row Line Items from bills, receipts, or cards.
+  ReceiptParseResult extractStructuredReceiptOrCard(String rawText) {
+    final lines = rawText
+        .split(RegExp(r'\r?\n'))
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+    if (lines.isEmpty) return const ReceiptParseResult();
+
+    String? vendor;
+    for (final line in lines.take(4)) {
+      if (line.length >= 3 &&
+          !RegExp(r'^(tax\s*invoice|receipt|bill|cash\s*memo|gstin|date|inv)',
+                  caseSensitive: false)
+              .hasMatch(line) &&
+          !RegExp(r'^\d+$').hasMatch(line)) {
+        vendor = line;
+        break;
+      }
+    }
+
+    final invMatch = RegExp(
+      r'\b(?:inv(?:oice)?|bill|receipt)\s*(?:no|#|number)?[:\s.\-]*([A-Za-z0-9\-/]{2,20})',
+      caseSensitive: false,
+    ).firstMatch(rawText);
+    final gstMatch = RegExp(
+      r'\b(\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d])\b',
+    ).firstMatch(rawText.toUpperCase());
+    final emailMatch = RegExp(
+      r'[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}',
+    ).firstMatch(rawText);
+    final phoneMatch = RegExp(
+      r'(?:\+91[\s\-]?)?[6-9]\d{9}\b',
+    ).firstMatch(rawText.replaceAll(' ', ''));
+
+    String? detectedDate;
+    final dateM = RegExp(r'\b(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4})\b')
+        .firstMatch(rawText);
+    if (dateM != null) detectedDate = dateM.group(1);
+
+    String? taxAmt;
+    String? grandTotal;
+    final items = <ReceiptLineItem>[];
+
+    final skipSummaryPattern = RegExp(
+      r'^(sub\s*total|subtotal|grand\s*total|total|net\s*amount|payable|cgst|sgst|igst|gst|tax|discount|round\s*off|cash|upi|card|change|balance)\b',
+      caseSensitive: false,
+    );
+
+    // Match lines ending with price/qty tokens: e.g. "Sugar  2  50  100.00" or "Milk 2x32 64" or "Tea 45.00"
+    final multiColLine = RegExp(
+      r'^(.+?)\s+(\d+(?:\.\d+)?)\s*[xX*]\s*(\d+(?:\.\d+)?)\s*[=:\s]*[₹$€£]?\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)$',
+    );
+    final threeNumLine = RegExp(
+      r'^(.+?)\s+(\d+(?:\.\d+)?)\s+[₹$€£]?\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s+[₹$€£]?\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)$',
+    );
+    final singlePriceLine = RegExp(
+      r'^([A-Za-z][A-Za-z0-9\s\-/&().]{2,40}?)\s+[₹$€£]?\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)$',
+    );
+
+    for (final line in lines) {
+      final cleanLine = line.replaceAll(RegExp(r'\s+'), ' ').trim();
+      final lower = cleanLine.toLowerCase();
+
+      if (RegExp(r'\b(grand\s*total|net\s*amount|total\s*payable|total)\b')
+          .hasMatch(lower)) {
+        final nums = RegExp(r'(\d+(?:,\d{3})*(?:\.\d{1,2})?)')
+            .allMatches(cleanLine)
+            .toList();
+        if (nums.isNotEmpty) {
+          grandTotal = nums.last.group(1)!.replaceAll(',', '');
+        }
+        continue;
+      }
+      if (RegExp(r'\b(gst|cgst|sgst|igst|vat|tax)\b').hasMatch(lower) &&
+          !lower.contains('invoice')) {
+        final nums = RegExp(r'(\d+(?:,\d{3})*(?:\.\d{1,2})?)')
+            .allMatches(cleanLine)
+            .toList();
+        if (nums.isNotEmpty && !cleanLine.trim().endsWith('%')) {
+          taxAmt = nums.last.group(1)!.replaceAll(',', '');
+        }
+        continue;
+      }
+
+      if (skipSummaryPattern.hasMatch(cleanLine) ||
+          lower.contains('phone') ||
+          lower.contains('mob') ||
+          lower.contains('date') ||
+          lower.contains('gstin')) {
+        continue;
+      }
+
+      final m1 = multiColLine.firstMatch(cleanLine);
+      if (m1 != null) {
+        items.add(
+          ReceiptLineItem(
+            itemName: m1.group(1)!.trim(),
+            qty: m1.group(2)!,
+            rate: m1.group(3)!,
+            amount: m1.group(4)!.replaceAll(',', ''),
+          ),
+        );
+        continue;
+      }
+      final m2 = threeNumLine.firstMatch(cleanLine);
+      if (m2 != null) {
+        items.add(
+          ReceiptLineItem(
+            itemName: m2.group(1)!.trim(),
+            qty: m2.group(2)!,
+            rate: m2.group(3)!.replaceAll(',', ''),
+            amount: m2.group(4)!.replaceAll(',', ''),
+          ),
+        );
+        continue;
+      }
+      final m3 = singlePriceLine.firstMatch(cleanLine);
+      if (m3 != null) {
+        final name = m3.group(1)!.trim();
+        final amt = m3.group(2)!.replaceAll(',', '');
+        if (name.length >= 3 && !RegExp(r'^(no|pin|code)$', caseSensitive: false).hasMatch(name)) {
+          items.add(ReceiptLineItem(itemName: name, amount: amt));
+        }
+      }
+    }
+
+    if (grandTotal == null && items.isNotEmpty) {
+      final sum = items
+          .map((e) => double.tryParse(e.amount) ?? 0)
+          .fold<double>(0, (a, b) => a + b);
+      if (sum > 0) {
+        grandTotal = sum.toStringAsFixed(sum == sum.roundToDouble() ? 0 : 2);
+      }
+    }
+
+    return ReceiptParseResult(
+      vendorName: vendor,
+      invoiceNumber: invMatch?.group(1),
+      date: detectedDate,
+      phone: phoneMatch?.group(0),
+      email: emailMatch?.group(0),
+      gstin: gstMatch?.group(1),
+      taxAmount: taxAmt,
+      grandTotal: grandTotal,
+      items: items,
+    );
   }
 }

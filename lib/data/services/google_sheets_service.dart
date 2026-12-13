@@ -381,6 +381,8 @@ class GoogleSheetsService {
   }
 
   /// Connects a workbook downloaded directly via Google Drive OAuth.
+  /// Supports native Google Sheets exports, Drive `.xlsx` files, and `.csv`
+  /// files (converting CSV cleanly into an editable `.xlsx` mirror).
   Future<GoogleSheetConnectOutcome> connectFromDriveBytes({
     required String googleEmail,
     required String driveFileId,
@@ -390,17 +392,73 @@ class GoogleSheetsService {
     String? preferredSheetName,
     String? accessToken,
   }) async {
-    final outPath = await _mirrorPathFor(driveFileId);
-    final ExcelWorkbookPreview preview;
+    if (bytes.length >= 4 &&
+        bytes[0] == 0xD0 &&
+        bytes[1] == 0xCF &&
+        bytes[2] == 0x11 &&
+        bytes[3] == 0xE0) {
+      throw GoogleSheetConnectionException(
+        '"$fileName" is a legacy .xls (97-2003) file. Open it in Google Sheets or save as .xlsx first.',
+      );
+    }
+
+    var effectiveBytes = bytes;
+    var outPath = await _mirrorPathFor(driveFileId, fileName: fileName);
+    final isZipXlsx = bytes.length >= 2 && bytes[0] == 0x50 && bytes[1] == 0x4B;
+    final lowerName = fileName.toLowerCase();
+
+    // If Drive returned CSV content (or a .csv file), convert cleanly into .xlsx.
+    if (!isZipXlsx && (lowerName.endsWith('.csv') || !lowerName.endsWith('.xlsx'))) {
+      try {
+        final dir = await _documentsDirectoryProvider();
+        final convertedPath = await _excelService.persistUploadedWorkbook(
+          bytes: bytes,
+          originalFileName: lowerName.endsWith('.csv') ? fileName : '$fileName.csv',
+          overrideDirectory: dir,
+        );
+        effectiveBytes = await File(convertedPath).readAsBytes();
+        if (convertedPath != outPath) {
+          await File(convertedPath).delete().catchError((_) => File(convertedPath));
+        }
+      } catch (_) {
+        // Fall through to inspectWorkbookBytes or Sheets v4 API fallback.
+      }
+    }
+
+    ExcelWorkbookPreview? preview;
     try {
       preview = _excelService.inspectWorkbookBytes(
-        bytes: bytes,
+        bytes: effectiveBytes,
         filePath: outPath,
         preferredSheet: preferredSheetName?.trim().isEmpty == true
             ? null
             : preferredSheetName?.trim(),
       );
     } catch (_) {
+      // If a native Google Sheet's .xlsx export couldn't be decoded directly,
+      // fall back to reading values directly via Google Sheets v4 API.
+      if (!isDriveXlsxFile && accessToken != null && accessToken.trim().isNotEmpty) {
+        final fallbackPath = await _fetchSpreadsheetViaApiToXlsx(
+          spreadsheetId: driveFileId,
+          title: fileName,
+          accessToken: accessToken.trim(),
+          targetPath: outPath,
+        );
+        if (fallbackPath != null) {
+          outPath = fallbackPath;
+          effectiveBytes = await File(outPath).readAsBytes();
+          preview = _excelService.inspectWorkbookBytes(
+            bytes: effectiveBytes,
+            filePath: outPath,
+            preferredSheet: preferredSheetName?.trim().isEmpty == true
+                ? null
+                : preferredSheetName?.trim(),
+          );
+        }
+      }
+    }
+
+    if (preview == null) {
       throw GoogleSheetConnectionException(
         'Selected Drive file "$fileName" is not a readable .xlsx workbook.',
       );
@@ -412,7 +470,7 @@ class GoogleSheetsService {
       );
     }
 
-    await File(outPath).writeAsBytes(bytes, flush: true);
+    await File(outPath).writeAsBytes(effectiveBytes, flush: true);
 
     final url = isDriveXlsxFile
         ? 'https://drive.google.com/file/d/$driveFileId/view'
@@ -436,6 +494,73 @@ class GoogleSheetsService {
       preview: preview,
       downloadedFromCloud: true,
     );
+  }
+
+  Future<String?> _fetchSpreadsheetViaApiToXlsx({
+    required String spreadsheetId,
+    required String title,
+    required String accessToken,
+    required String targetPath,
+  }) async {
+    final metaUri = _sheetsApiBaseUri.replace(
+      path: '/v4/spreadsheets/$spreadsheetId',
+      queryParameters: const {'fields': 'properties.title,sheets.properties.title'},
+    );
+    final client = _httpClientFactory()
+      ..connectionTimeout = const Duration(seconds: 12);
+    try {
+      final metaReq = await client.getUrl(metaUri);
+      metaReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer $accessToken');
+      final metaRes = await metaReq.close().timeout(const Duration(seconds: 15));
+      if (metaRes.statusCode < 200 || metaRes.statusCode >= 300) {
+        await metaRes.drain<void>();
+        return null;
+      }
+      final metaJson =
+          jsonDecode(await metaRes.transform(utf8.decoder).join()) as Map<String, dynamic>;
+      final rawSheets = (metaJson['sheets'] as List<dynamic>?) ?? const [];
+      if (rawSheets.isEmpty) return null;
+      final firstTab = ((rawSheets.first as Map<String, dynamic>)['properties']
+              as Map<String, dynamic>)['title'] as String? ??
+          'Sheet1';
+
+      final valUri = _sheetsApiBaseUri.replace(
+        path:
+            '/v4/spreadsheets/$spreadsheetId/values/${Uri.encodeComponent(_quoteSheetName(firstTab))}',
+      );
+      final valReq = await client.getUrl(valUri);
+      valReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer $accessToken');
+      final valRes = await valReq.close().timeout(const Duration(seconds: 15));
+      if (valRes.statusCode < 200 || valRes.statusCode >= 300) {
+        await valRes.drain<void>();
+        return null;
+      }
+      final valJson =
+          jsonDecode(await valRes.transform(utf8.decoder).join()) as Map<String, dynamic>;
+      final rawRows = (valJson['values'] as List<dynamic>?) ?? const [];
+      final rows = rawRows
+          .map(
+            (r) => (r as List<dynamic>)
+                .map((cell) => cell?.toString() ?? '')
+                .toList(),
+          )
+          .toList();
+
+      final headers = rows.isNotEmpty ? rows.first : <String>['ID', 'Item', 'Value'];
+      final dataRows = rows.length > 1 ? rows.sublist(1) : const <List<String>>[];
+      return await _excelService.createNewWorkbook(
+        title: title,
+        sheetName: firstTab,
+        headers: headers,
+        initialRows: dataRows,
+        exactFileName: p.basename(targetPath),
+        overrideDirectory: Directory(p.dirname(p.dirname(targetPath))),
+      );
+    } catch (_) {
+      return null;
+    } finally {
+      client.close();
+    }
   }
 
   /// Links a Google Account & Sheet ID to a local `.xlsx` mirror when offline.
@@ -770,11 +895,26 @@ class GoogleSheetsService {
     }
   }
 
-  Future<String> _mirrorPathFor(String spreadsheetId) async {
+  Future<String> _mirrorPathFor(
+    String spreadsheetId, {
+    String? fileName,
+  }) async {
     final dir = await _documentsDirectoryProvider();
     final excelDir = Directory(p.join(dir.path, 'excel_sheets'));
     if (!await excelDir.exists()) {
       await excelDir.create(recursive: true);
+    }
+    if (fileName != null && fileName.trim().isNotEmpty) {
+      final base = fileName
+          .trim()
+          .replaceAll(RegExp(r'\.(xlsx|csv|xls)$', caseSensitive: false), '')
+          .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
+          .replaceAll(RegExp(r'^_+|_+$'), '');
+      final shortId = spreadsheetId.length > 8
+          ? spreadsheetId.substring(0, 8)
+          : spreadsheetId;
+      final safeBase = base.isEmpty ? 'Drive_Sheet' : base;
+      return p.join(excelDir.path, '${safeBase}_$shortId.xlsx');
     }
     return p.join(excelDir.path, 'gsheet_$spreadsheetId.xlsx');
   }
