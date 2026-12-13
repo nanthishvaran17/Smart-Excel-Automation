@@ -9,7 +9,6 @@ import '../../core/widgets/common_cards.dart';
 import '../../core/widgets/top_pull_down_drawer.dart';
 import '../../data/services/excel_service.dart';
 import '../../data/services/google_sheets_service.dart';
-import '../../domain/entities/academic.dart';
 import '../../domain/entities/governance.dart';
 import '../../domain/entities/scanning.dart';
 import '../../domain/entities/templates.dart';
@@ -30,38 +29,51 @@ class SetupScreen extends ConsumerStatefulWidget {
 }
 
 class _SetupScreenState extends ConsumerState<SetupScreen> {
-  Subject? _selectedSubject;
-  Exam? _selectedExam;
   late ScanMode _mode;
   String _selectedColumn = 'C';
-  ColumnValueType _valueType = ColumnValueType.number;
-  bool _isDualEntrySecondPass = false;
+  ColumnValueType _valueType = ColumnValueType.text;
   bool _isLoadingExcel = false;
   String? _excelPath;
-  String _sheetName = 'Marks';
+  String _sheetName = 'Sheet1';
+  late TextEditingController _sessionTitleCtrl;
 
   @override
   void initState() {
     super.initState();
-    _mode = widget.initialMode ?? ScanMode.booklet;
     final ws = ref.read(workspaceProvider);
-    if (ws.subjects.isNotEmpty) _selectedSubject = ws.subjects.first;
-    if (ws.exams.isNotEmpty) _selectedExam = ws.exams.first;
+    _mode = widget.initialMode ?? ws.activeSession?.mode ?? ScanMode.table;
     _excelPath = ws.excelPreview?.filePath ?? ws.activeSession?.excelFilePath;
-    _sheetName = ws.excelPreview?.activeSheet ?? 'Marks';
+    _sheetName = ws.excelPreview?.activeSheet ?? ws.activeSession?.sheetName ?? 'Sheet1';
+    _selectedColumn = ws.excelPreview?.suggestedTargetColumnLetter ??
+        ws.activeSession?.targetColumn ??
+        'C';
+    _sessionTitleCtrl = TextEditingController(
+      text: ws.excelPreview?.fileName.replaceAll('.xlsx', '') ?? 'Quick Scan Sheet',
+    );
+  }
+
+  @override
+  void dispose() {
+    _sessionTitleCtrl.dispose();
+    super.dispose();
   }
 
   Future<void> _pickNormalExcelFile() async {
     if (_isLoadingExcel) return;
     setState(() => _isLoadingExcel = true);
     try {
-      final preview = await pickAndUploadExcelWorkbook(context, ref);
+      final preview = await pickAndUploadExcelWorkbook(
+        context,
+        ref,
+        activateOnCurrentSession: true,
+      );
       if (preview != null && mounted) {
         setState(() {
           _excelPath = preview.filePath;
           _sheetName = preview.activeSheet;
-          if (preview.suggestedMarkColumnLetter != null) {
-            _selectedColumn = preview.suggestedMarkColumnLetter!;
+          _sessionTitleCtrl.text = preview.fileName.replaceAll('.xlsx', '');
+          if (preview.suggestedTargetColumnLetter != null) {
+            _selectedColumn = preview.suggestedTargetColumnLetter!;
           }
         });
       }
@@ -192,7 +204,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
               SmartCard(
                 onTap: () {
                   HapticFeedback.selectionClick();
-                  Navigator.pop(ctx, 'sample');
+                  Navigator.pop(ctx, 'new_sheet');
                 },
                 padding: const EdgeInsets.all(12),
                 child: Row(
@@ -204,7 +216,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: const Icon(
-                        Icons.table_chart_outlined,
+                        Icons.add_box_outlined,
                         color: Color(0xFF7C3AED),
                       ),
                     ),
@@ -218,7 +230,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                             style: Theme.of(ctx).textTheme.titleMedium,
                           ),
                           Text(
-                            'Generate 1-row sample Excel (24CS001)',
+                            'Create a fresh Excel / Google Sheet with custom columns',
                             style: Theme.of(ctx).textTheme.bodySmall,
                           ),
                         ],
@@ -247,8 +259,8 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
       await _pickNormalExcelFile();
     } else if (choice == 'google') {
       await _showGoogleAccountSheetDialog();
-    } else if (choice == 'sample') {
-      await _createSampleSheet();
+    } else if (choice == 'new_sheet') {
+      await _createNewSheetDialog();
     }
   }
 
@@ -301,6 +313,8 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
               setState(() {
                 _excelPath = outcome.config.localMirrorPath;
                 _sheetName = outcome.preview.activeSheet;
+                _sessionTitleCtrl.text =
+                    outcome.preview.fileName.replaceAll('.xlsx', '');
               });
               Navigator.pop(ctx);
               ScaffoldMessenger.of(context).showSnackBar(
@@ -308,7 +322,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                   backgroundColor: AppTheme.accent,
                   content: Text(
                     'Google Sheet loaded for ${outcome.config.googleEmail} '
-                    '(${outcome.preview.registerToRowIndex.length} students)',
+                    '(${outcome.preview.totalDataRows} rows)',
                   ),
                 ),
               );
@@ -351,8 +365,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
                   content: Text(
-                    'Linked offline mirror for ${outcome.config.googleEmail}. '
-                    'Marks will save locally & queue for Google sync.',
+                    'Linked offline mirror for ${outcome.config.googleEmail}.',
                   ),
                 ),
               );
@@ -434,7 +447,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                     keyboardType: TextInputType.emailAddress,
                     decoration: const InputDecoration(
                       labelText: 'Google Account Email',
-                      hintText: 'faculty@gmail.com',
+                      hintText: 'name@gmail.com',
                       prefixIcon: Icon(Icons.account_circle_outlined),
                     ),
                   ),
@@ -452,7 +465,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                     controller: tabCtrl,
                     decoration: const InputDecoration(
                       labelText: 'Sheet Tab Name (Optional)',
-                      hintText: 'Marks',
+                      hintText: 'Sheet1',
                       prefixIcon: Icon(Icons.tab_outlined),
                     ),
                   ),
@@ -577,18 +590,73 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
     );
   }
 
-  Future<void> _createSampleSheet() async {
-    final ws = ref.read(workspaceProvider);
-    await ref.read(workspaceProvider.notifier).disconnectGoogleSheet();
-    final path = await ref.read(excelServiceProvider).createSampleCollegeWorkbook(
-          students: ws.students,
-        );
-    await ref.read(workspaceProvider.notifier).loadWorkbookFromPath(path);
-    if (!mounted) return;
-    setState(() {
-      _excelPath = path;
-      _sheetName = 'Marks';
-    });
+  Future<void> _createNewSheetDialog() async {
+    final titleCtrl = TextEditingController(
+      text: 'Scan_Sheet_${DateTime.now().month}_${DateTime.now().day}',
+    );
+    final tabCtrl = TextEditingController(text: 'Sheet1');
+    final headersCtrl = TextEditingController(text: 'ID, Item, Amount, Date');
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Create New Sheet'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: titleCtrl,
+                decoration: const InputDecoration(labelText: 'Sheet / File Name'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: tabCtrl,
+                decoration: const InputDecoration(labelText: 'Tab Name'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: headersCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Columns (comma separated)',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Create'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true && mounted) {
+      final headers = headersCtrl.text
+          .split(',')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      final preview = await ref
+          .read(workspaceProvider.notifier)
+          .createNewSheetWorkbook(
+            title: titleCtrl.text.trim(),
+            sheetName: tabCtrl.text.trim(),
+            headers: headers,
+          );
+      if (!mounted) return;
+      setState(() {
+        _excelPath = preview.filePath;
+        _sheetName = preview.activeSheet;
+        _sessionTitleCtrl.text = preview.fileName.replaceAll('.xlsx', '');
+      });
+    }
   }
 
   void _applyTemplate(AreaTemplate tpl) {
@@ -604,14 +672,11 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
 
   void _applyTableTemplate(TableTemplate tpl) {
     final mappedRules = tpl.excelMapping.detectedColumnToExcel.values;
-    final markRule = mappedRules.where(
-      (r) => r.valueType == ColumnValueType.number,
-    );
     setState(() {
       _mode = ScanMode.table;
-      if (markRule.isNotEmpty) {
-        _selectedColumn = markRule.first.excelColumnLetter;
-        _valueType = markRule.first.valueType;
+      if (mappedRules.isNotEmpty) {
+        _selectedColumn = mappedRules.first.excelColumnLetter;
+        _valueType = mappedRules.first.valueType;
       }
       if (tpl.excelMapping.sheetName.isNotEmpty) {
         _sheetName = tpl.excelMapping.sheetName;
@@ -624,7 +689,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
 
   Future<void> _saveTemplateDialog() async {
     final ctrl = TextEditingController(
-      text: '${_selectedSubject?.code ?? 'SUB'} Col $_selectedColumn',
+      text: 'Scan Box Col $_selectedColumn',
     );
     final name = await showMobileBottomSheet<String>(
       context: context,
@@ -674,10 +739,8 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
     if (name != null && name.isNotEmpty) {
       await ref.read(workspaceProvider.notifier).saveAreaTemplate(
             name: name,
-            subjectCode: _selectedSubject?.code ?? 'CS301',
             targetColumn: _selectedColumn,
             valueType: _valueType,
-            maxMarks: _selectedSubject?.maxMarks ?? 100,
           );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -688,25 +751,20 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
   }
 
   Future<void> _startScanning() async {
-    final ws = ref.read(workspaceProvider);
-    final subject = _selectedSubject ?? ws.subjects.first;
-    final exam = _selectedExam ?? ws.exams.first;
     var path = _excelPath;
     if (path == null || path.isEmpty) {
-      path = await ref.read(excelServiceProvider).createSampleCollegeWorkbook(
-            students: ws.students,
-          );
+      path = await ref.read(excelServiceProvider).createStarterWorkbook();
     }
 
     await ref.read(workspaceProvider.notifier).createOrActivateSession(
-          subject: subject,
-          exam: exam,
+          title: _sessionTitleCtrl.text.trim().isEmpty
+              ? 'Quick Scan Sheet'
+              : _sessionTitleCtrl.text.trim(),
           excelFilePath: path,
           sheetName: _sheetName,
           targetColumn: _selectedColumn,
           valueType: _valueType,
           mode: _mode,
-          isDualEntrySecondPass: _isDualEntrySecondPass,
         );
 
     if (!mounted) return;
@@ -732,7 +790,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
       body: ListView(
         padding: const EdgeInsets.all(AppTheme.s16),
         children: [
-          // Step 1: Excel Source Picker (Normal .xlsx vs Google Account Excel)
+          // Step 1: Sheet Source Picker
           SmartCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -745,7 +803,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                 if (googleCfg != null) ...[
                   StatusPill(
                     label:
-                        'Google Excel • ${googleCfg.googleEmail}${googleCfg.isOfflineMirror ? ' (Offline Mirror)' : ''}',
+                        'Google Sheet • ${googleCfg.googleEmail}${googleCfg.isOfflineMirror ? ' (Offline Mirror)' : ''}',
                     color: AppTheme.primary,
                     icon: Icons.cloud_done_outlined,
                   ),
@@ -757,7 +815,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                       Expanded(
                         child: StatusPill(
                           label:
-                              '${preview.fileName} • ${preview.registerToRowIndex.length} students matched',
+                              '${preview.fileName} • ${preview.totalDataRows} rows',
                           color: AppTheme.accent,
                           icon: Icons.check_circle_outline,
                         ),
@@ -790,13 +848,13 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                       TextButton.icon(
                         onPressed: () => showSheetAccessDialog(context, ref),
                         icon: const Icon(Icons.admin_panel_settings_outlined, size: 18),
-                        label: const Text('Access & Owner'),
+                        label: const Text('Access'),
                       ),
                     ],
                   ),
                   const SizedBox(height: AppTheme.s8),
                 ],
-                if (preview != null && preview.sheetNames.length > 1) ...[
+                if (preview != null && preview.sheetNames.isNotEmpty) ...[
                   MobilePickerField(
                     label: 'Worksheet Tab',
                     prefixIcon: Icons.tab_outlined,
@@ -834,9 +892,9 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                           if (mounted) {
                             setState(() {
                               _sheetName = updated.activeSheet;
-                              if (updated.suggestedMarkColumnLetter != null) {
+                              if (updated.suggestedTargetColumnLetter != null) {
                                 _selectedColumn =
-                                    updated.suggestedMarkColumnLetter!;
+                                    updated.suggestedTargetColumnLetter!;
                               }
                             });
                           }
@@ -873,7 +931,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                               )
                             : const Icon(Icons.upload_file_rounded),
                         label: Text(
-                          _isLoadingExcel ? 'Loading...' : 'Local .xlsx / .csv',
+                          _isLoadingExcel ? 'Loading...' : 'Local .xlsx',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -894,7 +952,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
           ),
           const SizedBox(height: AppTheme.s16),
 
-          // Step 2: Mode, Subject & Exam
+          // Step 2: Scan Mode & Session Name
           SmartCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -909,18 +967,18 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                   child: SegmentedButton<ScanMode>(
                     segments: const [
                       ButtonSegment(
-                        value: ScanMode.booklet,
-                        label: Text('Booklet'),
-                        icon: Icon(Icons.menu_book_rounded),
-                      ),
-                      ButtonSegment(
                         value: ScanMode.table,
                         label: Text('Table'),
                         icon: Icon(Icons.grid_on_rounded),
                       ),
                       ButtonSegment(
+                        value: ScanMode.document,
+                        label: Text('Form'),
+                        icon: Icon(Icons.article_outlined),
+                      ),
+                      ButtonSegment(
                         value: ScanMode.singleValue,
-                        label: Text('Single'),
+                        label: Text('Cell'),
                         icon: Icon(Icons.pin_rounded),
                       ),
                     ],
@@ -932,150 +990,86 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                   ),
                 ),
                 const SizedBox(height: AppTheme.s16),
-                MobilePickerField(
-                  label: l10n.t('select_subject'),
-                  prefixIcon: Icons.book_outlined,
-                  valueText: _selectedSubject != null
-                      ? '${_selectedSubject!.code} - ${_selectedSubject!.name}'
-                      : 'Choose Subject',
-                  onTap: () async {
-                    final s = await showMobilePickerSheet<Subject>(
-                      context: context,
-                      title: l10n.t('select_subject'),
-                      headerIcon: Icons.book_outlined,
-                      selectedValue: _selectedSubject,
-                      options: ws.subjects
-                          .map(
-                            (sub) => MobilePickerOption<Subject>(
-                              value: sub,
-                              label: '${sub.code} - ${sub.name}',
-                              subtitle:
-                                  'Max ${sub.maxMarks.toInt()} • Pass ${sub.passMarks.toInt()}',
-                            ),
-                          )
-                          .toList(),
-                    );
-                    if (s != null && mounted) {
-                      setState(() => _selectedSubject = s);
-                    }
-                  },
-                ),
-                const SizedBox(height: AppTheme.s16),
-                MobilePickerField(
-                  label: l10n.t('select_exam'),
-                  prefixIcon: Icons.event_note_outlined,
-                  valueText: _selectedExam?.name ?? 'Choose Exam',
-                  onTap: () async {
-                    final e = await showMobilePickerSheet<Exam>(
-                      context: context,
-                      title: l10n.t('select_exam'),
-                      headerIcon: Icons.event_note_outlined,
-                      selectedValue: _selectedExam,
-                      options: ws.exams
-                          .map(
-                            (ex) => MobilePickerOption<Exam>(
-                              value: ex,
-                              label: ex.name,
-                              subtitle: '${ex.examType} • ${ex.academicYear}',
-                            ),
-                          )
-                          .toList(),
-                    );
-                    if (e != null && mounted) {
-                      setState(() => _selectedExam = e);
-                    }
-                  },
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: AppTheme.s16),
-
-          // Step 3: Target Column, Value Type & Dual-Entry Check
-          SmartCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: MobilePickerField(
-                        label: l10n.t('select_column'),
-                        valueText: 'Col $_selectedColumn',
-                        onTap: () async {
-                          final v = await showMobilePickerSheet<String>(
-                            context: context,
-                            title: l10n.t('select_column'),
-                            headerIcon: Icons.view_column_outlined,
-                            selectedValue: _selectedColumn,
-                            options: List.generate(
-                              math.max(26, preview?.headers.length ?? 26),
-                              (idx) {
-                                final col = ExcelService.indexToColumnLetter(idx);
-                                final header = (preview != null &&
-                                        idx < preview.headers.length)
-                                    ? preview.headers[idx].trim()
-                                    : '';
-                                return MobilePickerOption<String>(
-                                  value: col,
-                                  label: header.isEmpty
-                                      ? 'Column $col'
-                                      : 'Col $col • $header',
-                                );
-                              },
-                            ),
-                          );
-                          if (v != null && mounted) {
-                            setState(() => _selectedColumn = v);
-                          }
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: AppTheme.s8),
-                    Expanded(
-                      child: MobilePickerField(
-                        label: l10n.t('value_type'),
-                        valueText: _valueType.label,
-                        onTap: () async {
-                          final v = await showMobilePickerSheet<ColumnValueType>(
-                            context: context,
-                            title: l10n.t('value_type'),
-                            headerIcon: Icons.tune_rounded,
-                            selectedValue: _valueType,
-                            options: ColumnValueType.values
-                                .map(
-                                  (t) => MobilePickerOption<ColumnValueType>(
-                                    value: t,
-                                    label: t.label,
-                                  ),
-                                )
-                                .toList(),
-                          );
-                          if (v != null && mounted) {
-                            setState(() => _valueType = v);
-                          }
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: AppTheme.s8),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Dual-Entry Verification (2nd Pass)'),
-                  subtitle: const Text(
-                    'Flags mismatch against another staff member\'s scan',
+                TextField(
+                  controller: _sessionTitleCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Sheet / Batch Label',
+                    prefixIcon: Icon(Icons.label_outline_rounded),
                   ),
-                  value: _isDualEntrySecondPass,
-                  onChanged: (v) =>
-                      setState(() => _isDualEntrySecondPass = v),
                 ),
               ],
             ),
           ),
           const SizedBox(height: AppTheme.s16),
 
-          // Step 4: Saved Area & Table Templates
+          // Step 3: Default Target Column & Value Type
+          SmartCard(
+            child: Row(
+              children: [
+                Expanded(
+                  child: MobilePickerField(
+                    label: l10n.t('select_column'),
+                    valueText: 'Col $_selectedColumn',
+                    onTap: () async {
+                      final v = await showMobilePickerSheet<String>(
+                        context: context,
+                        title: l10n.t('select_column'),
+                        headerIcon: Icons.view_column_outlined,
+                        selectedValue: _selectedColumn,
+                        options: List.generate(
+                          math.max(26, preview?.headers.length ?? 26),
+                          (idx) {
+                            final col = ExcelService.indexToColumnLetter(idx);
+                            final header = (preview != null &&
+                                    idx < preview.headers.length)
+                                ? preview.headers[idx].trim()
+                                : '';
+                            return MobilePickerOption<String>(
+                              value: col,
+                              label: header.isEmpty
+                                  ? 'Column $col'
+                                  : 'Col $col • $header',
+                            );
+                          },
+                        ),
+                      );
+                      if (v != null && mounted) {
+                        setState(() => _selectedColumn = v);
+                      }
+                    },
+                  ),
+                ),
+                const SizedBox(width: AppTheme.s8),
+                Expanded(
+                  child: MobilePickerField(
+                    label: l10n.t('value_type'),
+                    valueText: _valueType.label,
+                    onTap: () async {
+                      final v = await showMobilePickerSheet<ColumnValueType>(
+                        context: context,
+                        title: l10n.t('value_type'),
+                        headerIcon: Icons.tune_rounded,
+                        selectedValue: _valueType,
+                        options: ColumnValueType.values
+                            .map(
+                              (t) => MobilePickerOption<ColumnValueType>(
+                                value: t,
+                                label: t.label,
+                              ),
+                            )
+                            .toList(),
+                      );
+                      if (v != null && mounted) {
+                        setState(() => _valueType = v);
+                      }
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppTheme.s16),
+
           if (ws.areaTemplates.isNotEmpty || ws.tableTemplates.isNotEmpty) ...[
             Text(
               l10n.t('saved_templates'),
@@ -1125,7 +1119,6 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                     Navigator.of(context).push(
                       MaterialPageRoute(
                         builder: (_) => TemplateDesignerScreen(
-                          initialSubjectCode: _selectedSubject?.code ?? 'CS301',
                           initialColumn: _selectedColumn,
                         ),
                       ),
@@ -1133,7 +1126,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                   },
                   icon: const Icon(Icons.crop_free_rounded),
                   label: const Text(
-                    'Design Front-Page',
+                    'Design Scan Box',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
