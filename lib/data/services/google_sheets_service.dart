@@ -316,10 +316,8 @@ class GoogleSheetsService {
         exportUri,
         accessToken: trimmedToken,
       );
-    } on GoogleSheetConnectionException catch (e) {
-      if (e.requiresAuthOrSharing &&
-          trimmedToken != null &&
-          trimmedToken.isNotEmpty) {
+    } on GoogleSheetConnectionException catch (_) {
+      if (trimmedToken != null && trimmedToken.isNotEmpty) {
         final driveExportUri = _driveExportBaseUri.replace(
           path: '/drive/v3/files/$spreadsheetId/export',
           queryParameters: const {

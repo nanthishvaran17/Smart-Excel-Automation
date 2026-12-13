@@ -98,11 +98,15 @@ class ProfileSettingsScreen extends ConsumerWidget {
               children: [
                 Row(
                   children: [
-                    Text(
-                      l10n.t('cloud_backup'),
-                      style: Theme.of(context).textTheme.titleMedium,
+                    Expanded(
+                      child: Text(
+                        l10n.t('cloud_backup'),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
                     ),
-                    const Spacer(),
+                    const SizedBox(width: 8),
                     StatusPill(
                       label: '${ws.pendingSyncCount} Pending',
                       color: ws.pendingSyncCount == 0

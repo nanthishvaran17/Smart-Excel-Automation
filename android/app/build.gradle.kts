@@ -31,6 +31,8 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         multiDexEnabled = true
+        // Strip 80+ unused Play Services / AndroidX locale resources from APK
+        resourceConfigurations += listOf("en", "ta")
     }
 
     signingConfigs {
@@ -65,6 +67,18 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+        }
+        resources {
+            excludes += setOf(
+                "META-INF/*.kotlin_module",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+                "META-INF/proguard/*",
+                "META-INF/*.version",
+                "DebugProbesKt.bin",
+            )
         }
     }
 }

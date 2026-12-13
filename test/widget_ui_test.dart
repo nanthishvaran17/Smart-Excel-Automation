@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:smart_mark_scan/app.dart';
 import 'package:smart_mark_scan/core/theme/app_theme.dart';
+import 'package:smart_mark_scan/data/services/ocr_service.dart';
+import 'package:smart_mark_scan/data/services/table_detector_service.dart';
 import 'package:smart_mark_scan/presentation/navigation/main_shell.dart';
 import 'package:smart_mark_scan/presentation/providers/app_providers.dart';
 import 'package:smart_mark_scan/presentation/screens/files_screen.dart';
@@ -14,6 +16,7 @@ import 'package:smart_mark_scan/presentation/screens/scan_screen.dart';
 import 'package:smart_mark_scan/presentation/screens/setup_screen.dart';
 import 'package:smart_mark_scan/presentation/screens/table_editor_screen.dart';
 import 'package:smart_mark_scan/presentation/widgets/biometric_lock_overlay.dart';
+import 'package:smart_mark_scan/presentation/widgets/scan_to_sheet_popup.dart';
 
 void main() {
   setUp(() {
@@ -21,12 +24,12 @@ void main() {
   });
 
   for (final size in const [
-    Size(360, 640), // Compact Android phone
-    Size(412, 915), // Standard Pixel phone
-    Size(800, 1280), // Tablet / Large screen
+    Size(360, 640),
+    Size(412, 915),
+    Size(800, 1280),
   ]) {
     testWidgets(
-      'LoginScreen renders cleanly in light & dark mode at ${size.width}x${size.height}',
+      'LoginScreen renders Google Sign-In & Offline option cleanly at ${size.width}x${size.height}',
       (tester) async {
         tester.view.physicalSize = size;
         tester.view.devicePixelRatio = 1.0;
@@ -39,10 +42,11 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Select Your Role'), findsOneWidget);
-        expect(find.text('Staff'), findsOneWidget);
-        expect(find.text('HOD'), findsOneWidget);
-        expect(find.text('Exam Cell'), findsOneWidget);
+        expect(find.text('Sign In to Smart Excel'), findsOneWidget);
+        expect(find.text('Continue with Google'), findsOneWidget);
+        expect(find.text('Continue Offline'), findsOneWidget);
+        expect(find.text('HOD'), findsNothing);
+        expect(find.text('Exam Cell'), findsNothing);
       },
     );
   }
@@ -57,10 +61,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Profile & Settings'), findsOneWidget);
+    expect(find.text('Account & Settings'), findsOneWidget);
     expect(find.text('White'), findsOneWidget);
     expect(find.text('Deep Teal'), findsOneWidget);
-    expect(find.text('Role & Access Permissions'), findsOneWidget);
+    expect(find.text('Grace & Moderation Rules'), findsNothing);
 
     final element = tester.element(find.byType(ProfileSettingsScreen));
     final container = ProviderScope.containerOf(element);
@@ -71,11 +75,10 @@ void main() {
         .setPalette(AppColorPalette.tealAmber);
     await tester.pumpAndSettle();
 
-    expect(find.text('சுயவிவரம் & அமைப்புகள்'), findsOneWidget);
+    expect(find.text('கணக்கு & அமைப்புகள்'), findsOneWidget);
     expect(container.read(themeModeProvider), ThemeMode.dark);
     expect(container.read(colorPaletteProvider), AppColorPalette.tealAmber);
 
-    // Switch back to White (Light) theme cleanly
     container.read(themeModeProvider.notifier).setThemeMode(ThemeMode.light);
     await tester.pumpAndSettle();
     expect(container.read(themeModeProvider), ThemeMode.light);
@@ -90,7 +93,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Smart Mark Scan Locked'), findsOneWidget);
+    expect(find.text('Smart Excel Scan Locked'), findsOneWidget);
     expect(find.text('Unlock with Fingerprint'), findsOneWidget);
   });
 
@@ -107,9 +110,56 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Choose Excel Source'), findsOneWidget);
+    expect(find.text('Choose Sheet Source'), findsOneWidget);
     expect(find.textContaining('Local .xlsx'), findsOneWidget);
     expect(find.text('Google Sheet'), findsOneWidget);
+  });
+
+  testWidgets('ScanToSheetPopup shows sheet, tab, column selection, and New Sheet option',
+      (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: SmartMarkScanApp(
+          homeOverride: Scaffold(
+            body: ScanToSheetPopup(
+              tableGrid: TableDetectorService.defaultSampleGrid(),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Convert Scan to Sheet'), findsOneWidget);
+    expect(find.text('+ New Sheet'), findsOneWidget);
+    expect(find.text('Select Tab'), findsOneWidget);
+    expect(find.text('New Tab'), findsOneWidget);
+    expect(find.text('Convert & Save Rows'), findsOneWidget);
+
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: SmartMarkScanApp(
+          homeOverride: Scaffold(
+            body: ScanToSheetPopup(
+              ocrResult: OcrRecognitionResult(
+                rawText: 'ID: INV-101\nAmount: 1250',
+                filteredValue: '1250',
+                detectedKey: 'INV-101',
+                digitConfidences: [],
+                overallConfidence: 0.94,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Select Target Column'), findsOneWidget);
+    expect(find.text('Convert & Save to Sheet'), findsOneWidget);
   });
 
   for (final entry in <String, Widget>{
@@ -151,7 +201,7 @@ void main() {
     );
   }
 
-  testWidgets('MainShell shows 4 tabs without Reports/Analytics',
+  testWidgets('MainShell shows 4 clean tabs without college/analytics bloat',
       (tester) async {
     await tester.pumpWidget(
       const ProviderScope(
@@ -163,9 +213,8 @@ void main() {
     expect(find.byType(NavigationDestination), findsNWidgets(4));
     expect(find.text('Home'), findsOneWidget);
     expect(find.text('Scan'), findsOneWidget);
-    expect(find.text('Files'), findsOneWidget);
-    expect(find.text('Profile'), findsOneWidget);
+    expect(find.text('Sheets'), findsOneWidget);
+    expect(find.text('Settings'), findsOneWidget);
     expect(find.text('Reports'), findsNothing);
-    expect(find.text('Analytics & Results'), findsNothing);
   });
 }

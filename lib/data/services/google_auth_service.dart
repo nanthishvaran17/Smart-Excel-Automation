@@ -56,7 +56,9 @@ class GoogleAccountSession {
       displayName: json['displayName'] as String?,
       photoUrl: json['photoUrl'] as String?,
       accessToken: accessToken,
-      signedInAt: DateTime.parse(json['signedInAt'] as String),
+      signedInAt:
+          DateTime.tryParse((json['signedInAt'] as String?) ?? '') ??
+              DateTime.now(),
     );
   }
 }

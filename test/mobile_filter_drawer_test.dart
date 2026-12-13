@@ -20,8 +20,8 @@ class _FakeStorageRepo implements LocalStorageRepository {
     return results
         .where(
           (r) =>
-              r.registerNumber.toLowerCase().contains(q) ||
-              r.studentName.toLowerCase().contains(q),
+              r.rowKey.toLowerCase().contains(q) ||
+              r.rowLabel.toLowerCase().contains(q),
         )
         .toList();
   }
@@ -41,10 +41,10 @@ void main() {
       ScanResult(
         id: 'R1',
         sessionId: 'S1',
-        registerNumber: '24CS002',
-        studentName: 'Bala',
-        rawOcrText: '85',
-        confirmedValue: '85',
+        rowKey: 'INV-102',
+        rowLabel: 'Paper',
+        rawOcrText: '850',
+        confirmedValue: '850',
         valueType: ColumnValueType.number,
         digitConfidences: const [
           DigitConfidence(character: '8', confidence: 0.95),
@@ -58,10 +58,10 @@ void main() {
       ScanResult(
         id: 'R2',
         sessionId: 'S1',
-        registerNumber: '24CS001',
-        studentName: 'Aarav',
-        rawOcrText: '32',
-        confirmedValue: '32',
+        rowKey: 'INV-101',
+        rowLabel: 'Ink',
+        rawOcrText: '320',
+        confirmedValue: '320',
         valueType: ColumnValueType.number,
         digitConfidences: const [
           DigitConfidence(character: '3', confidence: 0.62),
@@ -70,101 +70,63 @@ void main() {
         overallConfidence: 0.72,
         croppedImagePath: '',
         targetColumn: 'D',
-        hasDualEntryMismatch: true,
-        dualEntryOtherValue: '35',
         isEncryptedProof: false,
         scannedAt: baseTime.add(const Duration(minutes: 5)),
       ),
-      ScanResult(
-        id: 'R3',
-        sessionId: 'S1',
-        registerNumber: '24CS003',
-        studentName: 'Charan',
-        rawOcrText: 'AB',
-        confirmedValue: 'AB',
-        valueType: ColumnValueType.number,
-        specialStatus: MarkSpecialStatus.absent,
-        digitConfidences: const [],
-        overallConfidence: 0.98,
-        croppedImagePath: '/proofs/r3.enc',
-        targetColumn: 'C',
-        scannedAt: baseTime.add(const Duration(minutes: 10)),
-      ),
     ];
 
-    test('filters by review status, result band, column, and proof flags', () {
+    test('filters by confidence status, column, and proof flags', () {
       expect(
-        applyMarksFilter(
+        applyEntriesFilter(
           samples,
-          const MarksFilterState(reviewFilter: MarkReviewFilter.needsReview),
+          const EntriesFilterState(reviewFilter: EntryReviewFilter.needsReview),
         ).map((e) => e.id),
         ['R2'],
       );
       expect(
-        applyMarksFilter(
+        applyEntriesFilter(
           samples,
-          const MarksFilterState(reviewFilter: MarkReviewFilter.verified),
-        ).map((e) => e.id),
-        ['R3', 'R1'],
-      );
-      expect(
-        applyMarksFilter(
-          samples,
-          const MarksFilterState(resultFilter: MarkResultFilter.pass),
+          const EntriesFilterState(reviewFilter: EntryReviewFilter.verified),
         ).map((e) => e.id),
         ['R1'],
       );
       expect(
-        applyMarksFilter(
+        applyEntriesFilter(
           samples,
-          const MarksFilterState(resultFilter: MarkResultFilter.fail),
+          const EntriesFilterState(columnFilter: 'D'),
         ).map((e) => e.id),
         ['R2'],
       );
       expect(
-        applyMarksFilter(
+        applyEntriesFilter(
           samples,
-          const MarksFilterState(resultFilter: MarkResultFilter.absent),
+          const EntriesFilterState(withProofOnly: true, encryptedOnly: true),
         ).map((e) => e.id),
-        ['R3'],
-      );
-      expect(
-        applyMarksFilter(
-          samples,
-          const MarksFilterState(columnFilter: 'D'),
-        ).map((e) => e.id),
-        ['R2'],
-      );
-      expect(
-        applyMarksFilter(
-          samples,
-          const MarksFilterState(withProofOnly: true, encryptedOnly: true),
-        ).map((e) => e.id),
-        ['R3', 'R1'],
+        ['R1'],
       );
     });
 
-    test('sorts by register number, mark, and confidence', () {
+    test('sorts by key, value, and confidence', () {
       expect(
-        applyMarksFilter(
+        applyEntriesFilter(
           samples,
-          const MarksFilterState(sortOption: MarkSortOption.regAsc),
-        ).map((e) => e.registerNumber),
-        ['24CS001', '24CS002', '24CS003'],
+          const EntriesFilterState(sortOption: EntrySortOption.keyAsc),
+        ).map((e) => e.rowKey),
+        ['INV-101', 'INV-102'],
       );
       expect(
-        applyMarksFilter(
+        applyEntriesFilter(
           samples,
-          const MarksFilterState(sortOption: MarkSortOption.highestMark),
+          const EntriesFilterState(sortOption: EntrySortOption.highestValue),
         ).map((e) => e.id),
-        ['R1', 'R2', 'R3'],
+        ['R1', 'R2'],
       );
       expect(
-        applyMarksFilter(
+        applyEntriesFilter(
           samples,
-          const MarksFilterState(sortOption: MarkSortOption.lowestConfidence),
+          const EntriesFilterState(sortOption: EntrySortOption.lowestConfidence),
         ).map((e) => e.id),
-        ['R2', 'R1', 'R3'],
+        ['R2', 'R1'],
       );
     });
 
@@ -172,40 +134,30 @@ void main() {
       final sessions = [
         ScanSession(
           id: 'S1',
-          title: 'CS301 Midsem',
-          subjectId: 'SUB1',
-          subjectName: 'Data Structures',
-          examId: 'E1',
-          examName: 'Mid',
-          excelFilePath: 'cs301.xlsx',
-          sheetName: 'Marks',
+          title: 'Expenses Sheet',
+          excelFilePath: 'expenses.xlsx',
+          sheetName: 'Sheet1',
           targetColumn: 'C',
           valueType: ColumnValueType.number,
-          mode: ScanMode.booklet,
-          totalExpected: 10,
+          mode: ScanMode.document,
           scannedCount: 8,
-          staffId: 'U1',
-          staffName: 'Kavitha',
+          ownerId: 'U1',
+          ownerName: 'User',
           isSynced: true,
           createdAt: baseTime,
           updatedAt: baseTime,
         ),
         ScanSession(
           id: 'S2',
-          title: 'MA301 Endsem',
-          subjectId: 'SUB2',
-          subjectName: 'Discrete Math',
-          examId: 'E2',
-          examName: 'End',
-          excelFilePath: 'ma301.xlsx',
-          sheetName: 'Marks',
+          title: 'Inventory Table',
+          excelFilePath: 'inventory.xlsx',
+          sheetName: 'Stock',
           targetColumn: 'D',
           valueType: ColumnValueType.number,
           mode: ScanMode.table,
-          totalExpected: 10,
           scannedCount: 2,
-          staffId: 'U2',
-          staffName: 'Arun',
+          ownerId: 'U2',
+          ownerName: 'User',
           isSynced: false,
           createdAt: baseTime,
           updatedAt: baseTime.add(const Duration(hours: 1)),
@@ -219,7 +171,7 @@ void main() {
             modeFilter: SessionModeFilter.table,
             syncFilter: SessionSyncFilter.offlineSaved,
           ),
-          'discrete',
+          'inventory',
         ).map((s) => s.id),
         ['S2'],
       );
@@ -237,10 +189,10 @@ void main() {
         ScanResult(
           id: 'R1',
           sessionId: 'S1',
-          registerNumber: '24CS001',
-          studentName: 'Aarav',
-          rawOcrText: '85',
-          confirmedValue: '85',
+          rowKey: 'INV-101',
+          rowLabel: 'Paper',
+          rawOcrText: '850',
+          confirmedValue: '850',
           valueType: ColumnValueType.number,
           digitConfidences: const [
             DigitConfidence(character: '8', confidence: 0.95),
@@ -254,10 +206,10 @@ void main() {
         ScanResult(
           id: 'R2',
           sessionId: 'S1',
-          registerNumber: '24CS002',
-          studentName: 'Bala',
-          rawOcrText: '32',
-          confirmedValue: '32',
+          rowKey: 'INV-102',
+          rowLabel: 'Ink',
+          rawOcrText: '320',
+          confirmedValue: '320',
           valueType: ColumnValueType.number,
           digitConfidences: const [
             DigitConfidence(character: '3', confidence: 0.60),
@@ -282,29 +234,25 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('files_filter_button')));
       await tester.pumpAndSettle();
 
-      // Verify Top Pull-Down Drawer opens with mobile filter sections
       expect(find.text('Filter & Sort'), findsNWidgets(2));
-      expect(find.text('Verification & Review Status'), findsOneWidget);
-      expect(find.text('Mark & Attendance Result'), findsOneWidget);
-      expect(find.text('Sort Records By'), findsOneWidget);
+      expect(find.text('OCR Confidence Status'), findsOneWidget);
+      expect(find.text('Sort Entries By'), findsOneWidget);
 
-      // Select Low Confidence inside the top drawer and Apply
-      await tester.tap(find.text('Low Confidence').last);
+      await tester.tap(find.text('Needs Review').last);
       await tester.pumpAndSettle();
 
       await tester.tap(find.textContaining('Apply Filters'));
       await tester.pumpAndSettle();
 
-      // Quick strip reflects active filter count and filters list to 24CS002 only
       expect(find.text('Filter & Sort (1)'), findsOneWidget);
-      expect(find.text('24CS002 • Bala'), findsOneWidget);
-      expect(find.text('24CS001 • Aarav'), findsNothing);
+      expect(find.text('INV-102 • Ink'), findsOneWidget);
+      expect(find.text('INV-101 • Paper'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
 
   testWidgets(
-    'SetupScreen opens mobile-native picker bottom sheet cleanly at 360x640',
+    'SetupScreen opens column picker bottom sheet cleanly at 360x640',
     (tester) async {
       tester.view.physicalSize = const Size(360, 640);
       tester.view.devicePixelRatio = 1.0;

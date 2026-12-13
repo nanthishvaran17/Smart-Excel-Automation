@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,81 +17,63 @@ import '../widgets/excel_preview_sheet.dart';
 import '../widgets/google_drive_picker_sheet.dart';
 import '../widgets/sheet_access_dialog.dart';
 
-enum MarkReviewFilter {
+enum EntryReviewFilter {
   all('All'),
   needsReview('Needs Review'),
   lowConfidence('Low Confidence'),
-  mismatches('Mismatches'),
   verified('Verified');
 
   final String label;
-  const MarkReviewFilter(this.label);
+  const EntryReviewFilter(this.label);
 }
 
-enum MarkResultFilter {
-  all('All'),
-  pass('Pass (≥40)'),
-  fail('Fail (<40)'),
-  absent('Absent (AB)'),
-  specialHold('MP / WH');
-
-  final String label;
-  const MarkResultFilter(this.label);
-}
-
-enum MarkSortOption {
+enum EntrySortOption {
   latest('Latest Scanned'),
-  regAsc('Register No (A–Z)'),
-  highestMark('Highest Mark'),
-  lowestMark('Lowest Mark'),
+  keyAsc('ID / Key (A–Z)'),
+  highestValue('Highest Value'),
   lowestConfidence('Lowest Confidence');
 
   final String label;
-  const MarkSortOption(this.label);
+  const EntrySortOption(this.label);
 }
 
-class MarksFilterState {
-  final MarkReviewFilter reviewFilter;
-  final MarkResultFilter resultFilter;
+class EntriesFilterState {
+  final EntryReviewFilter reviewFilter;
   final String? columnFilter;
   final bool withProofOnly;
   final bool encryptedOnly;
-  final MarkSortOption sortOption;
+  final EntrySortOption sortOption;
 
-  const MarksFilterState({
-    this.reviewFilter = MarkReviewFilter.all,
-    this.resultFilter = MarkResultFilter.all,
+  const EntriesFilterState({
+    this.reviewFilter = EntryReviewFilter.all,
     this.columnFilter,
     this.withProofOnly = false,
     this.encryptedOnly = false,
-    this.sortOption = MarkSortOption.latest,
+    this.sortOption = EntrySortOption.latest,
   });
 
-  static const empty = MarksFilterState();
+  static const empty = EntriesFilterState();
 
   int get activeCount {
     var count = 0;
-    if (reviewFilter != MarkReviewFilter.all) count++;
-    if (resultFilter != MarkResultFilter.all) count++;
+    if (reviewFilter != EntryReviewFilter.all) count++;
     if (columnFilter != null) count++;
     if (withProofOnly) count++;
     if (encryptedOnly) count++;
-    if (sortOption != MarkSortOption.latest) count++;
+    if (sortOption != EntrySortOption.latest) count++;
     return count;
   }
 
-  MarksFilterState copyWith({
-    MarkReviewFilter? reviewFilter,
-    MarkResultFilter? resultFilter,
+  EntriesFilterState copyWith({
+    EntryReviewFilter? reviewFilter,
     String? columnFilter,
     bool clearColumnFilter = false,
     bool? withProofOnly,
     bool? encryptedOnly,
-    MarkSortOption? sortOption,
+    EntrySortOption? sortOption,
   }) {
-    return MarksFilterState(
+    return EntriesFilterState(
       reviewFilter: reviewFilter ?? this.reviewFilter,
-      resultFilter: resultFilter ?? this.resultFilter,
       columnFilter:
           clearColumnFilter ? null : (columnFilter ?? this.columnFilter),
       withProofOnly: withProofOnly ?? this.withProofOnly,
@@ -104,9 +85,9 @@ class MarksFilterState {
 
 enum SessionModeFilter {
   all('All'),
-  booklet('Booklet'),
   table('Table'),
-  singleValue('Single');
+  document('Form / Text'),
+  singleValue('Quick Cell');
 
   final String label;
   const SessionModeFilter(this.label);
@@ -115,7 +96,7 @@ enum SessionModeFilter {
 enum SessionSyncFilter {
   all('All'),
   synced('Synced'),
-  offlineSaved('Offline Saved');
+  offlineSaved('Saved Locally');
 
   final String label;
   const SessionSyncFilter(this.label);
@@ -123,7 +104,7 @@ enum SessionSyncFilter {
 
 enum SessionSortOption {
   latestUpdated('Latest Updated'),
-  highestProgress('Most Progress'),
+  mostScanned('Most Entries'),
   titleAsc('Title (A–Z)');
 
   final String label;
@@ -164,56 +145,21 @@ class SessionsFilterState {
   }
 }
 
-List<ScanResult> applyMarksFilter(
+List<ScanResult> applyEntriesFilter(
   List<ScanResult> input,
-  MarksFilterState filter, {
-  double passMarks = 40,
-}) {
+  EntriesFilterState filter,
+) {
   final filtered = input.where((r) {
     switch (filter.reviewFilter) {
-      case MarkReviewFilter.all:
+      case EntryReviewFilter.all:
         break;
-      case MarkReviewFilter.needsReview:
-        if (!r.hasLowConfidenceDigits &&
-            !r.hasDualEntryMismatch &&
-            !r.hasTotalMismatch) {
-          return false;
-        }
-      case MarkReviewFilter.lowConfidence:
+      case EntryReviewFilter.needsReview:
+      case EntryReviewFilter.lowConfidence:
         if (!r.hasLowConfidenceDigits && r.overallConfidence >= 0.78) {
           return false;
         }
-      case MarkReviewFilter.mismatches:
-        if (!r.hasDualEntryMismatch && !r.hasTotalMismatch) {
-          return false;
-        }
-      case MarkReviewFilter.verified:
-        if (r.hasLowConfidenceDigits ||
-            r.hasDualEntryMismatch ||
-            r.hasTotalMismatch ||
-            r.overallConfidence < 0.78) {
-          return false;
-        }
-    }
-
-    final valUpper = r.confirmedValue.trim().toUpperCase();
-    final mark = r.numericMark;
-    switch (filter.resultFilter) {
-      case MarkResultFilter.all:
-        break;
-      case MarkResultFilter.pass:
-        if (mark == null || mark < passMarks) return false;
-      case MarkResultFilter.fail:
-        if (mark == null || mark >= passMarks) return false;
-      case MarkResultFilter.absent:
-        if (r.specialStatus != MarkSpecialStatus.absent && valUpper != 'AB') {
-          return false;
-        }
-      case MarkResultFilter.specialHold:
-        if (r.specialStatus != MarkSpecialStatus.malpractice &&
-            r.specialStatus != MarkSpecialStatus.withheld &&
-            valUpper != 'MP' &&
-            valUpper != 'WH') {
+      case EntryReviewFilter.verified:
+        if (r.hasLowConfidenceDigits || r.overallConfidence < 0.78) {
           return false;
         }
     }
@@ -233,19 +179,15 @@ List<ScanResult> applyMarksFilter(
 
   filtered.sort((a, b) {
     switch (filter.sortOption) {
-      case MarkSortOption.latest:
+      case EntrySortOption.latest:
         return b.scannedAt.compareTo(a.scannedAt);
-      case MarkSortOption.regAsc:
-        return a.registerNumber.compareTo(b.registerNumber);
-      case MarkSortOption.highestMark:
-        final am = a.numericMark ?? -1;
-        final bm = b.numericMark ?? -1;
-        return bm.compareTo(am);
-      case MarkSortOption.lowestMark:
-        final am = a.numericMark ?? double.infinity;
-        final bm = b.numericMark ?? double.infinity;
-        return am.compareTo(bm);
-      case MarkSortOption.lowestConfidence:
+      case EntrySortOption.keyAsc:
+        return a.rowKey.compareTo(b.rowKey);
+      case EntrySortOption.highestValue:
+        final av = a.numericValue ?? -double.infinity;
+        final bv = b.numericValue ?? -double.infinity;
+        return bv.compareTo(av);
+      case EntrySortOption.lowestConfidence:
         return a.overallConfidence.compareTo(b.overallConfidence);
     }
   });
@@ -262,8 +204,7 @@ List<ScanSession> applySessionsFilter(
   final filtered = input.where((s) {
     if (q.isNotEmpty) {
       final matches = s.title.toLowerCase().contains(q) ||
-          s.subjectName.toLowerCase().contains(q) ||
-          s.staffName.toLowerCase().contains(q) ||
+          s.ownerName.toLowerCase().contains(q) ||
           s.excelFilePath.toLowerCase().contains(q) ||
           s.sheetName.toLowerCase().contains(q);
       if (!matches) return false;
@@ -272,10 +213,10 @@ List<ScanSession> applySessionsFilter(
     switch (filter.modeFilter) {
       case SessionModeFilter.all:
         break;
-      case SessionModeFilter.booklet:
-        if (s.mode != ScanMode.booklet) return false;
       case SessionModeFilter.table:
         if (s.mode != ScanMode.table) return false;
+      case SessionModeFilter.document:
+        if (s.mode != ScanMode.document) return false;
       case SessionModeFilter.singleValue:
         if (s.mode != ScanMode.singleValue) return false;
     }
@@ -295,8 +236,8 @@ List<ScanSession> applySessionsFilter(
     switch (filter.sortOption) {
       case SessionSortOption.latestUpdated:
         return b.updatedAt.compareTo(a.updatedAt);
-      case SessionSortOption.highestProgress:
-        return b.progress.compareTo(a.progress);
+      case SessionSortOption.mostScanned:
+        return b.scannedCount.compareTo(a.scannedCount);
       case SessionSortOption.titleAsc:
         return a.title.toLowerCase().compareTo(b.title.toLowerCase());
     }
@@ -315,8 +256,8 @@ class FilesScreen extends ConsumerStatefulWidget {
 class _FilesScreenState extends ConsumerState<FilesScreen> {
   final _searchCtrl = TextEditingController();
   String _query = '';
-  int _tabIndex = 0; // 0 = Search & Proofs, 1 = Sessions & Excel
-  MarksFilterState _marksFilter = MarksFilterState.empty;
+  int _tabIndex = 0; // 0 = Scanned Entries, 1 = Sheets & Drive
+  EntriesFilterState _entriesFilter = EntriesFilterState.empty;
   SessionsFilterState _sessionsFilter = SessionsFilterState.empty;
   int _reloadTick = 0;
 
@@ -327,48 +268,40 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
   }
 
   int get _activeFilterCount => _tabIndex == 0
-      ? _marksFilter.activeCount
+      ? _entriesFilter.activeCount
       : _sessionsFilter.activeCount;
 
   Future<void> _openFilterDrawer() async {
     if (_tabIndex == 0) {
-      await _openMarksFilterDrawer();
+      await _openEntriesFilterDrawer();
     } else {
       await _openSessionsFilterDrawer();
     }
   }
 
-  Future<void> _openMarksFilterDrawer() async {
+  Future<void> _openEntriesFilterDrawer() async {
     final storage = ref.read(storageRepositoryProvider);
     final allResults = await storage.searchResults(_query);
     if (!mounted) return;
 
-    final ws = ref.read(workspaceProvider);
-    final passMarks =
-        ws.subjects.isNotEmpty ? ws.subjects.first.passMarks : 40.0;
     final availableCols = {
       for (final r in allResults) r.targetColumn.toUpperCase(),
     }.toList()
       ..sort();
 
-    var draft = _marksFilter;
-    final applied = await showTopPullDownDrawer<MarksFilterState>(
+    var draft = _entriesFilter;
+    final applied = await showTopPullDownDrawer<EntriesFilterState>(
       context: context,
       builder: (drawerCtx) {
         final l10n = AppLocalizations.of(drawerCtx);
         final scheme = Theme.of(drawerCtx).colorScheme;
         return StatefulBuilder(
           builder: (ctx, setDrawerState) {
-            final matchCount = applyMarksFilter(
-              allResults,
-              draft,
-              passMarks: passMarks,
-            ).length;
+            final matchCount = applyEntriesFilter(allResults, draft).length;
 
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                // Header
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
                     AppTheme.s16,
@@ -400,7 +333,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                               style: Theme.of(ctx).textTheme.titleLarge,
                             ),
                             Text(
-                              '$matchCount of ${allResults.length} records matching',
+                              '$matchCount of ${allResults.length} entries matching',
                               style: Theme.of(ctx).textTheme.bodySmall,
                             ),
                           ],
@@ -410,7 +343,9 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                         TextButton(
                           onPressed: () {
                             HapticFeedback.selectionClick();
-                            setDrawerState(() => draft = MarksFilterState.empty);
+                            setDrawerState(
+                              () => draft = EntriesFilterState.empty,
+                            );
                           },
                           child: Text(l10n.t('reset')),
                         ),
@@ -423,7 +358,6 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                   ),
                 ),
                 const Divider(height: 1),
-                // Scrollable Filter Sections
                 Flexible(
                   child: SingleChildScrollView(
                     padding: const EdgeInsets.all(AppTheme.s16),
@@ -432,17 +366,16 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                       children: [
                         const _DrawerSectionLabel(
                           icon: Icons.verified_outlined,
-                          title: 'Verification & Review Status',
+                          title: 'OCR Confidence Status',
                         ),
                         const SizedBox(height: 8),
                         Wrap(
                           spacing: 8,
                           runSpacing: 8,
-                          children: MarkReviewFilter.values.map((f) {
-                            final selected = draft.reviewFilter == f;
+                          children: EntryReviewFilter.values.map((f) {
                             return ChoiceChip(
                               label: Text(f.label),
-                              selected: selected,
+                              selected: draft.reviewFilter == f,
                               onSelected: (_) {
                                 HapticFeedback.selectionClick();
                                 setDrawerState(
@@ -452,34 +385,11 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                             );
                           }).toList(),
                         ),
-                        const SizedBox(height: AppTheme.s16),
-                        const _DrawerSectionLabel(
-                          icon: Icons.grading_rounded,
-                          title: 'Mark & Attendance Result',
-                        ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: MarkResultFilter.values.map((f) {
-                            final selected = draft.resultFilter == f;
-                            return ChoiceChip(
-                              label: Text(f.label),
-                              selected: selected,
-                              onSelected: (_) {
-                                HapticFeedback.selectionClick();
-                                setDrawerState(
-                                  () => draft = draft.copyWith(resultFilter: f),
-                                );
-                              },
-                            );
-                          }).toList(),
-                        ),
                         if (availableCols.isNotEmpty) ...[
                           const SizedBox(height: AppTheme.s16),
                           const _DrawerSectionLabel(
                             icon: Icons.view_column_outlined,
-                            title: 'Target Excel Column',
+                            title: 'Target Sheet Column',
                           ),
                           const SizedBox(height: 8),
                           Wrap(
@@ -554,17 +464,16 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                         const SizedBox(height: AppTheme.s16),
                         const _DrawerSectionLabel(
                           icon: Icons.sort_rounded,
-                          title: 'Sort Records By',
+                          title: 'Sort Entries By',
                         ),
                         const SizedBox(height: 8),
                         Wrap(
                           spacing: 8,
                           runSpacing: 8,
-                          children: MarkSortOption.values.map((s) {
-                            final selected = draft.sortOption == s;
+                          children: EntrySortOption.values.map((s) {
                             return ChoiceChip(
                               label: Text(s.label),
-                              selected: selected,
+                              selected: draft.sortOption == s,
                               onSelected: (_) {
                                 HapticFeedback.selectionClick();
                                 setDrawerState(
@@ -592,7 +501,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                         OutlinedButton(
                           onPressed: () {
                             HapticFeedback.selectionClick();
-                            Navigator.of(ctx).pop(MarksFilterState.empty);
+                            Navigator.of(ctx).pop(EntriesFilterState.empty);
                           },
                           child: Text(l10n.t('clear_all')),
                         ),
@@ -621,7 +530,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     );
 
     if (applied != null && mounted) {
-      setState(() => _marksFilter = applied);
+      setState(() => _entriesFilter = applied);
     }
   }
 
@@ -668,11 +577,11 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Filter & Sort Sessions',
+                              'Filter & Sort Sheets',
                               style: Theme.of(ctx).textTheme.titleLarge,
                             ),
                             Text(
-                              '$matchCount of ${sessions.length} sessions matching',
+                              '$matchCount of ${sessions.length} sheets matching',
                               style: Theme.of(ctx).textTheme.bodySmall,
                             ),
                           ],
@@ -749,7 +658,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                         const SizedBox(height: AppTheme.s16),
                         const _DrawerSectionLabel(
                           icon: Icons.sort_rounded,
-                          title: 'Sort Sessions By',
+                          title: 'Sort Sheets By',
                         ),
                         const SizedBox(height: 8),
                         Wrap(
@@ -906,12 +815,12 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                     segments: const [
                       ButtonSegment(
                         value: 0,
-                        label: Text('Marks & Proof Images'),
+                        label: Text('Scanned Entries'),
                         icon: Icon(Icons.image_search_rounded),
                       ),
                       ButtonSegment(
                         value: 1,
-                        label: Text('Sessions & Excel'),
+                        label: Text('Sheets & Drive'),
                         icon: Icon(Icons.folder_copy_outlined),
                       ),
                     ],
@@ -925,12 +834,12 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                 const SizedBox(height: AppTheme.s8),
                 _QuickFilterStrip(
                   tabIndex: _tabIndex,
-                  marksFilter: _marksFilter,
+                  entriesFilter: _entriesFilter,
                   sessionsFilter: _sessionsFilter,
                   onOpenDrawer: _openFilterDrawer,
-                  onUpdateMarksFilter: (next) {
+                  onUpdateEntriesFilter: (next) {
                     HapticFeedback.selectionClick();
-                    setState(() => _marksFilter = next);
+                    setState(() => _entriesFilter = next);
                   },
                   onUpdateSessionsFilter: (next) {
                     HapticFeedback.selectionClick();
@@ -942,18 +851,18 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
           ),
           Expanded(
             child: _tabIndex == 0
-                ? _SmartSearchResultsList(
+                ? _ScannedEntriesList(
                     query: _query,
-                    filter: _marksFilter,
+                    filter: _entriesFilter,
                     reloadTick: _reloadTick,
                     onResetFilters: () => setState(() {
                       _query = '';
                       _searchCtrl.clear();
-                      _marksFilter = MarksFilterState.empty;
+                      _entriesFilter = EntriesFilterState.empty;
                     }),
                     onMutated: () => setState(() => _reloadTick++),
                   )
-                : _SessionsAndExcelTab(
+                : _SheetsAndDriveTab(
                     sessions: ws.sessions,
                     query: _query,
                     filter: _sessionsFilter,
@@ -1002,18 +911,18 @@ class _DrawerSectionLabel extends StatelessWidget {
 
 class _QuickFilterStrip extends StatelessWidget {
   final int tabIndex;
-  final MarksFilterState marksFilter;
+  final EntriesFilterState entriesFilter;
   final SessionsFilterState sessionsFilter;
   final VoidCallback onOpenDrawer;
-  final ValueChanged<MarksFilterState> onUpdateMarksFilter;
+  final ValueChanged<EntriesFilterState> onUpdateEntriesFilter;
   final ValueChanged<SessionsFilterState> onUpdateSessionsFilter;
 
   const _QuickFilterStrip({
     required this.tabIndex,
-    required this.marksFilter,
+    required this.entriesFilter,
     required this.sessionsFilter,
     required this.onOpenDrawer,
-    required this.onUpdateMarksFilter,
+    required this.onUpdateEntriesFilter,
     required this.onUpdateSessionsFilter,
   });
 
@@ -1022,7 +931,7 @@ class _QuickFilterStrip extends StatelessWidget {
     final l10n = AppLocalizations.of(context);
     final scheme = Theme.of(context).colorScheme;
     final activeCount =
-        tabIndex == 0 ? marksFilter.activeCount : sessionsFilter.activeCount;
+        tabIndex == 0 ? entriesFilter.activeCount : sessionsFilter.activeCount;
 
     return SizedBox(
       height: 40,
@@ -1053,60 +962,34 @@ class _QuickFilterStrip extends StatelessWidget {
           if (tabIndex == 0) ...[
             FilterChip(
               label: Text(l10n.t('needs_review')),
-              selected: marksFilter.reviewFilter == MarkReviewFilter.needsReview,
-              onSelected: (v) => onUpdateMarksFilter(
-                marksFilter.copyWith(
+              selected: entriesFilter.reviewFilter == EntryReviewFilter.needsReview,
+              onSelected: (v) => onUpdateEntriesFilter(
+                entriesFilter.copyWith(
                   reviewFilter:
-                      v ? MarkReviewFilter.needsReview : MarkReviewFilter.all,
+                      v ? EntryReviewFilter.needsReview : EntryReviewFilter.all,
                 ),
               ),
             ),
             const SizedBox(width: 6),
             FilterChip(
-              label: Text(l10n.t('low_confidence')),
-              selected:
-                  marksFilter.reviewFilter == MarkReviewFilter.lowConfidence,
-              onSelected: (v) => onUpdateMarksFilter(
-                marksFilter.copyWith(
+              label: Text(l10n.t('verified')),
+              selected: entriesFilter.reviewFilter == EntryReviewFilter.verified,
+              onSelected: (v) => onUpdateEntriesFilter(
+                entriesFilter.copyWith(
                   reviewFilter:
-                      v ? MarkReviewFilter.lowConfidence : MarkReviewFilter.all,
+                      v ? EntryReviewFilter.verified : EntryReviewFilter.all,
                 ),
               ),
             ),
             const SizedBox(width: 6),
             FilterChip(
-              label: const Text('Absent (AB)'),
-              selected: marksFilter.resultFilter == MarkResultFilter.absent,
-              onSelected: (v) => onUpdateMarksFilter(
-                marksFilter.copyWith(
-                  resultFilter:
-                      v ? MarkResultFilter.absent : MarkResultFilter.all,
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            FilterChip(
-              label: const Text('Fail (<40)'),
-              selected: marksFilter.resultFilter == MarkResultFilter.fail,
-              onSelected: (v) => onUpdateMarksFilter(
-                marksFilter.copyWith(
-                  resultFilter:
-                      v ? MarkResultFilter.fail : MarkResultFilter.all,
-                ),
+              label: const Text('Has Proof'),
+              selected: entriesFilter.withProofOnly,
+              onSelected: (v) => onUpdateEntriesFilter(
+                entriesFilter.copyWith(withProofOnly: v),
               ),
             ),
           ] else ...[
-            FilterChip(
-              label: const Text('Booklet'),
-              selected: sessionsFilter.modeFilter == SessionModeFilter.booklet,
-              onSelected: (v) => onUpdateSessionsFilter(
-                sessionsFilter.copyWith(
-                  modeFilter:
-                      v ? SessionModeFilter.booklet : SessionModeFilter.all,
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
             FilterChip(
               label: const Text('Table'),
               selected: sessionsFilter.modeFilter == SessionModeFilter.table,
@@ -1119,14 +1002,23 @@ class _QuickFilterStrip extends StatelessWidget {
             ),
             const SizedBox(width: 6),
             FilterChip(
-              label: const Text('Offline Saved'),
-              selected:
-                  sessionsFilter.syncFilter == SessionSyncFilter.offlineSaved,
+              label: const Text('Form / Text'),
+              selected: sessionsFilter.modeFilter == SessionModeFilter.document,
               onSelected: (v) => onUpdateSessionsFilter(
                 sessionsFilter.copyWith(
-                  syncFilter: v
-                      ? SessionSyncFilter.offlineSaved
-                      : SessionSyncFilter.all,
+                  modeFilter:
+                      v ? SessionModeFilter.document : SessionModeFilter.all,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            FilterChip(
+              label: const Text('Synced'),
+              selected: sessionsFilter.syncFilter == SessionSyncFilter.synced,
+              onSelected: (v) => onUpdateSessionsFilter(
+                sessionsFilter.copyWith(
+                  syncFilter:
+                      v ? SessionSyncFilter.synced : SessionSyncFilter.all,
                 ),
               ),
             ),
@@ -1138,7 +1030,7 @@ class _QuickFilterStrip extends StatelessWidget {
               label: Text(l10n.t('clear_all')),
               onPressed: () {
                 if (tabIndex == 0) {
-                  onUpdateMarksFilter(MarksFilterState.empty);
+                  onUpdateEntriesFilter(EntriesFilterState.empty);
                 } else {
                   onUpdateSessionsFilter(SessionsFilterState.empty);
                 }
@@ -1151,14 +1043,14 @@ class _QuickFilterStrip extends StatelessWidget {
   }
 }
 
-class _SmartSearchResultsList extends ConsumerWidget {
+class _ScannedEntriesList extends ConsumerWidget {
   final String query;
-  final MarksFilterState filter;
+  final EntriesFilterState filter;
   final int reloadTick;
   final VoidCallback onResetFilters;
   final VoidCallback onMutated;
 
-  const _SmartSearchResultsList({
+  const _ScannedEntriesList({
     required this.query,
     required this.filter,
     required this.reloadTick,
@@ -1170,8 +1062,6 @@ class _SmartSearchResultsList extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final storage = ref.watch(storageRepositoryProvider);
     final ws = ref.watch(workspaceProvider);
-    final passMarks =
-        ws.subjects.isNotEmpty ? ws.subjects.first.passMarks : 40.0;
 
     return FutureBuilder<List<ScanResult>>(
       key: ValueKey('results_${query}_${ws.activeSessionResults.length}_$reloadTick'),
@@ -1181,11 +1071,7 @@ class _SmartSearchResultsList extends ConsumerWidget {
           return const Center(child: CircularProgressIndicator());
         }
         final rawResults = snapshot.data!;
-        final results = applyMarksFilter(
-          rawResults,
-          filter,
-          passMarks: passMarks,
-        );
+        final results = applyEntriesFilter(rawResults, filter);
 
         if (results.isEmpty) {
           return RefreshIndicator(
@@ -1200,10 +1086,10 @@ class _SmartSearchResultsList extends ConsumerWidget {
                   child: EmptyStateView(
                     icon: Icons.manage_search_rounded,
                     title: rawResults.isEmpty
-                        ? 'No Matching Records'
-                        : 'No Records Match Filters',
+                        ? 'No Scanned Entries Yet'
+                        : 'No Entries Match Filters',
                     subtitle: rawResults.isEmpty
-                        ? 'Try searching by Register Number (24CS001) or student name.'
+                        ? 'Scan any table, bill, form, or text to convert it into your sheet.'
                         : 'Adjust or clear your active filters in the pull-down drawer.',
                     action: (filter.activeCount > 0 || query.isNotEmpty)
                         ? FilledButton.tonalIcon(
@@ -1272,7 +1158,7 @@ class _SmartSearchResultsList extends ConsumerWidget {
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
-                        content: Text('Removed ${r.registerNumber} mark'),
+                        content: Text('Removed ${r.rowKey} entry'),
                       ),
                     );
                   }
@@ -1288,7 +1174,11 @@ class _SmartSearchResultsList extends ConsumerWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '${r.registerNumber} • ${r.studentName}',
+                              r.rowLabel.isNotEmpty
+                                  ? '${r.rowKey} • ${r.rowLabel}'
+                                  : r.rowKey,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
                             const SizedBox(height: 4),
@@ -1303,33 +1193,28 @@ class _SmartSearchResultsList extends ConsumerWidget {
                                       ? AppTheme.danger
                                       : AppTheme.accent,
                                 ),
-                                if (r.hasDualEntryMismatch)
-                                  StatusPill(
-                                    label:
-                                        'Dual Mismatch (${r.dualEntryOtherValue})',
-                                    color: AppTheme.danger,
-                                  ),
-                                if (r.hasTotalMismatch)
-                                  const StatusPill(
-                                    label: 'Total Mismatch',
-                                    color: AppTheme.warning,
-                                  ),
                               ],
                             ),
                           ],
                         ),
                       ),
                       const SizedBox(width: AppTheme.s8),
-                      Text(
-                        r.confirmedValue,
-                        style: Theme.of(context)
-                            .textTheme
-                            .headlineMedium
-                            ?.copyWith(
-                              color: r.hasLowConfidenceDigits
-                                  ? AppTheme.danger
-                                  : AppTheme.primary,
-                            ),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 110),
+                        child: Text(
+                          r.confirmedValue,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleLarge
+                              ?.copyWith(
+                                fontWeight: FontWeight.w800,
+                                color: r.hasLowConfidenceDigits
+                                    ? AppTheme.danger
+                                    : AppTheme.primary,
+                              ),
+                        ),
                       ),
                     ],
                   ),
@@ -1367,18 +1252,19 @@ class _SmartSearchResultsList extends ConsumerWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        result.registerNumber,
+                        result.rowKey,
                         style: Theme.of(ctx).textTheme.titleLarge,
                       ),
-                      Text(
-                        result.studentName,
-                        style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
-                              color: Theme.of(ctx)
-                                  .colorScheme
-                                  .onSurface
-                                  .withValues(alpha: 0.7),
-                            ),
-                      ),
+                      if (result.rowLabel.isNotEmpty)
+                        Text(
+                          result.rowLabel,
+                          style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
+                                color: Theme.of(ctx)
+                                    .colorScheme
+                                    .onSurface
+                                    .withValues(alpha: 0.7),
+                              ),
+                        ),
                     ],
                   ),
                 ),
@@ -1396,7 +1282,8 @@ class _SmartSearchResultsList extends ConsumerWidget {
                   ),
                   child: Text(
                     result.confirmedValue,
-                    style: Theme.of(ctx).textTheme.headlineMedium?.copyWith(
+                    style: Theme.of(ctx).textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w800,
                           color: result.hasLowConfidenceDigits
                               ? AppTheme.danger
                               : AppTheme.primary,
@@ -1431,7 +1318,7 @@ class _SmartSearchResultsList extends ConsumerWidget {
               )
             else
               const StatusPill(
-                label: 'Sample / Table Proof Record',
+                label: 'Table Scan Entry',
                 color: AppTheme.primary,
                 icon: Icons.receipt_long_rounded,
               ),
@@ -1442,7 +1329,7 @@ class _SmartSearchResultsList extends ConsumerWidget {
               children: [
                 StatusPill(
                   label:
-                      'Excel Row ${result.excelRowIndex ?? '-'} • Col ${result.targetColumn}',
+                      'Row ${result.excelRowIndex ?? '-'} • Col ${result.targetColumn}',
                   color: AppTheme.primary,
                   icon: Icons.table_rows_outlined,
                 ),
@@ -1456,7 +1343,7 @@ class _SmartSearchResultsList extends ConsumerWidget {
                 StatusPill(
                   label: result.isEncryptedProof
                       ? 'AES-256 Encrypted'
-                      : 'Unencrypted',
+                      : 'Standard',
                   color: result.isEncryptedProof
                       ? AppTheme.accent
                       : AppTheme.warning,
@@ -1527,13 +1414,13 @@ class _ProofThumbnail extends ConsumerWidget {
   }
 }
 
-class _SessionsAndExcelTab extends ConsumerWidget {
+class _SheetsAndDriveTab extends ConsumerWidget {
   final List<ScanSession> sessions;
   final String query;
   final SessionsFilterState filter;
   final VoidCallback onResetFilters;
 
-  const _SessionsAndExcelTab({
+  const _SheetsAndDriveTab({
     required this.sessions,
     required this.query,
     required this.filter,
@@ -1567,7 +1454,7 @@ class _SessionsAndExcelTab extends ConsumerWidget {
                     children: [
                       Expanded(
                         child: Text(
-                          'Active Workbook: ${preview.fileName}',
+                          'Active Sheet: ${preview.fileName}',
                           style: Theme.of(context).textTheme.titleMedium,
                         ),
                       ),
@@ -1576,6 +1463,24 @@ class _SessionsAndExcelTab extends ConsumerWidget {
                         onPressed: () =>
                             showExcelWorkbookPreviewSheet(context, preview),
                         icon: const Icon(Icons.visibility_outlined),
+                      ),
+                      IconButton(
+                        tooltip: 'Export PDF',
+                        onPressed: () async {
+                          final pdfSvc = ref.read(pdfReportServiceProvider);
+                          final bytes = await pdfSvc.buildSheetPdf(
+                            title: preview.fileName,
+                            sheetName: preview.activeSheet,
+                            headers: preview.headers,
+                            rows: preview.sampleRows,
+                            accountEmail: ws.googleAccount?.email,
+                          );
+                          await pdfSvc.shareOrPrintPdf(
+                            bytes: bytes,
+                            fileName: '${preview.fileName}.pdf',
+                          );
+                        },
+                        icon: const Icon(Icons.picture_as_pdf_outlined),
                       ),
                       IconButton(
                         tooltip: 'Export CSV',
@@ -1630,7 +1535,7 @@ class _SessionsAndExcelTab extends ConsumerWidget {
                     const SizedBox(height: 6),
                     StatusPill(
                       label:
-                          'Google Excel • ${googleCfg.googleEmail}${googleCfg.isOfflineMirror ? ' (Offline Mirror)' : ''}',
+                          'Google Sheet • ${googleCfg.googleEmail}${googleCfg.isOfflineMirror ? ' (Offline Mirror)' : ''}',
                       color: AppTheme.accent,
                       icon: Icons.cloud_done_outlined,
                     ),
@@ -1667,9 +1572,8 @@ class _SessionsAndExcelTab extends ConsumerWidget {
                   ],
                   const SizedBox(height: 6),
                   Text(
-                    'Sheet: ${preview.activeSheet} (${preview.sheetNames.length} tabs) • '
-                    '${preview.registerToRowIndex.length} students • '
-                    'Reg Col ${preview.registerColumnLetter}',
+                    'Tab: ${preview.activeSheet} (${preview.sheetNames.length} tabs) • '
+                    '${preview.totalDataRows} rows',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                   const SizedBox(height: 8),
@@ -1685,12 +1589,12 @@ class _SessionsAndExcelTab extends ConsumerWidget {
                   const SizedBox(height: 12),
                 ] else ...[
                   Text(
-                    'No Excel Workbook Loaded',
+                    'No Sheet Loaded',
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Upload your college .xlsx or .csv mark sheet to match register numbers and save scanned marks directly.',
+                    'Upload a local .xlsx / .csv or connect your Google Sheet to start converting scans.',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                   const SizedBox(height: 12),
@@ -1704,58 +1608,7 @@ class _SessionsAndExcelTab extends ConsumerWidget {
                       activateOnCurrentSession: true,
                     ),
                     icon: const Icon(Icons.upload_file_rounded),
-                    label: const Text('Upload Excel Workbook (.xlsx / .csv)'),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: () async {
-                      try {
-                        await ref
-                            .read(permissionServiceProvider)
-                            .ensureStoragePermission();
-                        final picked = await FilePicker.pickFile(
-                          type: FileType.any,
-                        );
-                        if (picked == null) return;
-                        final pickedBytes = await picked
-                            .readAsBytes()
-                            .catchError((_) => Uint8List(0));
-                        final count = await ref
-                            .read(workspaceProvider.notifier)
-                            .importStudentsFromFile(
-                              picked.path,
-                              bytes:
-                                  pickedBytes.isNotEmpty ? pickedBytes : null,
-                              fileName: picked.name,
-                            );
-                        if (!context.mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            backgroundColor: count > 0
-                                ? AppTheme.accent
-                                : AppTheme.warning,
-                            content: Text(
-                              count > 0
-                                  ? 'Imported $count students into offline roster.'
-                                  : 'No student register numbers found in selected file.',
-                            ),
-                          ),
-                        );
-                      } catch (e) {
-                        if (!context.mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            backgroundColor: AppTheme.danger,
-                            content: Text('Could not import roster: $e'),
-                          ),
-                        );
-                      }
-                    },
-                    icon: const Icon(Icons.group_add_outlined),
-                    label: const Text('Import Student Roster (.xlsx / .csv)'),
+                    label: const Text('Upload Excel / CSV (.xlsx / .csv)'),
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -1785,11 +1638,11 @@ class _SessionsAndExcelTab extends ConsumerWidget {
                               const SnackBar(
                                 backgroundColor: AppTheme.accent,
                                 content: Text(
-                                  'Excel & encrypted backup synced to Google Drive!',
+                                  'Workbook synced to Google Drive!',
                                 ),
                               ),
                             );
-                          } catch (e) {
+                          } catch (_) {
                             if (!context.mounted) return;
                             await showGoogleDrivePickerSheet(context, ref);
                           }
@@ -1807,8 +1660,8 @@ class _SessionsAndExcelTab extends ConsumerWidget {
           if (filteredSessions.isEmpty)
             EmptyStateView(
               icon: Icons.folder_off_outlined,
-              title: 'No Matching Sessions',
-              subtitle: 'Clear your session search or pull-down filter.',
+              title: 'No Matching Sheets',
+              subtitle: 'Clear your search or pull-down filter.',
               action: (filter.activeCount > 0 || query.isNotEmpty)
                   ? FilledButton.tonalIcon(
                       onPressed: onResetFilters,
@@ -1829,14 +1682,19 @@ class _SessionsAndExcelTab extends ConsumerWidget {
                   },
                   child: ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: ProgressRing(
-                      progress: s.progress,
-                      centerText: '${s.scannedCount}',
-                      size: 48,
+                    leading: CircleAvatar(
+                      backgroundColor: AppTheme.primary.withValues(alpha: 0.12),
+                      child: Text(
+                        '${s.scannedCount}',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          color: AppTheme.primary,
+                        ),
+                      ),
                     ),
                     title: Text(s.title),
                     subtitle: Text(
-                      '${s.staffName} • Col ${s.targetColumn} • ${s.scannedCount}/${s.totalExpected}',
+                      '${s.sheetName} • Col ${s.targetColumn} • ${s.scannedCount} scanned',
                     ),
                     trailing: const Icon(Icons.chevron_right_rounded),
                   ),

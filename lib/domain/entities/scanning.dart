@@ -1,65 +1,42 @@
-// Scanning entities: ScanMode, ColumnValueType, ScanSession, ScanResult,
-// DigitConfidence, and NormalizedRect.
+/// Universal scanning entities: ScanMode, ColumnValueType, ScanSession,
+/// ScanResult, DigitConfidence, and NormalizedRect.
 
 enum ScanMode {
-  booklet,
   table,
+  document,
   singleValue;
 
   String get label {
     switch (this) {
-      case ScanMode.booklet:
-        return 'Booklet';
       case ScanMode.table:
         return 'Table';
+      case ScanMode.document:
+        return 'Form / Text';
       case ScanMode.singleValue:
-        return 'Single Value';
+        return 'Quick Cell';
     }
   }
 }
 
 enum ColumnValueType {
-  number,
   text,
-  registerNo,
+  number,
   date,
-  attendance,
-  grade;
+  idCode,
+  yesNo;
 
   String get label {
     switch (this) {
-      case ColumnValueType.number:
-        return 'Number';
       case ColumnValueType.text:
         return 'Text';
-      case ColumnValueType.registerNo:
-        return 'Register No / ID';
+      case ColumnValueType.number:
+        return 'Number / Amount';
       case ColumnValueType.date:
         return 'Date (DD-MM-YYYY)';
-      case ColumnValueType.attendance:
-        return 'Tick / Absent (P, AB)';
-      case ColumnValueType.grade:
-        return 'Grade (O..RA)';
-    }
-  }
-}
-
-enum MarkSpecialStatus {
-  normal,
-  absent,
-  malpractice,
-  withheld;
-
-  String get code {
-    switch (this) {
-      case MarkSpecialStatus.normal:
-        return '';
-      case MarkSpecialStatus.absent:
-        return 'AB';
-      case MarkSpecialStatus.malpractice:
-        return 'MP';
-      case MarkSpecialStatus.withheld:
-        return 'WH';
+      case ColumnValueType.idCode:
+        return 'ID / Code';
+      case ColumnValueType.yesNo:
+        return 'Yes / No';
     }
   }
 }
@@ -77,18 +54,18 @@ class NormalizedRect {
     required this.height,
   });
 
-  static const defaultBookletBox = NormalizedRect(
-    left: 0.14,
-    top: 0.34,
-    width: 0.72,
-    height: 0.22,
+  static const defaultDocumentBox = NormalizedRect(
+    left: 0.10,
+    top: 0.24,
+    width: 0.80,
+    height: 0.44,
   );
 
   static const defaultTableBox = NormalizedRect(
     left: 0.06,
-    top: 0.16,
+    top: 0.14,
     width: 0.88,
-    height: 0.62,
+    height: 0.66,
   );
 
   NormalizedRect copyWith({
@@ -146,20 +123,15 @@ class DigitConfidence {
 class ScanSession {
   final String id;
   final String title;
-  final String subjectId;
-  final String subjectName;
-  final String examId;
-  final String examName;
   final String excelFilePath;
   final String sheetName;
   final String targetColumn;
+  final String keyColumnLetter;
   final ColumnValueType valueType;
   final ScanMode mode;
-  final int totalExpected;
   final int scannedCount;
-  final String staffId;
-  final String staffName;
-  final bool isDualEntrySecondPass;
+  final String ownerId;
+  final String ownerName;
   final bool isSynced;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -167,58 +139,44 @@ class ScanSession {
   const ScanSession({
     required this.id,
     required this.title,
-    required this.subjectId,
-    required this.subjectName,
-    required this.examId,
-    required this.examName,
     required this.excelFilePath,
     required this.sheetName,
     required this.targetColumn,
+    this.keyColumnLetter = 'A',
     required this.valueType,
     required this.mode,
-    required this.totalExpected,
     required this.scannedCount,
-    required this.staffId,
-    required this.staffName,
-    this.isDualEntrySecondPass = false,
+    required this.ownerId,
+    required this.ownerName,
     this.isSynced = false,
     required this.createdAt,
     required this.updatedAt,
   });
 
-  double get progress =>
-      totalExpected <= 0 ? 0 : (scannedCount / totalExpected).clamp(0.0, 1.0);
-
-  int get pendingCount => (totalExpected - scannedCount).clamp(0, totalExpected);
-
   ScanSession copyWith({
+    String? title,
     int? scannedCount,
-    int? totalExpected,
     bool? isSynced,
     DateTime? updatedAt,
     String? sheetName,
     String? targetColumn,
+    String? keyColumnLetter,
     ColumnValueType? valueType,
     ScanMode? mode,
     String? excelFilePath,
   }) {
     return ScanSession(
       id: id,
-      title: title,
-      subjectId: subjectId,
-      subjectName: subjectName,
-      examId: examId,
-      examName: examName,
+      title: title ?? this.title,
       excelFilePath: excelFilePath ?? this.excelFilePath,
       sheetName: sheetName ?? this.sheetName,
       targetColumn: targetColumn ?? this.targetColumn,
+      keyColumnLetter: keyColumnLetter ?? this.keyColumnLetter,
       valueType: valueType ?? this.valueType,
       mode: mode ?? this.mode,
-      totalExpected: totalExpected ?? this.totalExpected,
       scannedCount: scannedCount ?? this.scannedCount,
-      staffId: staffId,
-      staffName: staffName,
-      isDualEntrySecondPass: isDualEntrySecondPass,
+      ownerId: ownerId,
+      ownerName: ownerName,
       isSynced: isSynced ?? this.isSynced,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
@@ -229,83 +187,68 @@ class ScanSession {
 class ScanResult {
   final String id;
   final String sessionId;
-  final String registerNumber;
-  final String studentName;
-  final String? bookletBarcode;
+  final String rowKey;
+  final String rowLabel;
+  final String? barcodeValue;
   final String rawOcrText;
   final String confirmedValue;
   final ColumnValueType valueType;
-  final MarkSpecialStatus specialStatus;
   final List<DigitConfidence> digitConfidences;
   final double overallConfidence;
   final String croppedImagePath;
   final int? excelRowIndex;
   final String targetColumn;
-  final List<double> questionWiseMarks;
-  final double? questionSum;
-  final bool hasTotalMismatch;
-  final bool hasDualEntryMismatch;
-  final String? dualEntryOtherValue;
+  final Map<String, String> extraColumnValues;
   final bool isEncryptedProof;
   final DateTime scannedAt;
 
   const ScanResult({
     required this.id,
     required this.sessionId,
-    required this.registerNumber,
-    required this.studentName,
-    this.bookletBarcode,
+    required this.rowKey,
+    required this.rowLabel,
+    this.barcodeValue,
     required this.rawOcrText,
     required this.confirmedValue,
     required this.valueType,
-    this.specialStatus = MarkSpecialStatus.normal,
     required this.digitConfidences,
     required this.overallConfidence,
     required this.croppedImagePath,
     this.excelRowIndex,
     required this.targetColumn,
-    this.questionWiseMarks = const [],
-    this.questionSum,
-    this.hasTotalMismatch = false,
-    this.hasDualEntryMismatch = false,
-    this.dualEntryOtherValue,
+    this.extraColumnValues = const {},
     this.isEncryptedProof = true,
     required this.scannedAt,
   });
 
-  double? get numericMark => double.tryParse(confirmedValue);
+  double? get numericValue => double.tryParse(confirmedValue);
 
   bool get hasLowConfidenceDigits =>
       digitConfidences.any((d) => d.isLowConfidence);
 
   ScanResult copyWith({
+    String? rowKey,
+    String? rowLabel,
     String? confirmedValue,
-    MarkSpecialStatus? specialStatus,
-    bool? hasDualEntryMismatch,
-    String? dualEntryOtherValue,
     int? excelRowIndex,
     String? targetColumn,
+    Map<String, String>? extraColumnValues,
   }) {
     return ScanResult(
       id: id,
       sessionId: sessionId,
-      registerNumber: registerNumber,
-      studentName: studentName,
-      bookletBarcode: bookletBarcode,
+      rowKey: rowKey ?? this.rowKey,
+      rowLabel: rowLabel ?? this.rowLabel,
+      barcodeValue: barcodeValue,
       rawOcrText: rawOcrText,
       confirmedValue: confirmedValue ?? this.confirmedValue,
       valueType: valueType,
-      specialStatus: specialStatus ?? this.specialStatus,
       digitConfidences: digitConfidences,
       overallConfidence: overallConfidence,
       croppedImagePath: croppedImagePath,
       excelRowIndex: excelRowIndex ?? this.excelRowIndex,
       targetColumn: targetColumn ?? this.targetColumn,
-      questionWiseMarks: questionWiseMarks,
-      questionSum: questionSum,
-      hasTotalMismatch: hasTotalMismatch,
-      hasDualEntryMismatch: hasDualEntryMismatch ?? this.hasDualEntryMismatch,
-      dualEntryOtherValue: dualEntryOtherValue ?? this.dualEntryOtherValue,
+      extraColumnValues: extraColumnValues ?? this.extraColumnValues,
       isEncryptedProof: isEncryptedProof,
       scannedAt: scannedAt,
     );

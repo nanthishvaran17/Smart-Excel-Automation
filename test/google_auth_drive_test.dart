@@ -314,12 +314,12 @@ void main() {
     var refreshCount = 0;
     final ok = await sheetsSvc.pushCellUpdateToGoogleSheet(
       config: cfg,
-      registerNumber: '24CS002',
-      studentName: 'Bala',
+      rowKey: '24CS002',
+      rowLabel: 'Bala',
       targetColumnLetter: 'C',
       value: '92',
       excelRowIndex: null,
-      registerColumnLetter: 'A',
+      keyColumnLetter: 'A',
       onRefreshToken: (expired) async {
         expect(expired, 'ya29.stale');
         refreshCount++;
@@ -347,7 +347,7 @@ void main() {
       accessToken: 'ya29.refreshed',
     );
     expect(outcome.downloadedFromCloud, isTrue);
-    expect(outcome.preview.registerToRowIndex['24CS001'], 1);
+    expect(outcome.preview.keyToRowIndex['24CS001'], 1);
   });
 
   test('GoogleSheetsService connectFromDriveBytes inspects & mirrors Drive .xlsx',
@@ -375,7 +375,7 @@ void main() {
     expect(outcome.downloadedFromCloud, isTrue);
     expect(outcome.config.isDriveXlsxFile, isTrue);
     expect(outcome.config.googleEmail, 'faculty@gmail.com');
-    expect(outcome.preview.registerToRowIndex['24CS001'], 1);
+    expect(outcome.preview.keyToRowIndex['24CS001'], 1);
     expect(await File(outcome.config.localMirrorPath).exists(), isTrue);
   });
 
@@ -420,18 +420,30 @@ void main() {
     addTearDown(() => tester.view.resetPhysicalSize());
 
     final security = AuthSecurityService();
-    await security.saveGoogleAccountMetaJson(
-      jsonEncode({
-        'email': 'staff@college.edu.in',
-        'displayName': 'Prof. Meena',
-      }),
+    await tester.runAsync(() async {
+      await security.saveGoogleAccountMetaJson(
+        jsonEncode({
+          'email': 'staff@college.edu.in',
+          'displayName': 'Prof. Meena',
+          'signedInAt': DateTime(2026, 12, 1).toIso8601String(),
+        }),
+      );
+    });
+
+    final container = ProviderContainer(
+      overrides: [
+        authSecurityServiceProvider.overrideWithValue(security),
+      ],
     );
+    addTearDown(container.dispose);
+
+    await tester.runAsync(() async {
+      await container.read(workspaceProvider.notifier).refreshGoogleAccount();
+    });
 
     await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          authSecurityServiceProvider.overrideWithValue(security),
-        ],
+      UncontrolledProviderScope(
+        container: container,
         child: SmartMarkScanApp(
           homeOverride: Scaffold(
             body: Consumer(

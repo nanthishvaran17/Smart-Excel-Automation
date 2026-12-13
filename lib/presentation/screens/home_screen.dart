@@ -98,14 +98,16 @@ class HomeScreen extends ConsumerWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.spaceBetween,
                     children: [
                       const StatusPill(
                         label: 'AUTO SCAN TO SHEET',
                         color: Colors.white,
                         icon: Icons.bolt_rounded,
                       ),
-                      const Spacer(),
                       if (workspace.pendingSyncCount > 0)
                         StatusPill(
                           label: '${workspace.pendingSyncCount} Queued',
@@ -208,6 +210,9 @@ class HomeScreen extends ConsumerWidget {
                     children: [
                       Expanded(
                         child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
                           onPressed: () {
                             Navigator.of(context).push(
                               MaterialPageRoute(
@@ -216,16 +221,27 @@ class HomeScreen extends ConsumerWidget {
                             );
                           },
                           icon: const Icon(Icons.swap_horiz_rounded, size: 18),
-                          label: const Text('Switch Sheet'),
+                          label: const Text(
+                            'Switch Sheet',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: FilledButton.tonalIcon(
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
                           onPressed: () =>
                               _showQuickCreateSheetDialog(context, ref),
                           icon: const Icon(Icons.add_rounded, size: 18),
-                          label: const Text('New Sheet'),
+                          label: const Text(
+                            'New Sheet',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ),
                     ],
@@ -314,9 +330,12 @@ class HomeScreen extends ConsumerWidget {
                             Expanded(
                               child: Text(
                                 s.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: Theme.of(context).textTheme.titleMedium,
                               ),
                             ),
+                            const SizedBox(width: 8),
                             StatusPill(
                               label: s.mode.label,
                               color: AppTheme.primary,

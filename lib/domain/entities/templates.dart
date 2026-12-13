@@ -1,49 +1,64 @@
 import 'scanning.dart';
 
-/// Templates and Excel mapping definitions.
+/// Templates and Excel column mapping definitions.
 
 class ColumnRule {
   final String excelColumnLetter;
   final String headerName;
   final ColumnValueType valueType;
-  final double? minNumeric;
-  final double? maxNumeric;
   final bool uppercaseText;
 
   const ColumnRule({
     required this.excelColumnLetter,
     required this.headerName,
     required this.valueType,
-    this.minNumeric,
-    this.maxNumeric,
-    this.uppercaseText = true,
+    this.uppercaseText = false,
   });
+
+  ColumnRule copyWith({
+    String? excelColumnLetter,
+    String? headerName,
+    ColumnValueType? valueType,
+    bool? uppercaseText,
+  }) {
+    return ColumnRule(
+      excelColumnLetter: excelColumnLetter ?? this.excelColumnLetter,
+      headerName: headerName ?? this.headerName,
+      valueType: valueType ?? this.valueType,
+      uppercaseText: uppercaseText ?? this.uppercaseText,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'excelColumnLetter': excelColumnLetter,
         'headerName': headerName,
         'valueType': valueType.name,
-        'minNumeric': minNumeric,
-        'maxNumeric': maxNumeric,
         'uppercaseText': uppercaseText,
       };
 
   factory ColumnRule.fromJson(Map<String, dynamic> json) => ColumnRule(
         excelColumnLetter: json['excelColumnLetter'] as String,
         headerName: json['headerName'] as String,
-        valueType: ColumnValueType.values.byName(json['valueType'] as String),
-        minNumeric: (json['minNumeric'] as num?)?.toDouble(),
-        maxNumeric: (json['maxNumeric'] as num?)?.toDouble(),
-        uppercaseText: (json['uppercaseText'] as bool?) ?? true,
+        valueType: ColumnValueType.values.byName(
+          _normalizeValueType((json['valueType'] as String?) ?? 'text'),
+        ),
+        uppercaseText: (json['uppercaseText'] as bool?) ?? false,
       );
+
+  static String _normalizeValueType(String raw) {
+    if (raw == 'registerNo') return 'idCode';
+    if (raw == 'attendance') return 'yesNo';
+    if (raw == 'grade') return 'text';
+    return ColumnValueType.values.any((e) => e.name == raw) ? raw : 'text';
+  }
 }
 
 class ExcelMapping {
   final String id;
   final String filePath;
   final String sheetName;
-  final String registerNoColumn; // e.g. 'A'
-  final String studentNameColumn; // e.g. 'B'
+  final String keyColumn; // e.g. 'A'
+  final String labelColumn; // e.g. 'B'
   final int headerRowIndex; // 0-based
   final Map<int, ColumnRule> detectedColumnToExcel;
 
@@ -51,8 +66,8 @@ class ExcelMapping {
     required this.id,
     required this.filePath,
     required this.sheetName,
-    required this.registerNoColumn,
-    required this.studentNameColumn,
+    this.keyColumn = 'A',
+    this.labelColumn = 'B',
     this.headerRowIndex = 0,
     required this.detectedColumnToExcel,
   });
@@ -61,8 +76,8 @@ class ExcelMapping {
         'id': id,
         'filePath': filePath,
         'sheetName': sheetName,
-        'registerNoColumn': registerNoColumn,
-        'studentNameColumn': studentNameColumn,
+        'keyColumn': keyColumn,
+        'labelColumn': labelColumn,
         'headerRowIndex': headerRowIndex,
         'detectedColumnToExcel': detectedColumnToExcel.map(
           (k, v) => MapEntry(k.toString(), v.toJson()),
@@ -75,8 +90,9 @@ class ExcelMapping {
       id: json['id'] as String,
       filePath: json['filePath'] as String,
       sheetName: json['sheetName'] as String,
-      registerNoColumn: json['registerNoColumn'] as String,
-      studentNameColumn: json['studentNameColumn'] as String,
+      keyColumn: (json['keyColumn'] ?? json['registerNoColumn'] ?? 'A') as String,
+      labelColumn:
+          (json['labelColumn'] ?? json['studentNameColumn'] ?? 'B') as String,
       headerRowIndex: (json['headerRowIndex'] as int?) ?? 0,
       detectedColumnToExcel: rawMap.map(
         (k, v) => MapEntry(
@@ -91,43 +107,37 @@ class ExcelMapping {
 class AreaTemplate {
   final String id;
   final String name;
-  final String subjectCode;
   final String targetColumn;
   final ColumnValueType valueType;
   final NormalizedRect area;
-  final double maxMarks;
   final DateTime createdAt;
 
   const AreaTemplate({
     required this.id,
     required this.name,
-    required this.subjectCode,
     required this.targetColumn,
     required this.valueType,
     required this.area,
-    this.maxMarks = 100,
     required this.createdAt,
   });
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
-        'subjectCode': subjectCode,
         'targetColumn': targetColumn,
         'valueType': valueType.name,
         'area': area.toJson(),
-        'maxMarks': maxMarks,
         'createdAt': createdAt.toIso8601String(),
       };
 
   factory AreaTemplate.fromJson(Map<String, dynamic> json) => AreaTemplate(
         id: json['id'] as String,
         name: json['name'] as String,
-        subjectCode: json['subjectCode'] as String,
         targetColumn: json['targetColumn'] as String,
-        valueType: ColumnValueType.values.byName(json['valueType'] as String),
+        valueType: ColumnValueType.values.byName(
+          ColumnRule._normalizeValueType((json['valueType'] as String?) ?? 'text'),
+        ),
         area: NormalizedRect.fromJson(json['area'] as Map<String, dynamic>),
-        maxMarks: (json['maxMarks'] as num?)?.toDouble() ?? 100,
         createdAt: DateTime.parse(json['createdAt'] as String),
       );
 }

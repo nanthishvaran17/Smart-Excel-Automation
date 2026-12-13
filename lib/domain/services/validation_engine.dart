@@ -1,4 +1,3 @@
-import '../entities/governance.dart';
 import '../entities/scanning.dart';
 
 class ValidationIssue {
@@ -28,15 +27,16 @@ class ValidationOutcome {
   bool get hasErrors => issues.any((i) => i.isBlocking);
 }
 
-/// Validates OCR / manual values according to column rules, booklet totals,
-/// student register lists, duplicate scans, and dual-entry verification.
+/// Validates and normalizes scanned OCR / manual values for any general sheet
+/// column type (text, numbers/amounts, dates, ID codes, yes/no checks).
 class ValidationEngine {
-  static const List<String> validGrades = ['O', 'A+', 'A', 'B', 'C', 'RA'];
-  static const List<String> validAttendance = ['P', 'AB'];
+  static const List<String> validYesNo = ['YES', 'NO', 'Y', 'N', 'P', 'AB'];
 
-  /// Strips non-numeric characters for mark fields while preserving decimals.
+  /// Strips non-numeric characters for numeric fields while preserving sign & decimals.
   String extractNumbersOnly(String raw) {
-    final cleaned = raw
+    final trimmed = raw.trim();
+    final isNegative = trimmed.startsWith('-');
+    final cleaned = trimmed
         .replaceAll('O', '0')
         .replaceAll('o', '0')
         .replaceAll('l', '1')
@@ -45,40 +45,35 @@ class ValidationEngine {
         .replaceAll('B', '8')
         .replaceAll(RegExp(r'[^0-9.]'), '');
     final firstDot = cleaned.indexOf('.');
-    if (firstDot == -1) return cleaned;
-    final before = cleaned.substring(0, firstDot + 1);
-    final after = cleaned.substring(firstDot + 1).replaceAll('.', '');
-    return '$before$after';
+    String normalized;
+    if (firstDot == -1) {
+      normalized = cleaned;
+    } else {
+      final before = cleaned.substring(0, firstDot + 1);
+      final after = cleaned.substring(firstDot + 1).replaceAll('.', '');
+      normalized = '$before$after';
+    }
+    if (normalized.isEmpty) return '';
+    return isNegative ? '-$normalized' : normalized;
   }
 
   /// Validates and normalizes a cell value against [ColumnValueType].
   ValidationOutcome validateValue({
     required String rawValue,
     required ColumnValueType valueType,
-    double maxMarks = 100,
-    double minMarks = 0,
-    bool uppercaseText = true,
-    Set<String>? validRegisterNumbers,
-    Set<String>? alreadyScannedRegisters,
-    MarkSpecialStatus specialStatus = MarkSpecialStatus.normal,
+    double? minNumeric,
+    double? maxNumeric,
+    bool uppercaseText = false,
+    Set<String>? alreadyScannedKeys,
   }) {
     final issues = <ValidationIssue>[];
     final trimmed = rawValue.trim();
-
-    // Special statuses bypass numeric mark range checks
-    if (specialStatus != MarkSpecialStatus.normal) {
-      return ValidationOutcome(
-        isValid: true,
-        normalizedValue: specialStatus.code,
-        issues: const [],
-      );
-    }
 
     if (trimmed.isEmpty) {
       issues.add(
         const ValidationIssue(
           code: 'BLANK_ENTRY',
-          message: 'Entry is blank. Confirm value or mark Absent (AB).',
+          message: 'Entry is blank. Enter a value before saving.',
         ),
       );
       return ValidationOutcome(
@@ -90,13 +85,6 @@ class ValidationEngine {
 
     switch (valueType) {
       case ColumnValueType.number:
-        final upper = trimmed.toUpperCase();
-        if (upper == 'AB' || upper == 'MP' || upper == 'WH') {
-          return ValidationOutcome(
-            isValid: true,
-            normalizedValue: upper,
-          );
-        }
         final numericStr = extractNumbersOnly(trimmed);
         final parsed = double.tryParse(numericStr);
         if (parsed == null) {
@@ -112,18 +100,25 @@ class ValidationEngine {
             issues: issues,
           );
         }
-        if (parsed < minMarks || parsed > maxMarks) {
+        if (minNumeric != null && parsed < minNumeric) {
           issues.add(
             ValidationIssue(
               code: 'OUT_OF_RANGE',
-              message:
-                  'Mark $parsed is outside allowed range ($minMarks to $maxMarks).',
+              message: 'Value $parsed is below minimum ($minNumeric).',
+            ),
+          );
+        }
+        if (maxNumeric != null && parsed > maxNumeric) {
+          issues.add(
+            ValidationIssue(
+              code: 'OUT_OF_RANGE',
+              message: 'Value $parsed exceeds maximum ($maxNumeric).',
             ),
           );
         }
         final formatted = parsed == parsed.roundToDouble()
             ? parsed.toInt().toString()
-            : parsed.toStringAsFixed(1);
+            : parsed.toString();
         return ValidationOutcome(
           isValid: issues.where((i) => i.isBlocking).isEmpty,
           normalizedValue: formatted,
@@ -139,33 +134,22 @@ class ValidationEngine {
           normalizedValue: normalized,
         );
 
-      case ColumnValueType.registerNo:
-        final normalizedReg =
+      case ColumnValueType.idCode:
+        final normalizedKey =
             trimmed.replaceAll(RegExp(r'\s+'), '').toUpperCase();
-        if (validRegisterNumbers != null &&
-            validRegisterNumbers.isNotEmpty &&
-            !validRegisterNumbers.contains(normalizedReg)) {
+        if (alreadyScannedKeys != null &&
+            alreadyScannedKeys.contains(normalizedKey)) {
           issues.add(
             ValidationIssue(
-              code: 'UNKNOWN_REGISTER_NO',
-              message:
-                  'Register number $normalizedReg was not found in the student list.',
-            ),
-          );
-        }
-        if (alreadyScannedRegisters != null &&
-            alreadyScannedRegisters.contains(normalizedReg)) {
-          issues.add(
-            ValidationIssue(
-              code: 'DUPLICATE_REGISTER_NO',
-              message:
-                  'Duplicate entry: $normalizedReg has already been scanned.',
+              code: 'DUPLICATE_KEY',
+              message: '$normalizedKey has already been scanned in this sheet.',
+              isBlocking: false,
             ),
           );
         }
         return ValidationOutcome(
           isValid: issues.where((i) => i.isBlocking).isEmpty,
-          normalizedValue: normalizedReg,
+          normalizedValue: normalizedKey,
           issues: issues,
         );
 
@@ -175,7 +159,7 @@ class ValidationEngine {
           issues.add(
             const ValidationIssue(
               code: 'INVALID_DATE',
-              message: 'Date must match DD-MM-YYYY (e.g. 12-12-2026).',
+              message: 'Date must match DD-MM-YYYY (e.g. 13-12-2026).',
             ),
           );
           return ValidationOutcome(
@@ -189,35 +173,19 @@ class ValidationEngine {
           normalizedValue: normalizedDate,
         );
 
-      case ColumnValueType.attendance:
-        final normalizedAtt = trimmed.toUpperCase();
-        if (!validAttendance.contains(normalizedAtt)) {
+      case ColumnValueType.yesNo:
+        final normalized = trimmed.toUpperCase();
+        if (!validYesNo.contains(normalized)) {
           issues.add(
             const ValidationIssue(
-              code: 'INVALID_ATTENDANCE',
-              message: 'Attendance must be P (Present) or AB (Absent).',
+              code: 'INVALID_YES_NO',
+              message: 'Enter YES / NO (or P / AB).',
             ),
           );
         }
         return ValidationOutcome(
           isValid: issues.isEmpty,
-          normalizedValue: normalizedAtt,
-          issues: issues,
-        );
-
-      case ColumnValueType.grade:
-        final normalizedGrade = trimmed.toUpperCase().replaceAll(' ', '');
-        if (!validGrades.contains(normalizedGrade)) {
-          issues.add(
-            ValidationIssue(
-              code: 'INVALID_GRADE',
-              message: 'Grade must be one of: ${validGrades.join(', ')}.',
-            ),
-          );
-        }
-        return ValidationOutcome(
-          isValid: issues.isEmpty,
-          normalizedValue: normalizedGrade,
+          normalizedValue: normalized,
           issues: issues,
         );
     }
@@ -250,65 +218,5 @@ class ValidationEngine {
     final dd = day.toString().padLeft(2, '0');
     final mm = month.toString().padLeft(2, '0');
     return '$dd-$mm-$year';
-  }
-
-  /// Compares sum of question-wise marks against the written booklet total.
-  bool hasAutoTotalMismatch({
-    required List<double> questionWiseMarks,
-    required double? writtenTotal,
-    double tolerance = 0.01,
-  }) {
-    if (questionWiseMarks.isEmpty || writtenTotal == null) return false;
-    final sum = questionWiseMarks.fold(0.0, (a, b) => a + b);
-    return (sum - writtenTotal).abs() > tolerance;
-  }
-
-  /// Checks if a booklet barcode or register number was already scanned in this session.
-  bool isDuplicateBooklet({
-    required String registerNumber,
-    String? bookletBarcode,
-    required List<ScanResult> existingResults,
-  }) {
-    final normalizedReg = registerNumber.trim().toUpperCase();
-    return existingResults.any((r) {
-      final sameReg = r.registerNumber.trim().toUpperCase() == normalizedReg;
-      final sameBarcode = bookletBarcode != null &&
-          bookletBarcode.isNotEmpty &&
-          r.bookletBarcode == bookletBarcode;
-      return sameReg || sameBarcode;
-    });
-  }
-
-  /// Compares first-pass and second-pass scan results by two staff members
-  /// and returns every mismatched register number.
-  List<DualEntryMismatch> detectDualEntryMismatches({
-    required List<ScanResult> firstPass,
-    required List<ScanResult> secondPass,
-    required String firstStaffName,
-    required String secondStaffName,
-  }) {
-    final secondByReg = <String, ScanResult>{
-      for (final r in secondPass) r.registerNumber.toUpperCase(): r,
-    };
-    final mismatches = <DualEntryMismatch>[];
-    for (final first in firstPass) {
-      final key = first.registerNumber.toUpperCase();
-      final second = secondByReg[key];
-      if (second == null) continue;
-      if (first.confirmedValue.trim().toUpperCase() !=
-          second.confirmedValue.trim().toUpperCase()) {
-        mismatches.add(
-          DualEntryMismatch(
-            registerNumber: first.registerNumber,
-            studentName: first.studentName,
-            firstStaffName: firstStaffName,
-            firstValue: first.confirmedValue,
-            secondStaffName: secondStaffName,
-            secondValue: second.confirmedValue,
-          ),
-        );
-      }
-    }
-    return mismatches;
   }
 }

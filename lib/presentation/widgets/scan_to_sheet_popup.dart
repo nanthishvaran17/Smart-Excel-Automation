@@ -563,7 +563,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                 ],
               ),
             ),
-            const SizedBox(height: AppTheme.s12),
+            const SizedBox(height: 12),
 
             // 2. Worksheet Tab Picker
             Text(
@@ -595,7 +595,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                 ],
               ),
             ),
-            const SizedBox(height: AppTheme.s12),
+            const SizedBox(height: 12),
 
             // 3. Column Selection & Scanned Content Preview
             if (_isTableScan) ...[
@@ -617,6 +617,8 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                   return InputChip(
                     selected: included,
                     label: Text('$header → Col $targetLetter'),
+                    deleteIcon: const Icon(Icons.edit_outlined, size: 16),
+                    deleteButtonTooltipMessage: 'Change Excel Column',
                     onSelected: (v) {
                       setState(() {
                         if (v) {
@@ -626,7 +628,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                         }
                       });
                     },
-                    onPressed: () async {
+                    onDeleted: () async {
                       final picked = await showMobilePickerSheet<String>(
                         context: context,
                         title: 'Map "$header" to Excel Column',

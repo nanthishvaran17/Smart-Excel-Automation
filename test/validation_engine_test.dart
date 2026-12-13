@@ -9,64 +9,67 @@ void main() {
     engine = ValidationEngine();
   });
 
-  group('ColumnValueType validation', () {
-    test('number strips noisy OCR chars and enforces range 0..max', () {
+  group('Universal ColumnValueType validation', () {
+    test('number strips noisy OCR chars and supports arbitrary amounts', () {
       final ok = engine.validateValue(
-        rawValue: '8O',
+        rawValue: '125O',
         valueType: ColumnValueType.number,
-        maxMarks: 100,
       );
       expect(ok.isValid, isTrue);
-      expect(ok.normalizedValue, '80');
+      expect(ok.normalizedValue, '1250');
+
+      final dec = engine.validateValue(
+        rawValue: '245.5',
+        valueType: ColumnValueType.number,
+      );
+      expect(dec.isValid, isTrue);
+      expect(dec.normalizedValue, '245.5');
 
       final outOfRange = engine.validateValue(
-        rawValue: '108',
+        rawValue: '150',
         valueType: ColumnValueType.number,
-        maxMarks: 100,
+        maxNumeric: 100,
       );
       expect(outOfRange.isValid, isFalse);
       expect(outOfRange.issues.first.code, 'OUT_OF_RANGE');
     });
 
-    test('text trims whitespace and applies uppercase rule', () {
+    test('text trims repeated whitespace and supports optional uppercase', () {
       final res = engine.validateValue(
-        rawValue: '  aarav   krishnan ',
+        rawValue: '  office   supplies ',
         valueType: ColumnValueType.text,
         uppercaseText: true,
       );
       expect(res.isValid, isTrue);
-      expect(res.normalizedValue, 'AARAV KRISHNAN');
+      expect(res.normalizedValue, 'OFFICE SUPPLIES');
+
+      final normal = engine.validateValue(
+        rawValue: '  Printer   Ink ',
+        valueType: ColumnValueType.text,
+      );
+      expect(normal.isValid, isTrue);
+      expect(normal.normalizedValue, 'Printer Ink');
     });
 
-    test('registerNo checks student list and duplicate set', () {
-      final validSet = {'24CS001', '24CS002'};
-      final scanned = {'24CS001'};
-
-      final unknown = engine.validateValue(
-        rawValue: '24CS999',
-        valueType: ColumnValueType.registerNo,
-        validRegisterNumbers: validSet,
-      );
-      expect(unknown.isValid, isFalse);
-      expect(unknown.issues.first.code, 'UNKNOWN_REGISTER_NO');
-
+    test('idCode normalizes codes and warns on duplicates non-blockingly', () {
+      final scanned = {'INV-101'};
       final dup = engine.validateValue(
-        rawValue: '24cs001',
-        valueType: ColumnValueType.registerNo,
-        validRegisterNumbers: validSet,
-        alreadyScannedRegisters: scanned,
+        rawValue: 'inv-101',
+        valueType: ColumnValueType.idCode,
+        alreadyScannedKeys: scanned,
       );
-      expect(dup.isValid, isFalse);
-      expect(dup.issues.first.code, 'DUPLICATE_REGISTER_NO');
+      expect(dup.isValid, isTrue);
+      expect(dup.hasWarnings, isTrue);
+      expect(dup.normalizedValue, 'INV-101');
     });
 
     test('date auto-formats DD/MM/YYYY and YYYY-MM-DD to DD-MM-YYYY', () {
       final d1 = engine.validateValue(
-        rawValue: '2026-12-12',
+        rawValue: '2026-12-13',
         valueType: ColumnValueType.date,
       );
       expect(d1.isValid, isTrue);
-      expect(d1.normalizedValue, '12-12-2026');
+      expect(d1.normalizedValue, '13-12-2026');
 
       final bad = engine.validateValue(
         rawValue: '31-02-2026',
@@ -75,79 +78,19 @@ void main() {
       expect(bad.isValid, isFalse);
     });
 
-    test('attendance allows only P or AB and grade allows O..RA', () {
+    test('yesNo allows YES/NO/P/AB and rejects unknown tokens', () {
       expect(
         engine
-            .validateValue(rawValue: 'ab', valueType: ColumnValueType.attendance)
+            .validateValue(rawValue: 'yes', valueType: ColumnValueType.yesNo)
             .isValid,
         isTrue,
       );
       expect(
         engine
-            .validateValue(rawValue: 'X', valueType: ColumnValueType.attendance)
+            .validateValue(rawValue: 'X', valueType: ColumnValueType.yesNo)
             .isValid,
         isFalse,
       );
-      expect(
-        engine
-            .validateValue(rawValue: 'A+', valueType: ColumnValueType.grade)
-            .isValid,
-        isTrue,
-      );
-      expect(
-        engine
-            .validateValue(rawValue: 'Z', valueType: ColumnValueType.grade)
-            .isValid,
-        isFalse,
-      );
-    });
-  });
-
-  group('Booklet checks', () {
-    test('hasAutoTotalMismatch flags mismatched question sum', () {
-      expect(
-        engine.hasAutoTotalMismatch(
-          questionWiseMarks: [20, 20, 20, 15],
-          writtenTotal: 75,
-        ),
-        isFalse,
-      );
-      expect(
-        engine.hasAutoTotalMismatch(
-          questionWiseMarks: [20, 20, 20, 15],
-          writtenTotal: 78,
-        ),
-        isTrue,
-      );
-    });
-
-    test('detectDualEntryMismatches flags differing marks between two staff', () {
-      final now = DateTime.now();
-      ScanResult makeRes(String reg, String val) => ScanResult(
-            id: reg,
-            sessionId: 'S1',
-            registerNumber: reg,
-            studentName: 'Student $reg',
-            rawOcrText: val,
-            confirmedValue: val,
-            valueType: ColumnValueType.number,
-            digitConfidences: const [],
-            overallConfidence: 0.95,
-            croppedImagePath: '',
-            targetColumn: 'C',
-            scannedAt: now,
-          );
-
-      final mismatches = engine.detectDualEntryMismatches(
-        firstPass: [makeRes('24CS001', '82'), makeRes('24CS002', '64')],
-        secondPass: [makeRes('24CS001', '82'), makeRes('24CS002', '69')],
-        firstStaffName: 'Staff A',
-        secondStaffName: 'Staff B',
-      );
-      expect(mismatches.length, 1);
-      expect(mismatches.first.registerNumber, '24CS002');
-      expect(mismatches.first.firstValue, '64');
-      expect(mismatches.first.secondValue, '69');
     });
   });
 }

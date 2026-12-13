@@ -208,14 +208,20 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               Row(
                 children: [
                   const Expanded(child: Divider()),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: Text(
-                      'OR USE OFFLINE WITH LOCAL EXCEL',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: scheme.onSurface.withValues(alpha: 0.55),
-                            fontWeight: FontWeight.w700,
-                          ),
+                  Flexible(
+                    flex: 3,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      child: Text(
+                        'OR CONTINUE OFFLINE',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurface.withValues(alpha: 0.55),
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
                     ),
                   ),
                   const Expanded(child: Divider()),

@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -1457,6 +1456,15 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     );
     await ref.read(storageRepositoryProvider).saveTableTemplate(tpl);
     await loadAll();
+  }
+
+  Future<GoogleAccountSession?> refreshGoogleAccount() async {
+    final account =
+        await ref.read(googleAuthServiceProvider).tryAutoSilentSignIn();
+    if (account != null) {
+      state = state.copyWith(googleAccount: account);
+    }
+    return account;
   }
 
   Future<GoogleAccountSession> signInGoogleAccount() async {

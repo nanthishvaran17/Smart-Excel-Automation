@@ -105,7 +105,7 @@ class _TemplateDesignerScreenState
               'Drag the box to frame the region you scan most often (receipt total, table, or ID card).',
               style: Theme.of(context).textTheme.bodySmall,
             ),
-            const SizedBox(height: AppTheme.s12),
+            const SizedBox(height: 12),
 
             // Interactive Canvas
             AspectRatio(
