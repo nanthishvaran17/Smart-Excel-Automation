@@ -1,10 +1,7 @@
-import 'dart:io';
-
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/top_pull_down_drawer.dart';
@@ -763,14 +760,14 @@ class _ExcelWorkbookEditorSheetState
   }
 
   Future<void> _shareWorkbook() async {
-    final f = File(_preview.filePath);
-    if (!await f.exists()) return;
-    await SharePlus.instance.share(
-      ShareParams(
-        files: [XFile(_preview.filePath)],
-        text: '${_preview.fileName} (${_preview.activeSheet})',
-      ),
+    final updated = await shareExcelWorkbookSheet(
+      context,
+      ref,
+      preview: _preview,
     );
+    if (updated != null && mounted) {
+      setState(() => _preview = updated);
+    }
   }
 
   Future<void> _showExcelToolsDrawer({
@@ -1319,16 +1316,21 @@ class _ExcelWorkbookEditorSheetState
                     });
                   },
                 ),
-                if (audit.totalIssues > 0) ...[
-                  const SizedBox(width: 6),
+              ],
+            ),
+            if (audit.totalIssues > 0) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                children: [
                   FilterChip(
                     selected: _onlyIssues,
                     label: Text('Issues (${audit.flaggedRowIndices.length})'),
                     onSelected: (v) => setState(() => _onlyIssues = v),
                   ),
                 ],
-              ],
-            ),
+              ),
+            ],
             if (numericStats.isNotEmpty) ...[
               const SizedBox(height: 8),
               SizedBox(

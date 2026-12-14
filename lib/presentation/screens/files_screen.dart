@@ -1,9 +1,6 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
@@ -1083,11 +1080,12 @@ class _ScannedEntriesList extends ConsumerWidget {
                       ),
                       const SizedBox(width: AppTheme.s8),
                       ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 110),
+                        constraints: const BoxConstraints(maxWidth: 108),
                         child: Text(
                           r.confirmedValue,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.end,
                           style: Theme.of(context)
                               .textTheme
                               .titleLarge
@@ -1117,134 +1115,191 @@ class _ScannedEntriesList extends ConsumerWidget {
   ) {
     showMobileBottomSheet<void>(
       context: context,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppTheme.s16,
-          AppTheme.s8,
-          AppTheme.s16,
-          AppTheme.s24,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+      builder: (ctx) {
+        final scheme = Theme.of(ctx).colorScheme;
+        final trimmedVal = result.confirmedValue.trim();
+        final isShortVal = trimmedVal.length <= 14;
+        final valColor =
+            result.hasLowConfidenceDigits ? AppTheme.danger : AppTheme.primary;
+
+        return ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.86,
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(
+              AppTheme.s16,
+              AppTheme.s8,
+              AppTheme.s16,
+              AppTheme.s24,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        result.rowKey,
-                        style: Theme.of(ctx).textTheme.titleLarge,
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            result.rowKey,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(ctx).textTheme.titleLarge,
+                          ),
+                          if (result.rowLabel.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              result.rowLabel,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style:
+                                  Theme.of(ctx).textTheme.bodyMedium?.copyWith(
+                                        color: scheme.onSurface
+                                            .withValues(alpha: 0.72),
+                                      ),
+                            ),
+                          ],
+                        ],
                       ),
-                      if (result.rowLabel.isNotEmpty)
-                        Text(
-                          result.rowLabel,
-                          style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
-                                color: Theme.of(ctx)
-                                    .colorScheme
-                                    .onSurface
-                                    .withValues(alpha: 0.7),
-                              ),
+                    ),
+                    if (isShortVal && trimmedVal.isNotEmpty) ...[
+                      const SizedBox(width: 10),
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: MediaQuery.sizeOf(ctx).width * 0.36,
                         ),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: valColor.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Text(
+                            trimmedVal,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(ctx).textTheme.titleLarge?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                  color: valColor,
+                                ),
+                          ),
+                        ),
+                      ),
                     ],
-                  ),
+                  ],
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: (result.hasLowConfidenceDigits
-                            ? AppTheme.danger
-                            : AppTheme.primary)
-                        .withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Text(
-                    result.confirmedValue,
-                    style: Theme.of(ctx).textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.w800,
-                          color: result.hasLowConfidenceDigits
-                              ? AppTheme.danger
-                              : AppTheme.primary,
-                        ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: AppTheme.s16),
-            if (result.croppedImagePath.isNotEmpty)
-              FutureBuilder<Uint8List?>(
-                future: ref
-                    .read(imageProcessingServiceProvider)
-                    .loadProofImage(result.croppedImagePath),
-                builder: (context, snap) {
-                  if (snap.hasData && snap.data != null) {
-                    return ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
-                      child: Image.memory(
-                        snap.data!,
-                        width: double.infinity,
-                        height: 180,
-                        fit: BoxFit.contain,
+                if (!isShortVal && trimmedVal.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: valColor.withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: valColor.withValues(alpha: 0.25),
                       ),
-                    );
-                  }
-                  return const SizedBox(
-                    height: 90,
-                    child: Center(child: Text('Encrypted Proof Ready')),
-                  );
-                },
-              )
-            else
-              const StatusPill(
-                label: 'Table Scan Entry',
-                color: AppTheme.primary,
-                icon: Icons.receipt_long_rounded,
-              ),
-            const SizedBox(height: AppTheme.s16),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                StatusPill(
-                  label:
-                      'Row ${result.excelRowIndex ?? '-'} • Col ${result.targetColumn}',
-                  color: AppTheme.primary,
-                  icon: Icons.table_rows_outlined,
+                    ),
+                    child: Text(
+                      trimmedVal,
+                      maxLines: 5,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(ctx).textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: valColor,
+                          ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: AppTheme.s16),
+                if (result.croppedImagePath.isNotEmpty)
+                  FutureBuilder<Uint8List?>(
+                    future: ref
+                        .read(imageProcessingServiceProvider)
+                        .loadProofImage(result.croppedImagePath),
+                    builder: (context, snap) {
+                      if (snap.hasData && snap.data != null) {
+                        return Container(
+                          width: double.infinity,
+                          height: 190,
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainerHighest
+                                .withValues(alpha: 0.35),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: scheme.outlineVariant),
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(10),
+                            child: Image.memory(
+                              snap.data!,
+                              fit: BoxFit.contain,
+                            ),
+                          ),
+                        );
+                      }
+                      return const SizedBox(
+                        height: 90,
+                        child: Center(child: Text('Encrypted Proof Ready')),
+                      );
+                    },
+                  )
+                else
+                  const StatusPill(
+                    label: 'Table Scan Entry',
+                    color: AppTheme.primary,
+                    icon: Icons.receipt_long_rounded,
+                  ),
+                const SizedBox(height: AppTheme.s16),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    StatusPill(
+                      label:
+                          'Row ${result.excelRowIndex ?? '-'} • Col ${result.targetColumn}',
+                      color: AppTheme.primary,
+                      icon: Icons.table_rows_outlined,
+                    ),
+                    StatusPill(
+                      label:
+                          'Confidence ${(result.overallConfidence * 100).round()}%',
+                      color: result.hasLowConfidenceDigits
+                          ? AppTheme.danger
+                          : AppTheme.accent,
+                      icon: Icons.verified_outlined,
+                    ),
+                    StatusPill(
+                      label: result.isEncryptedProof
+                          ? 'AES-256 Encrypted'
+                          : 'Standard',
+                      color: result.isEncryptedProof
+                          ? AppTheme.accent
+                          : AppTheme.warning,
+                      icon: Icons.lock_outline_rounded,
+                    ),
+                  ],
                 ),
-                StatusPill(
-                  label: 'Confidence ${(result.overallConfidence * 100).round()}%',
-                  color: result.hasLowConfidenceDigits
-                      ? AppTheme.danger
-                      : AppTheme.accent,
-                  icon: Icons.verified_outlined,
-                ),
-                StatusPill(
-                  label: result.isEncryptedProof
-                      ? 'AES-256 Encrypted'
-                      : 'Standard',
-                  color: result.isEncryptedProof
-                      ? AppTheme.accent
-                      : AppTheme.warning,
-                  icon: Icons.lock_outline_rounded,
+                const SizedBox(height: AppTheme.s16),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.tonal(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Close'),
+                  ),
                 ),
               ],
             ),
-            const SizedBox(height: AppTheme.s16),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.tonal(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Close'),
-              ),
-            ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 }
@@ -1475,25 +1530,10 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                               );
                             }
                           } else if (action == 'share') {
-                            final f = File(preview.filePath);
-                            if (!await f.exists()) {
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text(
-                                      'Workbook file not found on disk yet.',
-                                    ),
-                                  ),
-                                );
-                              }
-                              return;
-                            }
-                            await SharePlus.instance.share(
-                              ShareParams(
-                                files: [XFile(preview.filePath)],
-                                text:
-                                    '${preview.fileName} (${preview.activeSheet})',
-                              ),
+                            await shareExcelWorkbookSheet(
+                              context,
+                              ref,
+                              preview: preview,
                             );
                           } else if (action == 'access') {
                             await showSheetAccessDialog(context, ref);
@@ -1624,7 +1664,11 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                         }
                       },
                       icon: const Icon(Icons.content_paste_go_rounded, size: 18),
-                      label: const Text('Paste WhatsApp / SMS Text → Excel'),
+                      label: const Text(
+                        'Paste WhatsApp / SMS Text → Excel',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                 ],
@@ -1672,7 +1716,11 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                         }
                       },
                       icon: const Icon(Icons.cloud_upload_outlined, size: 18),
-                      label: const Text('Convert to Google Sheet (Drive)'),
+                      label: const Text(
+                        'Convert to Google Sheet (Drive)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                 ],
@@ -1715,9 +1763,15 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                         ),
                       ),
                     ),
-                    title: Text(s.title),
+                    title: Text(
+                      s.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                     subtitle: Text(
                       '${s.sheetName} • Col ${s.targetColumn} • ${s.scannedCount} scanned',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                     trailing: const Icon(Icons.chevron_right_rounded),
                   ),

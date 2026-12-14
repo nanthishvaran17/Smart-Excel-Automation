@@ -662,4 +662,111 @@ Rice ₹320
     expect(find.text('Emerald Green'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  test('#13 prepareFreshShareCopy exports latest cell edits with custom font & size into a fresh unique file',
+      () async {
+    final tmp = await Directory.systemTemp.createTemp('excel_share_test_');
+    final shareTmp = await Directory.systemTemp.createTemp('excel_share_out_');
+    addTearDown(() async {
+      if (await tmp.exists()) await tmp.delete(recursive: true);
+      if (await shareTmp.exists()) await shareTmp.delete(recursive: true);
+    });
+
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tmp);
+    final path = await excelSvc.createNewWorkbook(
+      title: 'Invoices',
+      sheetName: 'Sheet1',
+      headers: ['ID', 'Item', 'Amount'],
+      initialRows: [
+        ['1', 'Notebook', '100'],
+      ],
+    );
+
+    final share1 = await excelSvc.prepareFreshShareCopy(
+      filePath: path,
+      sheetName: 'Sheet1',
+      shareBaseDir: shareTmp,
+    );
+
+    // Edit cell & switch font to Arial 16pt before 2nd share
+    await excelSvc.updateCellDirect(
+      filePath: path,
+      sheetName: 'Sheet1',
+      rowIndex: 1,
+      colIndex: 2,
+      value: '999',
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    final share2 = await excelSvc.prepareFreshShareCopy(
+      filePath: path,
+      sheetName: 'Sheet1',
+      shareBaseDir: shareTmp,
+      formatting: const ExcelFormattingOptions(
+        fontFamily: 'Arial',
+        headerFontSize: 16,
+        dataFontSize: 16,
+      ),
+    );
+
+    expect(share2, isNot(equals(share1)));
+    expect(await File(share2).exists(), isTrue);
+    final decoded = Excel.decodeBytes(await File(share2).readAsBytes());
+    final editedCell = decoded['Sheet1']
+        .cell(CellIndex.indexByColumnRow(columnIndex: 2, rowIndex: 1));
+    expect(editedCell.value.toString(), '999');
+    expect(editedCell.cellStyle?.fontFamily, 'Arial');
+    expect(editedCell.cellStyle?.fontSize, 16);
+  });
+
+  testWidgets('ShareExcelWorkbookSheet lets user pick flexible Font & Size (9..18) cleanly at 360x640',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    const preview = ExcelWorkbookPreview(
+      filePath: 'Expenses.xlsx',
+      fileName: 'Expenses.xlsx',
+      sheetNames: ['Sheet1'],
+      activeSheet: 'Sheet1',
+      headers: ['ID', 'Item', 'Amount'],
+      sampleRows: [
+        ['1', 'Pen', '50'],
+      ],
+      keyToRowIndex: {'1': 1},
+      totalDataRows: 1,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: SmartMarkScanApp(
+          homeOverride: Scaffold(
+            body: Consumer(
+              builder: (context, ref, _) => Center(
+                child: FilledButton(
+                  onPressed: () => shareExcelWorkbookSheet(
+                    context,
+                    ref,
+                    preview: preview,
+                  ),
+                  child: const Text('Open Share Sheet'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Open Share Sheet'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Share Excel (.xlsx)'), findsOneWidget);
+    expect(find.text('Arial'), findsOneWidget);
+    expect(find.text('16'), findsOneWidget);
+    expect(find.text('18'), findsOneWidget);
+    expect(find.text('Share .xlsx Now'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

@@ -1,9 +1,6 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
@@ -16,6 +13,7 @@ import '../../domain/entities/scanning.dart';
 import '../../domain/entities/templates.dart';
 import '../providers/app_providers.dart';
 import '../screens/table_editor_screen.dart';
+import 'excel_power_sheets.dart';
 import 'excel_preview_sheet.dart';
 import 'google_drive_picker_sheet.dart';
 
@@ -561,14 +559,21 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
           _savedRowCount = savedCount;
         });
         if (savedPreview != null) {
-          final f = File(savedPreview.filePath);
-          if (await f.exists()) {
-            await SharePlus.instance.share(
-              ShareParams(
-                files: [XFile(savedPreview.filePath)],
-                text: '${savedPreview.fileName} (${savedPreview.activeSheet})',
-              ),
+          try {
+            await dispatchExcelXlsxShare(
+              context: context,
+              ref: ref,
+              preview: savedPreview,
             );
+          } catch (e) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  backgroundColor: AppTheme.danger,
+                  content: Text('Share failed: $e'),
+                ),
+              );
+            }
           }
         }
       case _PostSaveAction.scanNext:
@@ -1938,16 +1943,11 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
             if (preview != null)
               Expanded(
                 child: OutlinedButton.icon(
-                  onPressed: () async {
-                    final f = File(preview.filePath);
-                    if (!await f.exists()) return;
-                    await SharePlus.instance.share(
-                      ShareParams(
-                        files: [XFile(preview.filePath)],
-                        text: '${preview.fileName} (${preview.activeSheet})',
-                      ),
-                    );
-                  },
+                  onPressed: () => shareExcelWorkbookSheet(
+                    context,
+                    ref,
+                    preview: preview,
+                  ),
                   icon: const Icon(Icons.share_outlined, size: 18),
                   label: const Text(
                     'Share .xlsx',

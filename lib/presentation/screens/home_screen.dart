@@ -1,9 +1,6 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
@@ -244,28 +241,11 @@ class HomeScreen extends ConsumerWidget {
                         const SizedBox(width: 8),
                         Expanded(
                           child: OutlinedButton.icon(
-                            onPressed: () async {
-                              final f = File(preview.filePath);
-                              if (!await f.exists()) {
-                                if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text(
-                                        'Scan or add one entry first to share.',
-                                      ),
-                                    ),
-                                  );
-                                }
-                                return;
-                              }
-                              await SharePlus.instance.share(
-                                ShareParams(
-                                  files: [XFile(preview.filePath)],
-                                  text:
-                                      '${preview.fileName} (${preview.activeSheet})',
-                                ),
-                              );
-                            },
+                            onPressed: () => shareExcelWorkbookSheet(
+                              context,
+                              ref,
+                              preview: preview,
+                            ),
                             icon: const Icon(Icons.share_outlined, size: 18),
                             label: const Text(
                               'Share .xlsx',
