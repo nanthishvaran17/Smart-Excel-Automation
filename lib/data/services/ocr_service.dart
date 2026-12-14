@@ -162,11 +162,23 @@ class OcrService {
     Map<String, String> ocrCorrections = const {},
     Iterable<String> knownKeys = const [],
   }) async {
+    Uint8List uprightBytes = imageBytes;
+    try {
+      final decoded = img.decodeImage(imageBytes);
+      if (decoded != null &&
+          decoded.exif.imageIfd.hasOrientation &&
+          decoded.exif.imageIfd.orientation != 1) {
+        uprightBytes = Uint8List.fromList(
+          img.encodeJpg(img.bakeOrientation(decoded), quality: 94),
+        );
+      }
+    } catch (_) {}
+
     final tempDir = await getTemporaryDirectory();
     final tempFile = File(
       p.join(tempDir.path, 'ocr_${DateTime.now().millisecondsSinceEpoch}.jpg'),
     );
-    await tempFile.writeAsBytes(imageBytes, flush: true);
+    await tempFile.writeAsBytes(uprightBytes, flush: true);
 
     final inputImage = InputImage.fromFilePath(tempFile.path);
     final textRecognizer = TextRecognizer(script: TextRecognitionScript.latin);
@@ -204,14 +216,21 @@ class OcrService {
     if (decoded == null || decoded.width <= 0 || decoded.height <= 0) {
       return const [];
     }
-    final imgW = decoded.width.toDouble();
-    final imgH = decoded.height.toDouble();
+    final needsOrientationBake = decoded.exif.imageIfd.hasOrientation &&
+        decoded.exif.imageIfd.orientation != 1;
+    final oriented =
+        needsOrientationBake ? img.bakeOrientation(decoded) : decoded;
+    final imgW = oriented.width.toDouble();
+    final imgH = oriented.height.toDouble();
+    final uprightBytes = needsOrientationBake
+        ? Uint8List.fromList(img.encodeJpg(oriented, quality: 94))
+        : imageBytes;
 
     final tempDir = await getTemporaryDirectory();
     final tempFile = File(
       p.join(tempDir.path, 'tbl_ocr_${DateTime.now().millisecondsSinceEpoch}.jpg'),
     );
-    await tempFile.writeAsBytes(imageBytes, flush: true);
+    await tempFile.writeAsBytes(uprightBytes, flush: true);
 
     final inputImage = InputImage.fromFilePath(tempFile.path);
     final textRecognizer = TextRecognizer(script: TextRecognitionScript.latin);

@@ -88,14 +88,15 @@ class ImageProcessingService {
     if (decodedRaw == null) {
       throw ArgumentError('Unable to decode captured image bytes.');
     }
+    final uprightRaw = img.bakeOrientation(decodedRaw);
 
     // Downscale oversized photos early to prevent 32-bit RAM spikes and freezes
     const maxDim = 1600;
-    final decoded = (decodedRaw.width > maxDim || decodedRaw.height > maxDim)
-        ? (decodedRaw.width >= decodedRaw.height
-            ? img.copyResize(decodedRaw, width: maxDim)
-            : img.copyResize(decodedRaw, height: maxDim))
-        : decodedRaw;
+    final decoded = (uprightRaw.width > maxDim || uprightRaw.height > maxDim)
+        ? (uprightRaw.width >= uprightRaw.height
+            ? img.copyResize(uprightRaw, width: maxDim)
+            : img.copyResize(uprightRaw, height: maxDim))
+        : uprightRaw;
 
     // 1. Estimate brightness & sharpness before enhancement
     final brightness = _estimateBrightness(decoded);
