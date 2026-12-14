@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -74,16 +76,17 @@ Future<ExcelWorkbookPreview?> pickAndUploadExcelWorkbook(
   }
 }
 
-/// Displays an interactive mobile spreadsheet viewer & editor for any
-/// local or Google Drive `.xlsx` workbook (tap cells to edit, switch tabs,
-/// add rows, or sync edits back to Google Drive / Sheets).
+/// Displays a full-screen interactive mobile spreadsheet viewer & editor for any
+/// local or Google Drive `.xlsx` workbook (sticky headers & row numbers, tap cells
+/// to edit, switch tabs, add rows, or sync edits back to Google Drive / Sheets).
 Future<void> showExcelWorkbookPreviewSheet(
   BuildContext context,
   ExcelWorkbookPreview preview,
 ) {
-  return showMobileBottomSheet<void>(
-    context: context,
-    builder: (ctx) => _ExcelWorkbookEditorSheet(initialPreview: preview),
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (ctx) => _ExcelWorkbookEditorSheet(initialPreview: preview),
+    ),
   );
 }
 
@@ -101,6 +104,10 @@ class _ExcelWorkbookEditorSheetState
     extends ConsumerState<_ExcelWorkbookEditorSheet> {
   late ExcelWorkbookPreview _preview;
   final _searchCtrl = TextEditingController();
+  final _headerHScroll = ScrollController();
+  final _bodyHScroll = ScrollController();
+  final _vScroll = ScrollController();
+  bool _syncingHScroll = false;
   int? _sortCol;
   PreviewSortOrder _sortOrder = PreviewSortOrder.original;
   bool _onlyIssues = false;
@@ -111,11 +118,30 @@ class _ExcelWorkbookEditorSheetState
   void initState() {
     super.initState();
     _preview = widget.initialPreview;
+    _headerHScroll.addListener(() {
+      if (_syncingHScroll || !_bodyHScroll.hasClients) return;
+      _syncingHScroll = true;
+      _bodyHScroll.jumpTo(
+        _headerHScroll.offset.clamp(0.0, _bodyHScroll.position.maxScrollExtent),
+      );
+      _syncingHScroll = false;
+    });
+    _bodyHScroll.addListener(() {
+      if (_syncingHScroll || !_headerHScroll.hasClients) return;
+      _syncingHScroll = true;
+      _headerHScroll.jumpTo(
+        _bodyHScroll.offset.clamp(0.0, _headerHScroll.position.maxScrollExtent),
+      );
+      _syncingHScroll = false;
+    });
   }
 
   @override
   void dispose() {
     _searchCtrl.dispose();
+    _headerHScroll.dispose();
+    _bodyHScroll.dispose();
+    _vScroll.dispose();
     super.dispose();
   }
 
@@ -286,6 +312,220 @@ class _ExcelWorkbookEditorSheetState
     }
   }
 
+  Future<void> _showColumnActionsSheet(int colIndex) async {
+    final colCount = _preview.headers.length;
+    final letter = ExcelService.indexToColumnLetter(colIndex);
+    final rawHeader = colIndex < _preview.headers.length
+        ? _preview.headers[colIndex].trim()
+        : '';
+    final label = rawHeader.isEmpty ? 'Col $letter' : '$letter • $rawHeader';
+    final canDelete = colCount > 1;
+
+    final action = await showMobileBottomSheet<String>(
+      context: context,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Column $label',
+              style: Theme.of(ctx).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 8),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.edit_outlined, color: AppTheme.primary),
+              title: const Text('Rename Column Header'),
+              onTap: () => Navigator.pop(ctx, 'rename'),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.sort_rounded),
+              title: const Text('Sort Ascending (A → Z)'),
+              onTap: () => Navigator.pop(ctx, 'sort_asc'),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.view_column_outlined),
+              title: const Text('Add New Column'),
+              onTap: () => Navigator.pop(ctx, 'add'),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              enabled: canDelete,
+              leading: Icon(
+                Icons.delete_outline_rounded,
+                color: canDelete ? AppTheme.danger : null,
+              ),
+              title: Text(
+                'Delete Column',
+                style: TextStyle(
+                  color: canDelete ? AppTheme.danger : null,
+                ),
+              ),
+              subtitle: Text(
+                canDelete
+                    ? 'Remove "$label" from this tab'
+                    : 'Keep at least one column in the sheet',
+              ),
+              onTap: canDelete ? () => Navigator.pop(ctx, 'delete') : null,
+            ),
+          ],
+        ),
+      ),
+    );
+    if (action == null || !mounted) return;
+    if (action == 'rename') {
+      await _editCellDialog(
+        rowIndex: _preview.headerRowIndex,
+        colIndex: colIndex,
+        currentValue: rawHeader,
+        title: 'Edit Header (Col $letter)',
+      );
+    } else if (action == 'sort_asc') {
+      setState(() {
+        _showSearchAndStats = true;
+        _sortCol = colIndex;
+        _sortOrder = PreviewSortOrder.asc;
+      });
+    } else if (action == 'add') {
+      await _addColumnDialog();
+    } else if (action == 'delete') {
+      await _confirmAndDeleteColumn(colIndex);
+    }
+  }
+
+  Future<void> _confirmAndDeleteColumn(int colIndex) async {
+    final letter = ExcelService.indexToColumnLetter(colIndex);
+    final rawHeader = colIndex < _preview.headers.length
+        ? _preview.headers[colIndex].trim()
+        : '';
+    final label = rawHeader.isEmpty ? 'Col $letter' : '$letter • $rawHeader';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete Column $label?'),
+        content: Text(
+          'This removes column "$label" and all its cells from "${_preview.activeSheet}".',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete Column'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _isBusy = true);
+    try {
+      final updated = await ref
+          .read(workspaceProvider.notifier)
+          .deleteColumnFromActiveSheet(colIndex);
+      if (!mounted) return;
+      setState(() {
+        _preview = updated;
+        if (_sortCol != null && _sortCol! >= updated.headers.length) {
+          _sortCol = null;
+          _sortOrder = PreviewSortOrder.original;
+        }
+      });
+      messenger.showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.accent,
+          content: Text('Deleted column "$label"'),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(backgroundColor: AppTheme.danger, content: Text('$e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  Future<void> _deleteColumnPickerDialog() async {
+    final colCount = _preview.headers.length;
+    if (colCount <= 1) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: AppTheme.warning,
+          content: Text('Keep at least one column in the sheet.'),
+        ),
+      );
+      return;
+    }
+    final picked = await showMobileBottomSheet<int>(
+      context: context,
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(ctx).height * 0.65,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppTheme.s16,
+                AppTheme.s8,
+                AppTheme.s16,
+                AppTheme.s8,
+              ),
+              child: Text(
+                'Delete Column',
+                style: Theme.of(ctx).textTheme.titleLarge,
+              ),
+            ),
+            const Divider(height: 1),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                padding: const EdgeInsets.all(AppTheme.s16),
+                itemCount: colCount,
+                itemBuilder: (_, c) {
+                  final letter = ExcelService.indexToColumnLetter(c);
+                  final name = _preview.headers[c].trim();
+                  return ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(
+                      Icons.delete_outline_rounded,
+                      color: AppTheme.danger,
+                    ),
+                    title: Text(
+                      name.isEmpty ? 'Column $letter' : '$letter • $name',
+                    ),
+                    onTap: () => Navigator.pop(ctx, c),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (picked != null && mounted) {
+      await _confirmAndDeleteColumn(picked);
+    }
+  }
+
   Future<void> _addNewTabDialog() async {
     final tabCtrl = TextEditingController(
       text: 'Tab_${_preview.sheetNames.length + 1}',
@@ -359,73 +599,13 @@ class _ExcelWorkbookEditorSheetState
     required String currentValue,
     required String title,
   }) async {
-    final ctrl = TextEditingController(text: currentValue);
-    String? updated;
-    try {
-      updated = await showMobileBottomSheet<String>(
+    final updated = await showMobileBottomSheet<String>(
       context: context,
-      builder: (dCtx) => Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppTheme.s16,
-          AppTheme.s8,
-          AppTheme.s16,
-          AppTheme.s24,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.edit_outlined, color: AppTheme.primary),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    title,
-                    style: Theme.of(dCtx).textTheme.titleLarge,
-                  ),
-                ),
-                IconButton(
-                  onPressed: () => Navigator.pop(dCtx),
-                  icon: const Icon(Icons.close_rounded),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: ctrl,
-              autofocus: true,
-              maxLines: 3,
-              minLines: 1,
-              decoration: const InputDecoration(labelText: 'Cell Value'),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.pop(dCtx),
-                    child: const Text('Cancel'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  flex: 2,
-                  child: FilledButton.icon(
-                    onPressed: () => Navigator.pop(dCtx, ctrl.text),
-                    icon: const Icon(Icons.check_rounded),
-                    label: const Text('Save Cell'),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
+      builder: (_) => _EditCellSheet(
+        title: title,
+        initialValue: currentValue,
       ),
     );
-    } finally {
-      ctrl.dispose();
-    }
     if (updated == null || !mounted) return;
 
     HapticFeedback.lightImpact();
@@ -871,6 +1051,22 @@ class _ExcelWorkbookEditorSheetState
                     title: const Text('Add New Column'),
                     onTap: () => runTool(drawerCtx, _addColumnDialog),
                   ),
+                  if (colCount > 1)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(
+                        Icons.delete_sweep_outlined,
+                        color: AppTheme.danger,
+                      ),
+                      title: const Text('Delete Column'),
+                      subtitle: const Text(
+                        'Remove an unwanted column from this tab',
+                      ),
+                      onTap: () => runTool(
+                        drawerCtx,
+                        _deleteColumnPickerDialog,
+                      ),
+                    ),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.library_add_outlined),
@@ -1173,569 +1369,789 @@ class _ExcelWorkbookEditorSheetState
       overrideDisplayRows: evaluatedRows,
     );
 
-    return ConstrainedBox(
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.sizeOf(context).height * 0.90,
-      ),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(
-          AppTheme.s16,
-          AppTheme.s8,
-          AppTheme.s16,
-          AppTheme.s24,
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(
+          tooltip: 'Close',
+          onPressed: _isBusy ? null : () => Navigator.pop(context),
+          icon: const Icon(Icons.close_rounded),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        titleSpacing: 0,
+        title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: AppTheme.accent.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(
-                  Icons.table_chart_rounded,
-                  color: AppTheme.accent,
-                  size: 20,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _preview.fileName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                    Text(
-                      '${_preview.activeSheet} • ${_preview.totalDataRows} rows • $colCount cols${isDriveLinked ? ' • Drive Synced' : ''} • Tap cell to edit',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
-              if (colCount > 0) ...[
-                IconButton(
-                  tooltip: 'Ask Sheet AI (Copilot)',
-                  onPressed: _isBusy
-                      ? null
-                      : () async {
-                          await showSheetCopilotModal(
-                            context,
-                            preview: _preview,
-                            onApplyFilter: (q) => setState(() {
-                              _showSearchAndStats = true;
-                              _searchCtrl.text = q;
-                            }),
-                            onApplySort: (col, asc) => setState(() {
-                              _showSearchAndStats = true;
-                              _sortCol = col;
-                              _sortOrder = asc
-                                  ? PreviewSortOrder.asc
-                                  : PreviewSortOrder.desc;
-                            }),
-                          );
-                          final latest =
-                              ref.read(workspaceProvider).excelPreview;
-                          if (mounted && latest != null) {
-                            setState(() => _preview = latest);
-                          }
-                        },
-                  icon: const Icon(Icons.auto_awesome_rounded, size: 20),
-                ),
-                IconButton(
-                  tooltip: 'Visual Charts',
-                  onPressed: _isBusy
-                      ? null
-                      : () => showExcelChartsSheet(context, preview: _preview),
-                  icon: const Icon(Icons.bar_chart_rounded, size: 20),
-                ),
-                IconButton(
-                  tooltip: _showSearchAndStats
-                      ? 'Hide search & totals'
-                      : 'Search, sort & totals',
-                  onPressed: () => setState(
-                    () => _showSearchAndStats = !_showSearchAndStats,
+            Text(
+              _preview.fileName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
                   ),
-                  icon: Icon(
-                    _showSearchAndStats
-                        ? Icons.search_off_rounded
-                        : Icons.search_rounded,
-                    size: 20,
+            ),
+            Text(
+              '${_preview.activeSheet} • ${_preview.totalDataRows} rows • $colCount cols${isDriveLinked ? ' • Drive Synced' : ''}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+        ),
+        actions: [
+          if (excelSvc.canUndo)
+            IconButton(
+              tooltip: 'Undo last edit',
+              onPressed: _isBusy
+                  ? null
+                  : () async {
+                      setState(() => _isBusy = true);
+                      try {
+                        final u = await ref
+                            .read(workspaceProvider.notifier)
+                            .undoActiveWorkbookEdit();
+                        if (mounted && u != null) {
+                          setState(() => _preview = u);
+                        }
+                      } finally {
+                        if (mounted) setState(() => _isBusy = false);
+                      }
+                    },
+              icon: const Icon(Icons.undo_rounded, size: 20),
+            ),
+          if (excelSvc.canRedo)
+            IconButton(
+              tooltip: 'Redo edit',
+              onPressed: _isBusy
+                  ? null
+                  : () async {
+                      setState(() => _isBusy = true);
+                      try {
+                        final u = await ref
+                            .read(workspaceProvider.notifier)
+                            .redoActiveWorkbookEdit();
+                        if (mounted && u != null) {
+                          setState(() => _preview = u);
+                        }
+                      } finally {
+                        if (mounted) setState(() => _isBusy = false);
+                      }
+                    },
+              icon: const Icon(Icons.redo_rounded, size: 20),
+            ),
+          if (colCount > 0) ...[
+            IconButton(
+              tooltip: _showSearchAndStats
+                  ? 'Hide search & totals'
+                  : 'Search, sort & totals',
+              onPressed: () => setState(
+                () => _showSearchAndStats = !_showSearchAndStats,
+              ),
+              icon: Icon(
+                _showSearchAndStats
+                    ? Icons.search_off_rounded
+                    : Icons.search_rounded,
+                size: 20,
+              ),
+            ),
+            IconButton(
+              tooltip: 'Visual Charts',
+              onPressed: _isBusy
+                  ? null
+                  : () => showExcelChartsSheet(context, preview: _preview),
+              icon: const Icon(Icons.bar_chart_rounded, size: 20),
+            ),
+            IconButton(
+              tooltip: 'Ask Sheet AI (Copilot)',
+              onPressed: _isBusy
+                  ? null
+                  : () async {
+                      await showSheetCopilotModal(
+                        context,
+                        preview: _preview,
+                        onApplyFilter: (q) => setState(() {
+                          _showSearchAndStats = true;
+                          _searchCtrl.text = q;
+                        }),
+                        onApplySort: (col, asc) => setState(() {
+                          _showSearchAndStats = true;
+                          _sortCol = col;
+                          _sortOrder = asc
+                              ? PreviewSortOrder.asc
+                              : PreviewSortOrder.desc;
+                        }),
+                      );
+                      final latest = ref.read(workspaceProvider).excelPreview;
+                      if (mounted && latest != null) {
+                        setState(() => _preview = latest);
+                      }
+                    },
+              icon: const Icon(Icons.auto_awesome_rounded, size: 20),
+            ),
+          ],
+        ],
+      ),
+      body: Column(
+        children: [
+          if (_preview.sheetNames.isNotEmpty)
+            Container(
+              height: 44,
+              padding: const EdgeInsets.symmetric(horizontal: AppTheme.s16),
+              decoration: BoxDecoration(
+                border: Border(
+                  bottom: BorderSide(
+                    color: scheme.outlineVariant.withValues(alpha: 0.55),
                   ),
                 ),
-              ],
-              if (excelSvc.canUndo)
-                IconButton(
-                  tooltip: 'Undo last edit',
-                  onPressed: _isBusy
-                      ? null
-                      : () async {
-                          setState(() => _isBusy = true);
-                          try {
-                            final u = await ref
-                                .read(workspaceProvider.notifier)
-                                .undoActiveWorkbookEdit();
-                            if (mounted && u != null) {
-                              setState(() => _preview = u);
-                            }
-                          } finally {
-                            if (mounted) setState(() => _isBusy = false);
-                          }
-                        },
-                  icon: const Icon(Icons.undo_rounded, size: 20),
-                ),
-              if (excelSvc.canRedo)
-                IconButton(
-                  tooltip: 'Redo edit',
-                  onPressed: _isBusy
-                      ? null
-                      : () async {
-                          setState(() => _isBusy = true);
-                          try {
-                            final u = await ref
-                                .read(workspaceProvider.notifier)
-                                .redoActiveWorkbookEdit();
-                            if (mounted && u != null) {
-                              setState(() => _preview = u);
-                            }
-                          } finally {
-                            if (mounted) setState(() => _isBusy = false);
-                          }
-                        },
-                  icon: const Icon(Icons.redo_rounded, size: 20),
-                ),
-              IconButton(
-                onPressed: _isBusy ? null : () => Navigator.pop(context),
-                icon: const Icon(Icons.close_rounded),
               ),
-            ],
-          ),
-          if (_preview.sheetNames.length > 1) ...[
-            const SizedBox(height: 8),
-            SizedBox(
-              height: 36,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 itemCount: _preview.sheetNames.length + 1,
                 separatorBuilder: (_, __) => const SizedBox(width: 6),
                 itemBuilder: (_, idx) {
                   if (idx == _preview.sheetNames.length) {
-                    return ActionChip(
-                      avatar: const Icon(Icons.add_rounded, size: 16),
-                      label: const Text('Tab'),
-                      onPressed: _isBusy ? null : _addNewTabDialog,
+                    return Center(
+                      child: ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: const Icon(Icons.add_rounded, size: 15),
+                        label: const Text('Tab'),
+                        onPressed: _isBusy ? null : _addNewTabDialog,
+                      ),
                     );
                   }
                   final tab = _preview.sheetNames[idx];
-                  return ChoiceChip(
-                    label: Text(tab),
-                    selected: tab == _preview.activeSheet,
-                    onSelected: _isBusy ? null : (_) => _switchTab(tab),
+                  return Center(
+                    child: ChoiceChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(tab),
+                      selected: tab == _preview.activeSheet,
+                      onSelected: _isBusy ? null : (_) => _switchTab(tab),
+                    ),
                   );
                 },
               ),
             ),
-          ],
-          // Optional Search, Sort, Issues & Totals bar (toggled from top search icon)
-          if (colCount > 0 && _showSearchAndStats) ...[
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _searchCtrl,
-                    onChanged: (_) => setState(() {}),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      hintText: 'Search rows...',
-                      prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                      suffixIcon: _searchCtrl.text.isNotEmpty
-                          ? IconButton(
-                              icon: const Icon(Icons.clear_rounded, size: 16),
-                              onPressed: () {
-                                _searchCtrl.clear();
-                                setState(() {});
-                              },
-                            )
-                          : null,
+          // Optional Search, Sort, Issues & Totals bar
+          if (colCount > 0 && _showSearchAndStats)
+            Container(
+              padding: const EdgeInsets.fromLTRB(
+                AppTheme.s16,
+                8,
+                AppTheme.s16,
+                8,
+              ),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHighest.withValues(alpha: 0.25),
+                border: Border(
+                  bottom: BorderSide(
+                    color: scheme.outlineVariant.withValues(alpha: 0.55),
+                  ),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _searchCtrl,
+                          onChanged: (_) => setState(() {}),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            hintText: 'Search rows...',
+                            prefixIcon:
+                                const Icon(Icons.search_rounded, size: 18),
+                            suffixIcon: _searchCtrl.text.isNotEmpty
+                                ? IconButton(
+                                    icon: const Icon(
+                                      Icons.clear_rounded,
+                                      size: 16,
+                                    ),
+                                    onPressed: () {
+                                      _searchCtrl.clear();
+                                      setState(() {});
+                                    },
+                                  )
+                                : null,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      ActionChip(
+                        avatar: Icon(
+                          _sortOrder == PreviewSortOrder.desc
+                              ? Icons.arrow_downward_rounded
+                              : Icons.sort_rounded,
+                          size: 16,
+                        ),
+                        label: Text(
+                          _sortOrder == PreviewSortOrder.original
+                              ? 'Sort'
+                              : (_sortOrder == PreviewSortOrder.asc
+                                  ? 'A→Z'
+                                  : 'Z→A'),
+                        ),
+                        onPressed: () {
+                          setState(() {
+                            _sortCol ??= 0;
+                            _sortOrder = switch (_sortOrder) {
+                              PreviewSortOrder.original => PreviewSortOrder.asc,
+                              PreviewSortOrder.asc => PreviewSortOrder.desc,
+                              PreviewSortOrder.desc =>
+                                PreviewSortOrder.original,
+                            };
+                          });
+                        },
+                      ),
+                    ],
+                  ),
+                  if (audit.totalIssues > 0) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        FilterChip(
+                          selected: _onlyIssues,
+                          label: Text(
+                            'Issues (${audit.flaggedRowIndices.length})',
+                          ),
+                          onSelected: (v) => setState(() => _onlyIssues = v),
+                        ),
+                      ],
+                    ),
+                  ],
+                  if (numericStats.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      height: 30,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: numericStats.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 6),
+                        itemBuilder: (_, idx) {
+                          final st = numericStats[idx];
+                          return Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.primary.withValues(alpha: 0.10),
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: Text(
+                              '${st.header}: Σ ${ExcelAutomationService.formatCompactNumber(st.sum)} • Avg ${ExcelAutomationService.formatCompactNumber(st.average)}',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: scheme.primary,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          if (_isBusy) const LinearProgressIndicator(minHeight: 2.5),
+          Expanded(
+            child: colCount == 0
+                ? const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(28),
+                      child: Text('This worksheet tab is currently empty.'),
+                    ),
+                  )
+                : LayoutBuilder(
+                    builder: (context, tableBox) {
+                      final headerFontPx =
+                          (fmt.headerFontSize + 1.5).clamp(11.5, 16.0);
+                      final dataFontPx =
+                          (fmt.dataFontSize + 1.5).clamp(11.5, 16.0);
+                      const rowNumWidth = 44.0;
+                      final availDataW =
+                          math.max(120.0, tableBox.maxWidth - rowNumWidth);
+                      final rawWidths = List<double>.generate(colCount, (c) {
+                        final hText = c < _preview.headers.length
+                            ? '${ExcelService.indexToColumnLetter(c)} • ${_preview.headers[c].trim()}'
+                            : ExcelService.indexToColumnLetter(c);
+                        var maxLen = hText.length;
+                        for (final row in filtered.rows) {
+                          if (c < row.length &&
+                              row[c].trim().length > maxLen) {
+                            maxLen = row[c].trim().length;
+                          }
+                        }
+                        return (maxLen * 8.4 + 28).clamp(92.0, 230.0);
+                      });
+                      final totalRaw =
+                          rawWidths.fold<double>(0, (s, w) => s + w);
+                      final extraPerCol = (totalRaw < availDataW && colCount > 0)
+                          ? (availDataW - totalRaw) / colCount
+                          : 0.0;
+                      final colWidths = [
+                        for (var c = 0; c < colCount; c++)
+                          rawWidths[c] + extraPerCol,
+                      ];
+                      final totalDataW =
+                          colWidths.fold<double>(0, (s, w) => s + w);
+
+                      const headerHeight = 46.0;
+                      final rowHeights = List<double>.generate(
+                        filtered.rows.length,
+                        (r) {
+                          var maxLines = 1;
+                          for (var c = 0; c < colCount; c++) {
+                            final val = c < filtered.rows[r].length
+                                ? filtered.rows[r][c]
+                                : '';
+                            final charsPerLine =
+                                math.max(6, ((colWidths[c] - 20) / 8.0).floor());
+                            final est =
+                                (val.trim().length / charsPerLine).ceil();
+                            if (est > maxLines) maxLines = est;
+                          }
+                          return (26.0 + maxLines.clamp(1, 3) * 18.0)
+                              .clamp(46.0, 96.0);
+                        },
+                      );
+
+                      final gridBorder = BorderSide(
+                        color: scheme.outlineVariant.withValues(alpha: 0.65),
+                        width: 0.8,
+                      );
+
+                      return Column(
+                        children: [
+                          // Sticky Header Row
+                          Container(
+                            height: headerHeight,
+                            decoration: BoxDecoration(
+                              color: fmt.plainWhite
+                                  ? scheme.surface
+                                  : headerBgColor.withValues(alpha: 0.94),
+                              border: Border(bottom: gridBorder),
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: rowNumWidth,
+                                  height: headerHeight,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    border: Border(right: gridBorder),
+                                  ),
+                                  child: _ExcelCellBox(
+                                    text: '#',
+                                    isHeader: true,
+                                    headerColorOverride: headerFgColor,
+                                    fontFamilyOverride:
+                                        previewSerif ? 'serif' : null,
+                                    fontSizeOverride: headerFontPx,
+                                    alignCenter: true,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: SingleChildScrollView(
+                                    controller: _headerHScroll,
+                                    scrollDirection: Axis.horizontal,
+                                    child: Row(
+                                      children: [
+                                        for (var i = 0; i < colCount; i++)
+                                          InkWell(
+                                            onTap: _isBusy
+                                                ? null
+                                                : () =>
+                                                    _showColumnActionsSheet(i),
+                                            onLongPress: _isBusy
+                                                ? null
+                                                : () => setState(() {
+                                                      _sortCol = i;
+                                                      _sortOrder = _sortOrder ==
+                                                              PreviewSortOrder
+                                                                  .asc
+                                                          ? PreviewSortOrder
+                                                              .desc
+                                                          : PreviewSortOrder
+                                                              .asc;
+                                                    }),
+                                            child: Container(
+                                              width: colWidths[i],
+                                              height: headerHeight,
+                                              alignment: Alignment.centerLeft,
+                                              decoration: BoxDecoration(
+                                                border: Border(
+                                                  right: i < colCount - 1
+                                                      ? gridBorder
+                                                      : BorderSide.none,
+                                                ),
+                                              ),
+                                              child: _ExcelCellBox(
+                                                text: () {
+                                                  final ltr = ExcelService
+                                                      .indexToColumnLetter(i);
+                                                  final h = i <
+                                                          _preview
+                                                              .headers.length
+                                                      ? _preview.headers[i]
+                                                          .trim()
+                                                      : '';
+                                                  return h.isEmpty
+                                                      ? ltr
+                                                      : '$ltr • $h';
+                                                }(),
+                                                isHeader: true,
+                                                headerColorOverride:
+                                                    headerFgColor,
+                                                fontFamilyOverride: previewSerif
+                                                    ? 'serif'
+                                                    : null,
+                                                fontSizeOverride: headerFontPx,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          // Scrollable Body with Sticky Row Numbers
+                          Expanded(
+                            child: filtered.rows.isEmpty
+                                ? Center(
+                                    child: Text(
+                                      _searchCtrl.text.isNotEmpty
+                                          ? 'No matching rows found.'
+                                          : 'No rows yet. Tap "Add Row" below.',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium,
+                                    ),
+                                  )
+                                : Scrollbar(
+                                    controller: _vScroll,
+                                    child: SingleChildScrollView(
+                                      controller: _vScroll,
+                                      scrollDirection: Axis.vertical,
+                                      child: Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          // Sticky Row Numbers Column
+                                          SizedBox(
+                                            width: rowNumWidth,
+                                            child: Column(
+                                              children: [
+                                                for (var r = 0;
+                                                    r < filtered.rows.length;
+                                                    r++)
+                                                  InkWell(
+                                                    onTap: _isBusy
+                                                        ? null
+                                                        : () =>
+                                                            _showRowActionsSheet(
+                                                              displayRowNumber:
+                                                                  r + 1,
+                                                              sheetRowIndex:
+                                                                  filtered
+                                                                          .sheetRowIndices[
+                                                                      r],
+                                                            ),
+                                                    child: Container(
+                                                      width: rowNumWidth,
+                                                      height: rowHeights[r],
+                                                      alignment:
+                                                          Alignment.center,
+                                                      decoration: BoxDecoration(
+                                                        color: r.isOdd
+                                                            ? scheme
+                                                                .surfaceContainerHighest
+                                                                .withValues(
+                                                                    alpha: 0.35)
+                                                            : scheme.surface,
+                                                        border: Border(
+                                                          right: gridBorder,
+                                                          bottom: gridBorder,
+                                                        ),
+                                                      ),
+                                                      child: _ExcelCellBox(
+                                                        text: '${r + 1}',
+                                                        isRowNumber: true,
+                                                        fontSizeOverride:
+                                                            dataFontPx,
+                                                        alignCenter: true,
+                                                      ),
+                                                    ),
+                                                  ),
+                                              ],
+                                            ),
+                                          ),
+                                          // Horizontally Scrollable Data Cells
+                                          Expanded(
+                                            child: SingleChildScrollView(
+                                              controller: _bodyHScroll,
+                                              scrollDirection: Axis.horizontal,
+                                              child: SizedBox(
+                                                width: totalDataW,
+                                                child: Column(
+                                                  children: [
+                                                    for (var r = 0;
+                                                        r <
+                                                            filtered
+                                                                .rows.length;
+                                                        r++)
+                                                      Container(
+                                                        height: rowHeights[r],
+                                                        decoration:
+                                                            BoxDecoration(
+                                                          color: r.isOdd
+                                                              ? scheme
+                                                                  .surfaceContainerHighest
+                                                                  .withValues(
+                                                                      alpha:
+                                                                          0.22)
+                                                              : scheme.surface,
+                                                          border: Border(
+                                                            bottom: gridBorder,
+                                                          ),
+                                                        ),
+                                                        child: Row(
+                                                          children: [
+                                                            for (var c = 0;
+                                                                c < colCount;
+                                                                c++)
+                                                              () {
+                                                                final sheetRowIdx =
+                                                                    filtered
+                                                                        .sheetRowIndices[r];
+                                                                final origIdx =
+                                                                    _preview
+                                                                        .sampleRowSheetIndices
+                                                                        .indexOf(
+                                                                  sheetRowIdx,
+                                                                );
+                                                                final issue =
+                                                                    origIdx >= 0
+                                                                        ? audit
+                                                                            .cellIssues['$origIdx:$c']
+                                                                        : null;
+                                                                final displayVal = c <
+                                                                        filtered
+                                                                            .rows[r]
+                                                                            .length
+                                                                    ? filtered
+                                                                            .rows[r]
+                                                                        [c]
+                                                                    : '';
+                                                                final rawEditableVal = (origIdx >=
+                                                                            0 &&
+                                                                        origIdx <
+                                                                            _preview
+                                                                                .sampleRows
+                                                                                .length &&
+                                                                        c <
+                                                                            _preview
+                                                                                .sampleRows[origIdx]
+                                                                                .length)
+                                                                    ? _preview
+                                                                            .sampleRows[origIdx]
+                                                                        [c]
+                                                                    : displayVal;
+                                                                final isFormulaCell =
+                                                                    rawEditableVal
+                                                                        .trim()
+                                                                        .startsWith(
+                                                                            '=');
+                                                                final tintColor =
+                                                                    switch (
+                                                                        issue) {
+                                                                  CellIssueType
+                                                                        .blank ||
+                                                                  CellIssueType
+                                                                        .negative ||
+                                                                  CellIssueType
+                                                                        .thresholdViolation =>
+                                                                    AppTheme
+                                                                        .danger
+                                                                        .withValues(
+                                                                            alpha:
+                                                                                0.12),
+                                                                  CellIssueType
+                                                                        .duplicate =>
+                                                                    AppTheme
+                                                                        .warning
+                                                                        .withValues(
+                                                                            alpha:
+                                                                                0.16),
+                                                                  null => isFormulaCell
+                                                                      ? AppTheme
+                                                                          .accent
+                                                                          .withValues(
+                                                                              alpha: 0.08)
+                                                                      : null,
+                                                                };
+                                                                return InkWell(
+                                                                  onTap: _isBusy
+                                                                      ? null
+                                                                      : () {
+                                                                          final colHeader = c < _preview.headers.length &&
+                                                                                  _preview.headers[c].trim().isNotEmpty
+                                                                              ? _preview.headers[c].trim()
+                                                                              : 'Col ${ExcelService.indexToColumnLetter(c)}';
+                                                                          _editCellDialog(
+                                                                            rowIndex:
+                                                                                sheetRowIdx,
+                                                                            colIndex:
+                                                                                c,
+                                                                            currentValue:
+                                                                                rawEditableVal,
+                                                                            title:
+                                                                                'Edit $colHeader (Row ${r + 1})',
+                                                                          );
+                                                                        },
+                                                                  child:
+                                                                      Container(
+                                                                    width:
+                                                                        colWidths[
+                                                                            c],
+                                                                    height:
+                                                                        rowHeights[
+                                                                            r],
+                                                                    alignment:
+                                                                        Alignment
+                                                                            .centerLeft,
+                                                                    decoration:
+                                                                        BoxDecoration(
+                                                                      color:
+                                                                          tintColor,
+                                                                      border:
+                                                                          Border(
+                                                                        right: c <
+                                                                                colCount -
+                                                                                    1
+                                                                            ? gridBorder
+                                                                            : BorderSide
+                                                                                .none,
+                                                                      ),
+                                                                    ),
+                                                                    child:
+                                                                        _ExcelCellBox(
+                                                                      text: isFormulaCell &&
+                                                                              displayVal !=
+                                                                                  rawEditableVal
+                                                                          ? 'fx $displayVal'
+                                                                          : displayVal,
+                                                                      fontFamilyOverride: previewSerif
+                                                                          ? 'serif'
+                                                                          : null,
+                                                                      fontSizeOverride:
+                                                                          dataFontPx,
+                                                                    ),
+                                                                  ),
+                                                                );
+                                                              }(),
+                                                          ],
+                                                        ),
+                                                      ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+      bottomNavigationBar: Material(
+        color: scheme.surface,
+        child: Container(
+          decoration: BoxDecoration(
+            border: Border(
+              top: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.7),
+              ),
+            ),
+          ),
+          padding: EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            10,
+            AppTheme.s16,
+            MediaQuery.paddingOf(context).bottom + 12,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      onPressed: _isBusy ? null : _addRowDialog,
+                      icon: const Icon(Icons.add_rounded, size: 18),
+                      label: const Text('Add Row'),
                     ),
                   ),
-                ),
-                const SizedBox(width: 6),
-                ActionChip(
-                  avatar: Icon(
-                    _sortOrder == PreviewSortOrder.desc
-                        ? Icons.arrow_downward_rounded
-                        : Icons.sort_rounded,
-                    size: 16,
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _isBusy
+                          ? null
+                          : () => _showExcelToolsDrawer(
+                                isDriveLinked: isDriveLinked,
+                                filteredRows: filtered.rows,
+                                colCount: colCount,
+                              ),
+                      icon: const Icon(Icons.tune_rounded, size: 18),
+                      label: const Text('Tools & Style'),
+                    ),
                   ),
-                  label: Text(
-                    _sortOrder == PreviewSortOrder.original
-                        ? 'Sort'
-                        : (_sortOrder == PreviewSortOrder.asc ? 'A→Z' : 'Z→A'),
-                  ),
-                  onPressed: () {
-                    setState(() {
-                      _sortCol ??= 0;
-                      _sortOrder = switch (_sortOrder) {
-                        PreviewSortOrder.original => PreviewSortOrder.asc,
-                        PreviewSortOrder.asc => PreviewSortOrder.desc,
-                        PreviewSortOrder.desc => PreviewSortOrder.original,
-                      };
-                    });
-                  },
-                ),
-              ],
-            ),
-            if (audit.totalIssues > 0) ...[
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
                 children: [
-                  FilterChip(
-                    selected: _onlyIssues,
-                    label: Text('Issues (${audit.flaggedRowIndices.length})'),
-                    onSelected: (v) => setState(() => _onlyIssues = v),
+                  Expanded(
+                    flex: 3,
+                    child: FilledButton.icon(
+                      onPressed: _isBusy
+                          ? null
+                          : () => _syncDrive(convertToGoogleSheet: true),
+                      icon: const Icon(Icons.add_to_drive_rounded, size: 18),
+                      label: const Text(
+                        'Google Sheet',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.outlined(
+                    tooltip: 'Share .xlsx',
+                    onPressed: _isBusy ? null : _shareWorkbook,
+                    icon: const Icon(Icons.share_outlined, size: 20),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton.tonal(
+                      onPressed: _isBusy ? null : () => Navigator.pop(context),
+                      child: const Text('Done'),
+                    ),
                   ),
                 ],
               ),
             ],
-            if (numericStats.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              SizedBox(
-                height: 30,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: numericStats.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: 6),
-                  itemBuilder: (_, idx) {
-                    final st = numericStats[idx];
-                    return Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.primary.withValues(alpha: 0.10),
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      child: Text(
-                        '${st.header}: Σ ${ExcelAutomationService.formatCompactNumber(st.sum)} • Avg ${ExcelAutomationService.formatCompactNumber(st.average)}',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
-                          color: scheme.primary,
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ],
-          ],
-          const SizedBox(height: 10),
-          if (_isBusy)
-            const Padding(
-              padding: EdgeInsets.only(bottom: 8),
-              child: LinearProgressIndicator(),
-            ),
-          if (colCount == 0)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 28),
-              child: Center(
-                child: Text('This worksheet tab is currently empty.'),
-              ),
-            )
-          else
-            LayoutBuilder(
-              builder: (context, tableBox) {
-                final headerFontPx =
-                    (fmt.headerFontSize + 1.5).clamp(11.5, 16.0);
-                final dataFontPx = (fmt.dataFontSize + 1.5).clamp(11.5, 16.0);
-                const rowNumWidth = 40.0;
-                final rawWidths = List<double>.generate(colCount, (c) {
-                  final hText = c < _preview.headers.length
-                      ? '${ExcelService.indexToColumnLetter(c)} • ${_preview.headers[c].trim()}'
-                      : ExcelService.indexToColumnLetter(c);
-                  var maxLen = hText.length;
-                  for (final row in filtered.rows) {
-                    if (c < row.length && row[c].trim().length > maxLen) {
-                      maxLen = row[c].trim().length;
-                    }
-                  }
-                  return (maxLen * 8.2 + 26).clamp(84.0, 220.0);
-                });
-                final totalRaw =
-                    rowNumWidth + rawWidths.fold<double>(0, (s, w) => s + w);
-                final extraPerCol = (totalRaw < tableBox.maxWidth && colCount > 0)
-                    ? (tableBox.maxWidth - totalRaw) / colCount
-                    : 0.0;
-                final colWidths = {
-                  0: FixedColumnWidth(rowNumWidth),
-                  for (var c = 0; c < colCount; c++)
-                    c + 1: FixedColumnWidth(rawWidths[c] + extraPerCol),
-                };
-
-                return ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: MediaQuery.of(context).size.height * 0.56,
-                  ),
-                  child: Container(
-                    width: double.infinity,
-                    decoration: BoxDecoration(
-                      color: scheme.surface,
-                      border: Border.all(color: scheme.outlineVariant),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.vertical,
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Table(
-                          columnWidths: colWidths,
-                          border: TableBorder.symmetric(
-                            inside: BorderSide(
-                              color:
-                                  scheme.outlineVariant.withValues(alpha: 0.6),
-                              width: 0.8,
-                            ),
-                          ),
-                          children: [
-                            // Spreadsheet Header Row (tap any header cell to edit)
-                            TableRow(
-                              decoration: BoxDecoration(
-                                color: fmt.plainWhite
-                                    ? scheme.surface
-                                    : headerBgColor.withValues(alpha: 0.92),
-                              ),
-                              children: [
-                                _ExcelCellBox(
-                                  text: '#',
-                                  isHeader: true,
-                                  headerColorOverride: headerFgColor,
-                                  fontFamilyOverride:
-                                      previewSerif ? 'serif' : null,
-                                  fontSizeOverride: headerFontPx,
-                                  alignCenter: true,
-                                ),
-                                for (var i = 0; i < colCount; i++)
-                                  InkWell(
-                                    onTap: _isBusy
-                                        ? null
-                                        : () => _editCellDialog(
-                                              rowIndex: _preview.headerRowIndex,
-                                              colIndex: i,
-                                              currentValue: i <
-                                                      _preview.headers.length
-                                                  ? _preview.headers[i]
-                                                  : '',
-                                              title:
-                                                  'Edit Header (Col ${ExcelService.indexToColumnLetter(i)})',
-                                            ),
-                                    onLongPress: _isBusy
-                                        ? null
-                                        : () => setState(() {
-                                              _sortCol = i;
-                                              _sortOrder = _sortOrder ==
-                                                      PreviewSortOrder.asc
-                                                  ? PreviewSortOrder.desc
-                                                  : PreviewSortOrder.asc;
-                                            }),
-                                    child: _ExcelCellBox(
-                                      text: () {
-                                        final ltr =
-                                            ExcelService.indexToColumnLetter(i);
-                                        final h = i < _preview.headers.length
-                                            ? _preview.headers[i].trim()
-                                            : '';
-                                        return h.isEmpty ? ltr : '$ltr • $h';
-                                      }(),
-                                      isHeader: true,
-                                      headerColorOverride: headerFgColor,
-                                      fontFamilyOverride:
-                                          previewSerif ? 'serif' : null,
-                                      fontSizeOverride: headerFontPx,
-                                    ),
-                                  ),
-                              ],
-                            ),
-                            // Spreadsheet Data Rows (tap any cell to edit; conditional highlights)
-                            for (var r = 0; r < filtered.rows.length; r++)
-                              TableRow(
-                                decoration: BoxDecoration(
-                                  color: r.isOdd
-                                      ? scheme.surfaceContainerHighest
-                                          .withValues(alpha: 0.25)
-                                      : scheme.surface,
-                                ),
-                                children: [
-                                  InkWell(
-                                    onTap: _isBusy
-                                        ? null
-                                        : () => _showRowActionsSheet(
-                                              displayRowNumber: r + 1,
-                                              sheetRowIndex:
-                                                  filtered.sheetRowIndices[r],
-                                            ),
-                                    child: _ExcelCellBox(
-                                      text: '${r + 1}',
-                                      isRowNumber: true,
-                                      fontSizeOverride: dataFontPx,
-                                      alignCenter: true,
-                                    ),
-                                  ),
-                                  for (var c = 0; c < colCount; c++)
-                                    () {
-                                      final sheetRowIdx =
-                                          filtered.sheetRowIndices[r];
-                                      final origIdx = _preview
-                                          .sampleRowSheetIndices
-                                          .indexOf(sheetRowIdx);
-                                      final issue = origIdx >= 0
-                                          ? audit.cellIssues['$origIdx:$c']
-                                          : null;
-                                      final displayVal =
-                                          c < filtered.rows[r].length
-                                              ? filtered.rows[r][c]
-                                              : '';
-                                      final rawEditableVal = (origIdx >= 0 &&
-                                              origIdx <
-                                                  _preview.sampleRows.length &&
-                                              c <
-                                                  _preview
-                                                      .sampleRows[origIdx].length)
-                                          ? _preview.sampleRows[origIdx][c]
-                                          : displayVal;
-                                      final isFormulaCell =
-                                          rawEditableVal.trim().startsWith('=');
-                                      final tintColor = switch (issue) {
-                                        CellIssueType.blank ||
-                                        CellIssueType.negative ||
-                                        CellIssueType.thresholdViolation =>
-                                          AppTheme.danger
-                                              .withValues(alpha: 0.12),
-                                        CellIssueType.duplicate =>
-                                          AppTheme.warning
-                                              .withValues(alpha: 0.16),
-                                        null => isFormulaCell
-                                            ? AppTheme.accent
-                                                .withValues(alpha: 0.08)
-                                            : null,
-                                      };
-                                      return InkWell(
-                                        onTap: _isBusy
-                                            ? null
-                                            : () {
-                                                final colHeader = c <
-                                                            _preview.headers
-                                                                .length &&
-                                                        _preview.headers[c]
-                                                            .trim()
-                                                            .isNotEmpty
-                                                    ? _preview.headers[c].trim()
-                                                    : 'Col ${ExcelService.indexToColumnLetter(c)}';
-                                                _editCellDialog(
-                                                  rowIndex: sheetRowIdx,
-                                                  colIndex: c,
-                                                  currentValue: rawEditableVal,
-                                                  title:
-                                                      'Edit $colHeader (Row ${r + 1})',
-                                                );
-                                              },
-                                        child: Container(
-                                          color: tintColor,
-                                          child: _ExcelCellBox(
-                                            text: isFormulaCell &&
-                                                    displayVal != rawEditableVal
-                                                ? 'fx $displayVal'
-                                                : displayVal,
-                                            fontFamilyOverride:
-                                                previewSerif ? 'serif' : null,
-                                            fontSizeOverride: dataFontPx,
-                                          ),
-                                        ),
-                                      );
-                                    }(),
-                                ],
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: FilledButton.tonalIcon(
-                  onPressed: _isBusy ? null : _addRowDialog,
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('Add Row'),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _isBusy
-                      ? null
-                      : () => _showExcelToolsDrawer(
-                            isDriveLinked: isDriveLinked,
-                            filteredRows: filtered.rows,
-                            colCount: colCount,
-                          ),
-                  icon: const Icon(Icons.tune_rounded, size: 18),
-                  label: const Text('Tools & Style'),
-                ),
-              ),
-            ],
           ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                flex: 3,
-                child: FilledButton.icon(
-                  onPressed: _isBusy
-                      ? null
-                      : () => _syncDrive(convertToGoogleSheet: true),
-                  icon: const Icon(Icons.add_to_drive_rounded, size: 18),
-                  label: const Text(
-                    'Google Sheet',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              IconButton.outlined(
-                tooltip: 'Share .xlsx',
-                onPressed: _isBusy ? null : _shareWorkbook,
-                icon: const Icon(Icons.share_outlined, size: 20),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                flex: 2,
-                child: FilledButton.tonal(
-                  onPressed: _isBusy ? null : () => Navigator.pop(context),
-                  child: const Text('Done'),
-                ),
-              ),
-            ],
-          ),
-        ],
         ),
       ),
     );
@@ -1765,7 +2181,7 @@ class _ExcelCellBox extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       child: Text(
         text.isEmpty ? ' ' : text,
         maxLines: 3,
@@ -1783,6 +2199,97 @@ class _ExcelCellBox extends StatelessWidget {
                   ? scheme.onSurface.withValues(alpha: 0.5)
                   : scheme.onSurface),
         ),
+      ),
+    );
+  }
+}
+
+class _EditCellSheet extends StatefulWidget {
+  final String title;
+  final String initialValue;
+
+  const _EditCellSheet({
+    required this.title,
+    required this.initialValue,
+  });
+
+  @override
+  State<_EditCellSheet> createState() => _EditCellSheetState();
+}
+
+class _EditCellSheetState extends State<_EditCellSheet> {
+  late final TextEditingController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialValue);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(
+        AppTheme.s16,
+        AppTheme.s8,
+        AppTheme.s16,
+        MediaQuery.viewInsetsOf(context).bottom + AppTheme.s24,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.edit_outlined, color: AppTheme.primary),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  widget.title,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
+              IconButton(
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.close_rounded),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _ctrl,
+            autofocus: true,
+            maxLines: 3,
+            minLines: 1,
+            decoration: const InputDecoration(labelText: 'Cell Value'),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Cancel'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: FilledButton.icon(
+                  onPressed: () => Navigator.pop(context, _ctrl.text),
+                  icon: const Icon(Icons.check_rounded),
+                  label: const Text('Save Cell'),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

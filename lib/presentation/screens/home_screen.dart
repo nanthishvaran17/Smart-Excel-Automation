@@ -74,15 +74,20 @@ class HomeScreen extends ConsumerWidget {
       body: RefreshIndicator(
         onRefresh: () => ref.read(workspaceProvider.notifier).loadAll(),
         child: ListView(
-          padding: const EdgeInsets.all(AppTheme.s16),
+          padding: const EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s12,
+            AppTheme.s16,
+            AppTheme.s24,
+          ),
           children: [
-            // Hero Quick Scan CTA (1. Scan -> 2. Excel -> 3. Use / Share)
+            // Hero Quick Scan CTA (clean, high-focus first-time user card)
             Container(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   colors: [
                     scheme.primary,
-                    Color.lerp(scheme.primary, Colors.black, 0.25) ??
+                    Color.lerp(scheme.primary, Colors.black, 0.22) ??
                         scheme.primary,
                   ],
                   begin: Alignment.topLeft,
@@ -91,7 +96,7 @@ class HomeScreen extends ConsumerWidget {
                 borderRadius: BorderRadius.circular(20),
                 boxShadow: [
                   BoxShadow(
-                    color: scheme.primary.withValues(alpha: 0.22),
+                    color: scheme.primary.withValues(alpha: 0.20),
                     blurRadius: 16,
                     offset: const Offset(0, 6),
                   ),
@@ -102,19 +107,50 @@ class HomeScreen extends ConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: Text(
-                          l10n.t('scan_to_excel'),
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 22,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -0.3,
-                          ),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: const Icon(
+                          Icons.document_scanner_rounded,
+                          color: Colors.white,
+                          size: 24,
                         ),
                       ),
-                      if (workspace.pendingSyncCount > 0)
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              l10n.t('scan_to_excel'),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 21,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.3,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              '${l10n.t('step_1_scan')}  •  ${l10n.t('step_2_excel')}  •  ${l10n.t('step_3_share')}',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.84),
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (workspace.pendingSyncCount > 0) ...[
+                        const SizedBox(width: 8),
                         GestureDetector(
                           onTap: () async {
                             final res = await ref
@@ -135,30 +171,10 @@ class HomeScreen extends ConsumerWidget {
                             icon: Icons.cloud_upload_outlined,
                           ),
                         ),
+                      ],
                     ],
                   ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      _StepBadge(text: l10n.t('step_1_scan')),
-                      const Icon(
-                        Icons.arrow_forward_rounded,
-                        size: 14,
-                        color: Colors.white70,
-                      ),
-                      _StepBadge(text: l10n.t('step_2_excel')),
-                      const Icon(
-                        Icons.arrow_forward_rounded,
-                        size: 14,
-                        color: Colors.white70,
-                      ),
-                      _StepBadge(text: l10n.t('step_3_share')),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                   Text(
                     l10n.t('start_scan_sub'),
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
@@ -178,7 +194,7 @@ class HomeScreen extends ConsumerWidget {
                         HapticFeedback.mediumImpact();
                         ref.read(navIndexProvider.notifier).setIndex(1);
                       },
-                      icon: const Icon(Icons.document_scanner_rounded),
+                      icon: const Icon(Icons.camera_alt_rounded),
                       label: Text(l10n.t('start_scan')),
                     ),
                   ),
@@ -187,7 +203,7 @@ class HomeScreen extends ConsumerWidget {
             ),
             const SizedBox(height: AppTheme.s16),
 
-            // Active Excel File Card (Use or Share in 1 tap)
+            // Active Excel File Card (Use, Switch, or Share in 1 tap)
             SmartCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -195,10 +211,10 @@ class HomeScreen extends ConsumerWidget {
                   Row(
                     children: [
                       Container(
-                        padding: const EdgeInsets.all(9),
+                        padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: AppTheme.accent.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(10),
+                          color: AppTheme.accent.withValues(alpha: 0.11),
+                          borderRadius: BorderRadius.circular(12),
                         ),
                         child: const Icon(
                           Icons.table_chart_rounded,
@@ -206,7 +222,7 @@ class HomeScreen extends ConsumerWidget {
                           size: 20,
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -217,10 +233,11 @@ class HomeScreen extends ConsumerWidget {
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
+                            const SizedBox(height: 2),
                             Text(
                               preview != null
                                   ? '${preview.activeSheet} • ${preview.totalDataRows} rows ready'
-                                  : 'Tap New Excel or Scan to create one',
+                                  : 'Create a sheet or start scanning',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.bodySmall,
@@ -284,56 +301,46 @@ class HomeScreen extends ConsumerWidget {
                 ],
               ),
             ),
-            const SizedBox(height: AppTheme.s16),
+            const SizedBox(height: AppTheme.s12),
 
-            // Clean 2-Tile Shortcuts
-            IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _QuickModeTile(
-                    icon: Icons.add_box_outlined,
-                    label: l10n.t('new_excel'),
-                    color: AppTheme.accent,
-                    onTap: () => _showQuickCreateSheetDialog(context, ref),
-                  ),
-                  const SizedBox(width: 12),
-                  _QuickModeTile(
-                    icon: Icons.folder_copy_outlined,
-                    label: '${l10n.t('saved_sheets')} (${workspace.sessions.length})',
-                    color: scheme.primary,
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      ref.read(navIndexProvider.notifier).setIndex(2);
-                    },
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: AppTheme.s24),
-
-            // One-Tap Global Document Packs
+            // Compact 2-Action Bar (low clutter, easy thumb reach)
             Row(
               children: [
-                Expanded(
-                  child: Text(
-                    l10n.t('document_packs'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
+                _QuickModeTile(
+                  icon: Icons.add_box_outlined,
+                  label: l10n.t('new_excel'),
+                  color: AppTheme.accent,
+                  onTap: () => _showQuickCreateSheetDialog(context, ref),
                 ),
-                const SizedBox(width: 8),
-                TextButton.icon(
-                  onPressed: () => _showImportPackDialog(context, ref),
-                  icon: const Icon(Icons.link_rounded, size: 16),
-                  label: Text(l10n.t('import_template_link')),
+                const SizedBox(width: 10),
+                _QuickModeTile(
+                  icon: Icons.folder_copy_outlined,
+                  label: '${l10n.t('saved_sheets')} (${workspace.sessions.length})',
+                  color: scheme.primary,
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    ref.read(navIndexProvider.notifier).setIndex(2);
+                  },
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: AppTheme.s20),
+
+            // One-Tap Global Document Packs
+            SectionHeader(
+              title: l10n.t('document_packs'),
+              trailing: TextButton.icon(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: () => _showImportPackDialog(context, ref),
+                icon: const Icon(Icons.link_rounded, size: 16),
+                label: Text(l10n.t('import_template_link')),
+              ),
+            ),
+            const SizedBox(height: AppTheme.s8),
             SizedBox(
-              height: 118,
+              height: 106,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 itemCount: DocumentPack.builtInPacks.length,
@@ -341,7 +348,7 @@ class HomeScreen extends ConsumerWidget {
                 itemBuilder: (ctx, idx) {
                   final pack = DocumentPack.builtInPacks[idx];
                   return SizedBox(
-                    width: 210,
+                    width: 204,
                     child: SmartCard(
                       padding: const EdgeInsets.all(12),
                       onTap: () async {
@@ -366,35 +373,18 @@ class HomeScreen extends ConsumerWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: scheme.primary.withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text(
-                                  pack.category,
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: scheme.primary,
-                                  ),
-                                ),
-                              ),
-                              const Spacer(),
-                              Icon(
-                                Icons.bolt_rounded,
-                                size: 16,
-                                color: scheme.secondary,
-                              ),
-                            ],
+                          Text(
+                            pack.category.toUpperCase(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10,
+                              letterSpacing: 0.6,
+                              fontWeight: FontWeight.w700,
+                              color: scheme.primary,
+                            ),
                           ),
-                          const SizedBox(height: 6),
+                          const SizedBox(height: 5),
                           Text(
                             pack.title,
                             maxLines: 1,
@@ -567,31 +557,6 @@ class HomeScreen extends ConsumerWidget {
   }
 }
 
-class _StepBadge extends StatelessWidget {
-  final String text;
-
-  const _StepBadge({required this.text});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.16),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Text(
-        text,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
-    );
-  }
-}
-
 class _QuickModeTile extends StatelessWidget {
   final IconData icon;
   final String label;
@@ -610,24 +575,28 @@ class _QuickModeTile extends StatelessWidget {
     return Expanded(
       child: SmartCard(
         onTap: onTap,
-        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
-        child: Column(
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
+        child: Row(
           children: [
             Container(
-              padding: const EdgeInsets.all(10),
+              padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(12),
+                color: color.withValues(alpha: 0.11),
+                borderRadius: BorderRadius.circular(10),
               ),
-              child: Icon(icon, color: color, size: 26),
+              child: Icon(icon, color: color, size: 20),
             ),
-            const SizedBox(height: AppTheme.s8),
-            Text(
-              label,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                ),
+              ),
             ),
           ],
         ),

@@ -1756,6 +1756,44 @@ class ExcelAutomationService {
     return _excelService.inspectWorkbook(filePath, preferredSheet: sheetName);
   }
 
+  /// Removes column [columnIndex] (header + all row cells in that column)
+  /// from [sheetName] and shifts remaining columns cleanly left.
+  Future<ExcelWorkbookPreview> deleteColumnFromSheet({
+    required String filePath,
+    required String sheetName,
+    required int columnIndex,
+  }) async {
+    await _mutateWorkbook(
+      filePath: filePath,
+      sheetName: sheetName,
+      transform: (book, resolvedSheet, sheet, headerIdx) {
+        final rows = _sheetToTextMatrix(sheet);
+        final maxCols = rows.fold<int>(0, (p, r) => r.length > p ? r.length : p);
+        if (maxCols <= 1) {
+          throw ArgumentError('Keep at least one column in the sheet.');
+        }
+        if (columnIndex < 0 || columnIndex >= maxCols) {
+          throw RangeError.index(columnIndex, List<int>.filled(maxCols, 0), 'columnIndex');
+        }
+        final updatedRows = <List<String>>[];
+        for (final row in rows) {
+          final nextRow = List<String>.from(row);
+          if (columnIndex < nextRow.length) {
+            nextRow.removeAt(columnIndex);
+          }
+          updatedRows.add(nextRow);
+        }
+        _rewriteSheetRows(
+          book,
+          resolvedSheet,
+          updatedRows,
+          headerRowIdx: headerIdx,
+        );
+      },
+    );
+    return _excelService.inspectWorkbook(filePath, preferredSheet: sheetName);
+  }
+
   /// Auto-suggests Today's Date (`YYYY-MM-DD`) or Next Serial/ID (`INV-103`, `4`)
   /// when opening Add Row so users don't type repetitive IDs & dates.
   String suggestNextValueForColumn(

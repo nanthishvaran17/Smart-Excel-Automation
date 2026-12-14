@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:google_mlkit_barcode_scanning/google_mlkit_barcode_scanning.dart';
@@ -171,6 +172,96 @@ class OcrService {
     }
   }
 
+  static ({Uint8List bytes, int width, int height}) _prepareUprightOcrImage(
+    Uint8List imageBytes,
+  ) {
+    try {
+      final decoded = img.decodeImage(imageBytes);
+      if (decoded == null || decoded.width <= 0 || decoded.height <= 0) {
+        return (bytes: imageBytes, width: 0, height: 0);
+      }
+      final needsBake = decoded.exif.imageIfd.hasOrientation &&
+          decoded.exif.imageIfd.orientation != 1;
+      var working = needsBake ? img.bakeOrientation(decoded) : decoded;
+      final minDim = math.min(working.width, working.height);
+      final maxDim = math.max(working.width, working.height);
+      var modified = needsBake;
+      if (minDim < 900 && maxDim < 1500) {
+        final scale = (1800 / maxDim).clamp(1.25, 2.0);
+        working = img.copyResize(
+          working,
+          width: (working.width * scale).round(),
+          height: (working.height * scale).round(),
+          interpolation: img.Interpolation.cubic,
+        );
+        modified = true;
+      }
+      final outBytes = modified
+          ? Uint8List.fromList(img.encodeJpg(working, quality: 94))
+          : imageBytes;
+      return (bytes: outBytes, width: working.width, height: working.height);
+    } catch (_) {
+      return (bytes: imageBytes, width: 0, height: 0);
+    }
+  }
+
+  /// Reconstructs reading order row-by-row from bounding boxes so multi-column
+  /// layouts never scramble column-by-column. Wide horizontal gaps become `\t`.
+  static String reconstructSpatialText(List<OcrPositionedElement> lineBoxes) {
+    final valid = lineBoxes
+        .where((e) => e.text.trim().isNotEmpty)
+        .toList();
+    if (valid.isEmpty) return '';
+
+    final heights = valid
+        .map((e) => (e.bottom - e.top).abs())
+        .where((h) => h > 0)
+        .toList()
+      ..sort();
+    final medianH = heights.isEmpty ? 0.025 : heights[heights.length ~/ 2];
+    final rowTol = math.max(0.012, medianH * 0.55);
+    final colGapThreshold = math.max(0.024, medianH * 1.45);
+
+    valid.sort((a, b) => a.centerY.compareTo(b.centerY));
+    final rows = <List<OcrPositionedElement>>[];
+    final rowCenters = <double>[];
+
+    for (final item in valid) {
+      var placed = false;
+      for (var i = rows.length - 1; i >= 0; i--) {
+        if ((item.centerY - rowCenters[i]).abs() <= rowTol) {
+          rows[i].add(item);
+          final n = rows[i].length;
+          rowCenters[i] = (rowCenters[i] * (n - 1) + item.centerY) / n;
+          placed = true;
+          break;
+        }
+        if (item.centerY - rowCenters[i] > rowTol * 2) break;
+      }
+      if (!placed) {
+        rows.add([item]);
+        rowCenters.add(item.centerY);
+      }
+    }
+
+    final outLines = <String>[];
+    for (final row in rows) {
+      row.sort((a, b) => a.left.compareTo(b.left));
+      final sb = StringBuffer();
+      for (var i = 0; i < row.length; i++) {
+        final cur = row[i].text.trim();
+        if (i > 0) {
+          final gap = row[i].left - row[i - 1].right;
+          sb.write(gap >= colGapThreshold ? '\t' : ' ');
+        }
+        sb.write(cur);
+      }
+      final lineStr = sb.toString().trim();
+      if (lineStr.isNotEmpty) outLines.add(lineStr);
+    }
+    return outLines.join('\n');
+  }
+
   /// Runs on-device ML Kit Text Recognition + Barcode/QR scan on image bytes.
   Future<OcrRecognitionResult> recognizeFromBytes({
     required Uint8List imageBytes,
@@ -178,17 +269,7 @@ class OcrService {
     Map<String, String> ocrCorrections = const {},
     Iterable<String> knownKeys = const [],
   }) async {
-    Uint8List uprightBytes = imageBytes;
-    try {
-      final decoded = img.decodeImage(imageBytes);
-      if (decoded != null &&
-          decoded.exif.imageIfd.hasOrientation &&
-          decoded.exif.imageIfd.orientation != 1) {
-        uprightBytes = Uint8List.fromList(
-          img.encodeJpg(img.bakeOrientation(decoded), quality: 94),
-        );
-      }
-    } catch (_) {}
+    final prep = _prepareUprightOcrImage(imageBytes);
 
     final tempDir = await getTemporaryDirectory();
     final tempFile = File(
@@ -197,7 +278,7 @@ class OcrService {
         'ocr_${DateTime.now().microsecondsSinceEpoch}_${_tempSeq++}.jpg',
       ),
     );
-    await tempFile.writeAsBytes(uprightBytes, flush: true);
+    await tempFile.writeAsBytes(prep.bytes, flush: true);
 
     final inputImage = InputImage.fromFilePath(tempFile.path);
 
@@ -207,7 +288,40 @@ class OcrService {
 
       final barcodeVal =
           barcodes.isNotEmpty ? barcodes.first.rawValue : null;
-      final rawText = recognized.text.trim();
+
+      final lineBoxes = <OcrPositionedElement>[];
+      var confSum = 0.0;
+      var confCount = 0;
+      if (prep.width > 0 && prep.height > 0) {
+        final imgW = prep.width.toDouble();
+        final imgH = prep.height.toDouble();
+        for (final block in recognized.blocks) {
+          for (final line in block.lines) {
+            final txt = line.text.trim();
+            if (txt.isEmpty) continue;
+            final box = line.boundingBox;
+            final c = line.confidence ?? 0.9;
+            confSum += c;
+            confCount++;
+            lineBoxes.add(
+              OcrPositionedElement(
+                text: txt,
+                left: (box.left / imgW).clamp(0.0, 1.0),
+                top: (box.top / imgH).clamp(0.0, 1.0),
+                right: (box.right / imgW).clamp(0.0, 1.0),
+                bottom: (box.bottom / imgH).clamp(0.0, 1.0),
+                confidence: c,
+              ),
+            );
+          }
+        }
+      }
+
+      final spatialText = reconstructSpatialText(lineBoxes);
+      final rawText = spatialText.isNotEmpty
+          ? spatialText
+          : recognized.text.trim();
+      final avgMlConf = confCount > 0 ? (confSum / confCount) : null;
 
       return interpretRecognizedText(
         rawText: rawText,
@@ -215,6 +329,7 @@ class OcrService {
         valueType: valueType,
         ocrCorrections: ocrCorrections,
         knownKeys: knownKeys,
+        mlConfidence: avgMlConf,
       );
     } finally {
       if (await tempFile.exists()) {
@@ -227,19 +342,12 @@ class OcrService {
   Future<List<OcrPositionedElement>> recognizeTableElementsFromBytes(
     Uint8List imageBytes,
   ) async {
-    final decoded = img.decodeImage(imageBytes);
-    if (decoded == null || decoded.width <= 0 || decoded.height <= 0) {
+    final prep = _prepareUprightOcrImage(imageBytes);
+    if (prep.width <= 0 || prep.height <= 0) {
       return const [];
     }
-    final needsOrientationBake = decoded.exif.imageIfd.hasOrientation &&
-        decoded.exif.imageIfd.orientation != 1;
-    final oriented =
-        needsOrientationBake ? img.bakeOrientation(decoded) : decoded;
-    final imgW = oriented.width.toDouble();
-    final imgH = oriented.height.toDouble();
-    final uprightBytes = needsOrientationBake
-        ? Uint8List.fromList(img.encodeJpg(oriented, quality: 94))
-        : imageBytes;
+    final imgW = prep.width.toDouble();
+    final imgH = prep.height.toDouble();
 
     final tempDir = await getTemporaryDirectory();
     final tempFile = File(
@@ -248,7 +356,7 @@ class OcrService {
         'tbl_ocr_${DateTime.now().microsecondsSinceEpoch}_${_tempSeq++}.jpg',
       ),
     );
-    await tempFile.writeAsBytes(uprightBytes, flush: true);
+    await tempFile.writeAsBytes(prep.bytes, flush: true);
 
     final inputImage = InputImage.fromFilePath(tempFile.path);
 
@@ -306,6 +414,7 @@ class OcrService {
     required ColumnValueType valueType,
     Map<String, String> ocrCorrections = const {},
     Iterable<String> knownKeys = const [],
+    double? mlConfidence,
   }) {
     var effectiveText = rawText.trim();
     final compactKey = effectiveText.replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -368,9 +477,10 @@ class OcrService {
     final digitConfs = scoreCharacterConfidences(
       filtered,
       rawSource: rawText,
+      mlConfidence: mlConfidence,
     );
     final avgConf = digitConfs.isEmpty
-        ? (effectiveText.isNotEmpty ? 0.85 : 0.0)
+        ? (effectiveText.isNotEmpty ? (mlConfidence ?? 0.85) : 0.0)
         : digitConfs.map((d) => d.confidence).reduce((a, b) => a + b) /
             digitConfs.length;
 
@@ -394,18 +504,26 @@ class OcrService {
   List<DigitConfidence> scoreCharacterConfidences(
     String value, {
     required String rawSource,
+    double? mlConfidence,
   }) {
     final ambiguousChars = {'7', '1', '5', '8', '0', '2'};
-    final hadSubstitution =
-        rawSource != value && RegExp(r'[OlISBZ]').hasMatch(rawSource);
+    final isNumericTarget =
+        RegExp(r'^[\d.\-+]+$').hasMatch(value.trim());
+    final appearedVerbatim = value.trim().isNotEmpty && rawSource.contains(value.trim());
+    final hadSubstitution = isNumericTarget &&
+        !appearedVerbatim &&
+        rawSource != value &&
+        RegExp(r'[OlISBZ]').hasMatch(rawSource);
+    final highMlConfidence =
+        mlConfidence != null && mlConfidence >= 0.85 && !hadSubstitution;
 
     return value.split('').map((ch) {
-      double conf = 0.94;
+      double conf = highMlConfidence ? mlConfidence.clamp(0.88, 0.98) : 0.94;
       if (hadSubstitution && ambiguousChars.contains(ch)) {
         conf = 0.62;
-      } else if (ch == '7' || ch == '1') {
+      } else if (!highMlConfidence && (ch == '7' || ch == '1')) {
         conf = 0.74;
-      } else if (ch == '8' || ch == '5') {
+      } else if (!highMlConfidence && (ch == '8' || ch == '5')) {
         conf = 0.82;
       }
       return DigitConfidence(character: ch, confidence: conf);
@@ -414,7 +532,9 @@ class OcrService {
 
   Map<String, String> _extractKeyValuePairs(List<String> lines) {
     final map = <String, String>{};
-    final kvRegex = RegExp(r'^([A-Za-z][A-Za-z0-9\s./#\-]{1,28}?)\s*[:=\-]\s*(.+)$');
+    final kvRegex = RegExp(
+      r'^([A-Za-z][A-Za-z0-9\s./#\-]{1,28}?)(?:\s*[:=]\s*|\s+-\s+|\t+)(.+)$',
+    );
     for (final line in lines) {
       final m = kvRegex.firstMatch(line);
       if (m == null) continue;

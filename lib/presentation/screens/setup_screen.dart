@@ -943,7 +943,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
           ),
           const SizedBox(height: AppTheme.s16),
 
-          // Step 2: Scan Mode & Session Name
+          // Step 2 & 3 Combined: Scan Mode, Label & Target Column
           SmartCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -990,80 +990,79 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                     suffixIcon: _sessionTitleCtrl.text.isNotEmpty
                         ? IconButton(
                             tooltip: 'Clear',
-                            onPressed: () => setState(() => _sessionTitleCtrl.clear()),
+                            onPressed: () =>
+                                setState(() => _sessionTitleCtrl.clear()),
                             icon: const Icon(Icons.close_rounded, size: 18),
                           )
                         : null,
                   ),
                   onChanged: (_) => setState(() {}),
                 ),
-              ],
-            ),
-          ),
-          const SizedBox(height: AppTheme.s16),
-
-          // Step 3: Default Target Column & Value Type
-          SmartCard(
-            child: Row(
-              children: [
-                Expanded(
-                  child: MobilePickerField(
-                    label: l10n.t('select_column'),
-                    valueText: 'Col $_selectedColumn',
-                    onTap: () async {
-                      final v = await showMobilePickerSheet<String>(
-                        context: context,
-                        title: l10n.t('select_column'),
-                        headerIcon: Icons.view_column_outlined,
-                        selectedValue: _selectedColumn,
-                        options: List.generate(
-                          math.max(26, preview?.headers.length ?? 26),
-                          (idx) {
-                            final col = ExcelService.indexToColumnLetter(idx);
-                            final header = (preview != null &&
-                                    idx < preview.headers.length)
-                                ? preview.headers[idx].trim()
-                                : '';
-                            return MobilePickerOption<String>(
-                              value: col,
-                              label: header.isEmpty
-                                  ? 'Column $col'
-                                  : 'Col $col • $header',
-                            );
-                          },
-                        ),
-                      );
-                      if (v != null && mounted) {
-                        setState(() => _selectedColumn = v);
-                      }
-                    },
-                  ),
-                ),
-                const SizedBox(width: AppTheme.s8),
-                Expanded(
-                  child: MobilePickerField(
-                    label: l10n.t('value_type'),
-                    valueText: _valueType.label,
-                    onTap: () async {
-                      final v = await showMobilePickerSheet<ColumnValueType>(
-                        context: context,
-                        title: l10n.t('value_type'),
-                        headerIcon: Icons.tune_rounded,
-                        selectedValue: _valueType,
-                        options: ColumnValueType.values
-                            .map(
-                              (t) => MobilePickerOption<ColumnValueType>(
-                                value: t,
-                                label: t.label,
-                              ),
-                            )
-                            .toList(),
-                      );
-                      if (v != null && mounted) {
-                        setState(() => _valueType = v);
-                      }
-                    },
-                  ),
+                const SizedBox(height: AppTheme.s12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: MobilePickerField(
+                        label: l10n.t('select_column'),
+                        valueText: 'Col $_selectedColumn',
+                        onTap: () async {
+                          final v = await showMobilePickerSheet<String>(
+                            context: context,
+                            title: l10n.t('select_column'),
+                            headerIcon: Icons.view_column_outlined,
+                            selectedValue: _selectedColumn,
+                            options: List.generate(
+                              math.max(26, preview?.headers.length ?? 26),
+                              (idx) {
+                                final col =
+                                    ExcelService.indexToColumnLetter(idx);
+                                final header = (preview != null &&
+                                        idx < preview.headers.length)
+                                    ? preview.headers[idx].trim()
+                                    : '';
+                                return MobilePickerOption<String>(
+                                  value: col,
+                                  label: header.isEmpty
+                                      ? 'Column $col'
+                                      : 'Col $col • $header',
+                                );
+                              },
+                            ),
+                          );
+                          if (v != null && mounted) {
+                            setState(() => _selectedColumn = v);
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: AppTheme.s8),
+                    Expanded(
+                      child: MobilePickerField(
+                        label: l10n.t('value_type'),
+                        valueText: _valueType.label,
+                        onTap: () async {
+                          final v =
+                              await showMobilePickerSheet<ColumnValueType>(
+                            context: context,
+                            title: l10n.t('value_type'),
+                            headerIcon: Icons.tune_rounded,
+                            selectedValue: _valueType,
+                            options: ColumnValueType.values
+                                .map(
+                                  (t) => MobilePickerOption<ColumnValueType>(
+                                    value: t,
+                                    label: t.label,
+                                  ),
+                                )
+                                .toList(),
+                          );
+                          if (v != null && mounted) {
+                            setState(() => _valueType = v);
+                          }
+                        },
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -1071,10 +1070,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
           const SizedBox(height: AppTheme.s16),
 
           if (ws.areaTemplates.isNotEmpty || ws.tableTemplates.isNotEmpty) ...[
-            Text(
-              l10n.t('saved_templates'),
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
+            SectionHeader(title: l10n.t('saved_templates')),
             const SizedBox(height: AppTheme.s8),
             Wrap(
               spacing: 8,
@@ -1090,7 +1086,8 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                 ...ws.tableTemplates.map(
                   (tpl) => ActionChip(
                     avatar: const Icon(Icons.grid_on_rounded, size: 18),
-                    label: Text('${tpl.name} (${tpl.colDividers.length - 1} cols)'),
+                    label:
+                        Text('${tpl.name} (${tpl.colDividers.length - 1} cols)'),
                     onPressed: () => _applyTableTemplate(tpl),
                   ),
                 ),
@@ -1099,10 +1096,13 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
             const SizedBox(height: AppTheme.s16),
           ],
 
-          FilledButton.icon(
-            onPressed: _startScanning,
-            icon: const Icon(Icons.camera_alt_rounded),
-            label: Text(l10n.t('launch_scanner')),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: _startScanning,
+              icon: const Icon(Icons.camera_alt_rounded),
+              label: Text(l10n.t('launch_scanner')),
+            ),
           ),
           const SizedBox(height: AppTheme.s8),
           Wrap(

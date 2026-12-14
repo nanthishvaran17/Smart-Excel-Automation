@@ -55,11 +55,17 @@ class ValidationEngine {
         );
         if (!firstHasFullPhone) {
           final noSpaceCandidate = parts.join();
+          final allCleanShortInts =
+              parts.every((p) => RegExp(r'^\d{1,5}$').hasMatch(p));
           if (RegExp(r'^[+\dA-Za-z()\[\]!|.,\-]{8,14}$')
               .hasMatch(noSpaceCandidate)) {
             final joinedClean = _cleanSingleDigitToken(noSpaceCandidate);
-            if (RegExp(r'^(?:\+91\d{10}|0\d{10}|\+?\d{8,10})$')
-                .hasMatch(joinedClean)) {
+            final isValidJoinedPhone =
+                RegExp(r'^(?:\+91\d{10}|0\d{10}|\+?\d{10})$')
+                    .hasMatch(joinedClean) ||
+                (!allCleanShortInts &&
+                    RegExp(r'^\+?\d{8,10}$').hasMatch(joinedClean));
+            if (isValidJoinedPhone) {
               return joinedClean;
             }
           }
@@ -103,6 +109,15 @@ class ValidationEngine {
     if (RegExp(r'^[A-Z]{2,5}(?:[-_/]\d{2,10}|\d{2,5})$').hasMatch(candidate) ||
         RegExp(r'^\d{2,4}[A-Z]{2,5}\d{2,6}$').hasMatch(candidate) ||
         RegExp(r'^[A-Z]{2}\d{2}[A-Z]{1,2}\d{4}$').hasMatch(candidate)) {
+      return trimmed;
+    }
+
+    // Preserve common measurements, quantities, timestamps, and ordinals (e.g., 500g, 2L, 1st, 24hrs).
+    if (RegExp(
+          r'^\d+(?:\.\d+)?(?:st|nd|rd|th|kg|gm|mg|ml|km|cm|mm|hr|hrs|min|sec|pcs|px|mb|gb|tb|kb|rs|am|pm|[gGmMkK])$',
+          caseSensitive: false,
+        ).hasMatch(candidate) ||
+        RegExp(r'^\d+(?:\.\d+)?L$').hasMatch(candidate)) {
       return trimmed;
     }
 

@@ -105,12 +105,25 @@ class TableDetectorService {
       );
     }
 
-    final resolvedRows = hasDetectedRowLines
-        ? rowDividers
-        : _inferRowDividersFromOcr(ocrElements);
-    final resolvedCols = hasDetectedColLines
-        ? colDividers
-        : _inferColDividersFromOcr(ocrElements);
+    final inferredRows = _inferRowDividersFromOcr(ocrElements);
+    final inferredCols = _inferColDividersFromOcr(ocrElements);
+    final pixelRowCount = rowDividers.length - 1;
+    final inferredRowCount = inferredRows.length - 1;
+    final pixelColCount = colDividers.length - 1;
+    final inferredColCount = inferredCols.length - 1;
+
+    // Only trust pixel-detected grid lines when they never squash distinct OCR rows/cols together.
+    final usePixelRows = hasDetectedRowLines &&
+        pixelRowCount >= inferredRowCount &&
+        pixelRowCount <= (inferredRowCount * 1.6).ceil() &&
+        rowDividers.length >= 3;
+    final usePixelCols = hasDetectedColLines &&
+        pixelColCount >= inferredColCount &&
+        pixelColCount <= (inferredColCount * 1.5).ceil() &&
+        colDividers.length >= 3;
+
+    final resolvedRows = usePixelRows ? rowDividers : inferredRows;
+    final resolvedCols = usePixelCols ? colDividers : inferredCols;
 
     final rCount = math.max(1, resolvedRows.length - 1);
     final cCount = math.max(1, resolvedCols.length - 1);
@@ -147,7 +160,11 @@ class TableDetectorService {
           hasNonEmpty = true;
           final cleanItems = filteredItems(items);
           final rawCell = cleanItems.map((e) => e.text).join(' ').trim();
-          rowText.add(OcrService.cleanDigitLookalikes(rawCell));
+          rowText.add(
+            RegExp(r'\d').hasMatch(rawCell)
+                ? OcrService.cleanDigitLookalikes(rawCell)
+                : rawCell,
+          );
           final avg =
               cleanItems.map((e) => e.confidence).reduce((a, b) => a + b) /
                   cleanItems.length;
@@ -282,13 +299,13 @@ class TableDetectorService {
       threshold: 0.62,
       minGap: h ~/ 18,
       maxThickness: math.max(12, h ~/ 40),
-    );
+    ).where((pos) => pos >= 0.03 && pos <= 0.97).toList();
     final cols = _extractLinePeaks(
       colDarkRatio,
       threshold: 0.62,
       minGap: w ~/ 12,
       maxThickness: math.max(12, w ~/ 40),
-    );
+    ).where((pos) => pos >= 0.03 && pos <= 0.97).toList();
 
     final hasRows = rows.length >= 3;
     final hasCols = cols.length >= 3;
@@ -322,13 +339,20 @@ class TableDetectorService {
     return count - 1;
   }
 
+  static double _medianLineHeight(List<OcrPositionedElement> items) {
+    final heights = items
+        .map((e) => (e.bottom - e.top).abs())
+        .where((h) => h > 0)
+        .toList()
+      ..sort();
+    return heights.isEmpty ? 0.025 : heights[heights.length ~/ 2];
+  }
+
   static List<double> _inferRowDividersFromOcr(List<OcrPositionedElement> items) {
+    if (items.isEmpty) return const [0.05, 0.95];
     final sorted = [...items]..sort((a, b) => a.centerY.compareTo(b.centerY));
-    final avgHeight = sorted
-            .map((e) => (e.bottom - e.top).abs())
-            .reduce((a, b) => a + b) /
-        sorted.length;
-    final rowGapThreshold = math.max(0.018, avgHeight * 0.65);
+    final medianHeight = _medianLineHeight(sorted);
+    final rowGapThreshold = math.max(0.014, medianHeight * 0.60);
 
     final rowCenters = <double>[sorted.first.centerY];
     final rowCounts = <int>[1];
@@ -356,11 +380,52 @@ class TableDetectorService {
   }
 
   static List<double> _inferColDividersFromOcr(List<OcrPositionedElement> items) {
+    if (items.isEmpty) return const [0.02, 0.98];
+
+    // Step 1: Group elements into row bands and merge normal word spaces inside
+    // each row into cell phrases so multi-word cells don't fracture into extra columns.
+    final medianH = _medianLineHeight(items);
+    final rowTol = math.max(0.014, medianH * 0.60);
+    final wordSpaceTol = math.max(0.014, medianH * 0.90);
+
+    final byY = [...items]..sort((a, b) => a.centerY.compareTo(b.centerY));
+    final rowBands = <List<OcrPositionedElement>>[];
+    final bandCenters = <double>[];
+    for (final el in byY) {
+      if (rowBands.isEmpty || (el.centerY - bandCenters.last).abs() > rowTol) {
+        rowBands.add([el]);
+        bandCenters.add(el.centerY);
+      } else {
+        rowBands.last.add(el);
+        final n = rowBands.last.length;
+        bandCenters[bandCenters.length - 1] =
+            (bandCenters.last * (n - 1) + el.centerY) / n;
+      }
+    }
+
+    final phrases = <({double left, double right})>[];
+    for (final band in rowBands) {
+      band.sort((a, b) => a.left.compareTo(b.left));
+      var curLeft = band.first.left;
+      var curRight = band.first.right;
+      for (var i = 1; i < band.length; i++) {
+        final next = band[i];
+        if (next.left - curRight <= wordSpaceTol) {
+          curRight = math.max(curRight, next.right);
+        } else {
+          phrases.add((left: curLeft, right: curRight));
+          curLeft = next.left;
+          curRight = next.right;
+        }
+      }
+      phrases.add((left: curLeft, right: curRight));
+    }
+
     const wideThreshold = 0.55;
-    final narrowItems = items
+    final narrowPhrases = phrases
         .where((e) => (e.right - e.left).abs() <= wideThreshold)
         .toList();
-    final clusterSource = narrowItems.length >= 2 ? narrowItems : items;
+    final clusterSource = narrowPhrases.length >= 2 ? narrowPhrases : phrases;
 
     final sorted = [...clusterSource]..sort((a, b) => a.left.compareTo(b.left));
     final colClusters = <({double minX, double maxX})>[];
@@ -369,8 +434,9 @@ class TableDetectorService {
       var placed = false;
       for (var i = 0; i < colClusters.length; i++) {
         final cl = colClusters[i];
-        final overlaps = el.left <= cl.maxX + 0.025 && el.right >= cl.minX - 0.025;
-        if (overlaps) {
+        final overlaps = el.left <= cl.maxX + 0.012 && el.right >= cl.minX - 0.012;
+        final mergedSpan = math.max(cl.maxX, el.right) - math.min(cl.minX, el.left);
+        if (overlaps && (mergedSpan <= 0.48 || el.left <= cl.maxX)) {
           colClusters[i] = (
             minX: math.min(cl.minX, el.left),
             maxX: math.max(cl.maxX, el.right),
@@ -554,8 +620,9 @@ class TableDetectorService {
     final rows = <List<String>>[];
     final keyValues = ocr.extractedKeyValues;
 
-    // 1) Try splitting delimited lines (`:`, `|`, `\t`) first if predominant.
+    // 1) Try splitting delimited lines (`\t`, `|`, `:`) first if predominant.
     final delimitedRows = <List<String>>[];
+    var maxDelimitedCols = 0;
     for (final line in rawLines) {
       if (line.contains('\t')) {
         final parts = line
@@ -564,7 +631,8 @@ class TableDetectorService {
             .where((e) => e.isNotEmpty)
             .toList();
         if (parts.length >= 2) {
-          delimitedRows.add([parts.first, parts.sublist(1).join(' | ')]);
+          delimitedRows.add(parts);
+          if (parts.length > maxDelimitedCols) maxDelimitedCols = parts.length;
           continue;
         }
       }
@@ -575,22 +643,59 @@ class TableDetectorService {
             .where((e) => e.isNotEmpty)
             .toList();
         if (parts.length >= 2) {
-          delimitedRows.add([parts.first, parts.sublist(1).join(' | ')]);
+          delimitedRows.add(parts);
+          if (parts.length > maxDelimitedCols) maxDelimitedCols = parts.length;
           continue;
         }
       }
       final colonIdx = line.indexOf(':');
-      if (colonIdx > 0 && colonIdx < line.length - 1) {
+      if (colonIdx > 0 && colonIdx < line.length - 1 && !line.contains('http')) {
         final left = line.substring(0, colonIdx).trim();
         final right = line.substring(colonIdx + 1).trim();
         if (left.isNotEmpty && right.isNotEmpty) {
           delimitedRows.add([left, right]);
+          if (2 > maxDelimitedCols) maxDelimitedCols = 2;
         }
       }
     }
 
     if (delimitedRows.length >= 2 && delimitedRows.length >= rawLines.length ~/ 2) {
-      rows.addAll(delimitedRows);
+      if (maxDelimitedCols >= 3) {
+        final padded = delimitedRows
+            .map((r) => List<String>.generate(maxDelimitedCols, (i) => i < r.length ? r[i] : ''))
+            .toList();
+        List<String> headers = const [];
+        if (padded.length > 1 &&
+            _looksLikeTableHeaderRow(padded.first, dataRows: padded.sublist(1))) {
+          headers = padded.removeAt(0);
+        }
+        final rDivs = List<double>.generate(
+          padded.length + 1,
+          (idx) => double.parse((0.05 + (0.90 * idx / padded.length)).toStringAsFixed(3)),
+        );
+        final cDivs = List<double>.generate(
+          maxDelimitedCols + 1,
+          (idx) => double.parse((0.04 + (0.92 * idx / maxDelimitedCols)).toStringAsFixed(3)),
+        );
+        final base = DetectedTableGrid(
+          rowDividers: rDivs,
+          colDividers: cDivs,
+          detectedHeaders: headers,
+          cells: padded,
+          cellConfidences: List<List<double>>.generate(
+            padded.length,
+            (_) => List<double>.filled(maxDelimitedCols, 0.90),
+          ),
+        );
+        return headers.isEmpty
+            ? predictSemanticHeadersAndRelations(base)
+            : base;
+      }
+      rows.addAll(
+        delimitedRows.map(
+          (r) => r.length >= 2 ? [r[0], r[1]] : [r.first, ''],
+        ),
+      );
     } else if (rawLines.isNotEmpty) {
       // 2) Smart pairing for mobile UI cards & dashboards:
       //    e.g., "Attended" followed by "1" -> ["Attended", "1"]

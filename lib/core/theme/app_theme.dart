@@ -64,7 +64,9 @@ class AppTheme {
   // 8px spacing grid
   static const double s4 = 4;
   static const double s8 = 8;
+  static const double s12 = 12;
   static const double s16 = 16;
+  static const double s20 = 20;
   static const double s24 = 24;
   static const double s32 = 32;
 
@@ -170,7 +172,7 @@ class AppTheme {
         ),
       ),
       dividerTheme: DividerThemeData(
-        color: scheme.outlineVariant.withValues(alpha: 0.7),
+        color: scheme.outlineVariant.withValues(alpha: 0.48),
         thickness: 0.8,
         space: 1,
       ),
@@ -180,12 +182,15 @@ class AppTheme {
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(cardRadius),
-          side: BorderSide(color: scheme.outlineVariant),
+          side: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.55),
+          ),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          minimumSize: const Size(48, 50),
+          minimumSize: const Size(48, 48),
+          elevation: 0,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
           ),
@@ -198,6 +203,9 @@ class AppTheme {
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           minimumSize: const Size(48, 46),
+          side: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.72),
+          ),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
           ),
@@ -212,34 +220,42 @@ class AppTheme {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+        fillColor: scheme.surfaceContainerHighest.withValues(alpha: 0.36),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: s16,
           vertical: 13,
         ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: scheme.outlineVariant),
+          borderSide: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.58),
+          ),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: scheme.outlineVariant),
+          borderSide: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.58),
+          ),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: scheme.primary, width: 1.6),
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        height: 64,
+        height: 62,
         backgroundColor: scheme.surface,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-        indicatorColor: scheme.primary.withValues(alpha: 0.13),
+        indicatorColor: scheme.primary.withValues(alpha: 0.11),
         iconTheme: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           return IconThemeData(
-            size: 24,
+            size: 23,
             color: selected
                 ? scheme.primary
-                : scheme.onSurface.withValues(alpha: 0.62),
+                : scheme.onSurface.withValues(alpha: 0.58),
           );
         }),
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
@@ -249,7 +265,7 @@ class AppTheme {
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             color: selected
                 ? scheme.primary
-                : scheme.onSurface.withValues(alpha: 0.68),
+                : scheme.onSurface.withValues(alpha: 0.64),
           );
         }),
       ),
@@ -257,7 +273,7 @@ class AppTheme {
         backgroundColor: scheme.surface,
         surfaceTintColor: Colors.transparent,
         showDragHandle: true,
-        dragHandleColor: scheme.onSurface.withValues(alpha: 0.26),
+        dragHandleColor: scheme.onSurface.withValues(alpha: 0.24),
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
         ),
@@ -269,6 +285,9 @@ class AppTheme {
         ),
       ),
       chipTheme: ChipThemeData(
+        side: BorderSide(
+          color: scheme.outlineVariant.withValues(alpha: 0.58),
+        ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
         ),

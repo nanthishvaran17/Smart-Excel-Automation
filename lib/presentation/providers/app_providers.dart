@@ -2556,6 +2556,21 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     return updated;
   }
 
+  Future<ExcelWorkbookPreview> deleteColumnFromActiveSheet(
+    int columnIndex,
+  ) async {
+    final active = _requireEditablePreview();
+    final updated = await ref
+        .read(excelAutomationServiceProvider)
+        .deleteColumnFromSheet(
+          filePath: active.filePath,
+          sheetName: active.activeSheet,
+          columnIndex: columnIndex,
+        );
+    state = state.copyWith(excelPreview: updated);
+    return updated;
+  }
+
   Future<({int addedCount, ExcelWorkbookPreview preview})>
       appendBatchRowsToActiveSheet(List<List<String>> rows) async {
     final active = _requireEditablePreview();

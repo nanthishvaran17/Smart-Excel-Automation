@@ -11,6 +11,7 @@ import 'package:smart_mark_scan/data/datasources/local_database.dart';
 import 'package:smart_mark_scan/data/repositories/local_storage_repository.dart';
 import 'package:smart_mark_scan/data/services/ai_vision_ocr_service.dart';
 import 'package:smart_mark_scan/data/services/auth_security_service.dart';
+import 'package:smart_mark_scan/data/services/excel_automation_service.dart';
 import 'package:smart_mark_scan/data/services/excel_service.dart';
 import 'package:smart_mark_scan/data/services/image_processing_service.dart';
 import 'package:smart_mark_scan/data/services/ocr_service.dart';
@@ -694,6 +695,148 @@ void main() {
     );
     expect(fastProcessed.ocrPaperBytes, isNull);
     expect(fastProcessed.croppedRegionBytes, isNotEmpty);
+  });
+
+  test('ExcelAutomationService.deleteColumnFromSheet removes column cleanly and prevents deleting last column', () async {
+    final tempDir = await Directory.systemTemp.createTemp('sms_del_col_');
+    addTearDown(() => tempDir.delete(recursive: true));
+
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tempDir);
+    final autoSvc = ExcelAutomationService(
+      excelSvc,
+      documentsDirectoryProvider: () async => tempDir,
+    );
+    final path = await excelSvc.createNewWorkbook(
+      title: 'ColsTest',
+      sheetName: 'Data',
+      headers: const ['ID', 'Item', 'Amount'],
+      initialRows: const [
+        ['1', 'Pen', '50'],
+        ['2', 'Book', '120'],
+      ],
+    );
+
+    final afterDeleteMiddle = await autoSvc.deleteColumnFromSheet(
+      filePath: path,
+      sheetName: 'Data',
+      columnIndex: 1,
+    );
+    expect(afterDeleteMiddle.headers, ['ID', 'Amount']);
+    expect(afterDeleteMiddle.sampleRows, [
+      ['1', '50'],
+      ['2', '120'],
+    ]);
+
+    final afterDeleteLast = await autoSvc.deleteColumnFromSheet(
+      filePath: path,
+      sheetName: 'Data',
+      columnIndex: 1,
+    );
+    expect(afterDeleteLast.headers, ['ID']);
+    expect(afterDeleteLast.sampleRows, [
+      ['1'],
+      ['2'],
+    ]);
+
+    await expectLater(
+      autoSvc.deleteColumnFromSheet(
+        filePath: path,
+        sheetName: 'Data',
+        columnIndex: 0,
+      ),
+      throwsArgumentError,
+    );
+  });
+
+  test('OcrService spatial reconstruction, unit safety, and partial pixel border fallback prevent value mismatch', () {
+    // 1. Spatial reconstruction keeps multi-column lines aligned row-by-row even when boxes arrive column-first
+    const outOfOrderBoxes = [
+      // Col 1 boxes first (simulating ML Kit block-by-block reading order)
+      OcrPositionedElement(text: 'Item', left: 0.05, top: 0.10, right: 0.18, bottom: 0.13),
+      OcrPositionedElement(text: 'Rice 5kg', left: 0.05, top: 0.20, right: 0.25, bottom: 0.23),
+      OcrPositionedElement(text: 'Sugar 1kg', left: 0.05, top: 0.30, right: 0.27, bottom: 0.33),
+      // Col 2 boxes next
+      OcrPositionedElement(text: 'Qty', left: 0.45, top: 0.10, right: 0.52, bottom: 0.13),
+      OcrPositionedElement(text: '2', left: 0.47, top: 0.20, right: 0.50, bottom: 0.23),
+      OcrPositionedElement(text: '1', left: 0.47, top: 0.30, right: 0.50, bottom: 0.33),
+      // Col 3 boxes last
+      OcrPositionedElement(text: 'Amount', left: 0.75, top: 0.10, right: 0.90, bottom: 0.13),
+      OcrPositionedElement(text: '640', left: 0.78, top: 0.20, right: 0.87, bottom: 0.23),
+      OcrPositionedElement(text: '52', left: 0.80, top: 0.30, right: 0.87, bottom: 0.33),
+    ];
+
+    final spatial = OcrService.reconstructSpatialText(outOfOrderBoxes);
+    expect(spatial.split('\n'), [
+      'Item\tQty\tAmount',
+      'Rice 5kg\t2\t640',
+      'Sugar 1kg\t1\t52',
+    ]);
+
+    final ocrSvc = OcrService(ValidationEngine());
+    final ocr = ocrSvc.interpretRecognizedText(
+      rawText: spatial,
+      valueType: ColumnValueType.text,
+      mlConfidence: 0.94,
+    );
+    expect(ocr.overallConfidence, greaterThanOrEqualTo(0.88));
+    final multiColGrid = TableDetectorService.buildStructuredGridFromOcrResult(ocr);
+    expect(multiColGrid.detectedHeaders, ['Item', 'Qty', 'Amount']);
+    expect(multiColGrid.cells, [
+      ['Rice 5kg', '2', '640'],
+      ['Sugar 1kg', '1', '52'],
+    ]);
+
+    // 2. Units, ordinals, and hyphenated IDs must not be corrupted
+    expect(OcrService.cleanDigitLookalikes('500g'), '500g');
+    expect(OcrService.cleanDigitLookalikes('250ml'), '250ml');
+    expect(OcrService.cleanDigitLookalikes('2L'), '2L');
+    expect(OcrService.cleanDigitLookalikes('1st'), '1st');
+    expect(OcrService.cleanDigitLookalikes('1200 5000'), '1200 5000');
+
+    final hyphenId = ocrSvc.interpretRecognizedText(
+      rawText: 'INV-101\nAmount: 1250',
+      valueType: ColumnValueType.number,
+      mlConfidence: 0.93,
+    );
+    expect(hyphenId.extractedKeyValues.containsKey('INV'), isFalse);
+    expect(hyphenId.extractedKeyValues['Amount'], '1250');
+    expect(hyphenId.digitConfidences.any((d) => d.isLowConfidence), isFalse);
+
+    // 3. Partial pixel grid borders (3 rows / 3 cols) must NOT squash 5 OCR rows or 4 columns
+    const elems = [
+      OcrPositionedElement(text: 'ID', left: 0.04, top: 0.10, right: 0.10, bottom: 0.125),
+      OcrPositionedElement(text: 'Item', left: 0.22, top: 0.10, right: 0.34, bottom: 0.125),
+      OcrPositionedElement(text: 'Qty', left: 0.56, top: 0.10, right: 0.64, bottom: 0.125),
+      OcrPositionedElement(text: 'Total', left: 0.78, top: 0.10, right: 0.90, bottom: 0.125),
+      OcrPositionedElement(text: 'A1', left: 0.04, top: 0.22, right: 0.10, bottom: 0.245),
+      OcrPositionedElement(text: 'Office', left: 0.22, top: 0.22, right: 0.31, bottom: 0.245),
+      OcrPositionedElement(text: 'Supplies', left: 0.32, top: 0.22, right: 0.44, bottom: 0.245),
+      OcrPositionedElement(text: '2', left: 0.58, top: 0.22, right: 0.61, bottom: 0.245),
+      OcrPositionedElement(text: '450', left: 0.80, top: 0.22, right: 0.88, bottom: 0.245),
+      OcrPositionedElement(text: 'A2', left: 0.04, top: 0.35, right: 0.10, bottom: 0.375),
+      OcrPositionedElement(text: 'Printer', left: 0.22, top: 0.35, right: 0.32, bottom: 0.375),
+      OcrPositionedElement(text: 'Ink', left: 0.33, top: 0.35, right: 0.39, bottom: 0.375),
+      OcrPositionedElement(text: '1', left: 0.58, top: 0.35, right: 0.61, bottom: 0.375),
+      OcrPositionedElement(text: '840', left: 0.80, top: 0.35, right: 0.88, bottom: 0.375),
+      OcrPositionedElement(text: 'A3', left: 0.04, top: 0.48, right: 0.10, bottom: 0.505),
+      OcrPositionedElement(text: 'Paper', left: 0.22, top: 0.48, right: 0.31, bottom: 0.505),
+      OcrPositionedElement(text: '3', left: 0.58, top: 0.48, right: 0.61, bottom: 0.505),
+      OcrPositionedElement(text: '600', left: 0.80, top: 0.48, right: 0.88, bottom: 0.505),
+    ];
+
+    final grid = TableDetectorService.buildGridFromOcrElements(
+      rowDividers: const [0.08, 0.16, 0.90], // Only 2 partial bands detected by pixel scan
+      colDividers: const [0.02, 0.50, 0.95], // Only 2 partial cols detected by pixel scan
+      hasDetectedRowLines: true,
+      hasDetectedColLines: true,
+      ocrElements: elems,
+    );
+    expect(grid.detectedHeaders, ['ID', 'Item', 'Qty', 'Total']);
+    expect(grid.cells, [
+      ['A1', 'Office Supplies', '2', '450'],
+      ['A2', 'Printer Ink', '1', '840'],
+      ['A3', 'Paper', '3', '600'],
+    ]);
   });
 }
 

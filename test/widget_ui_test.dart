@@ -464,6 +464,16 @@ void main() {
     await tester.tap(find.text('INV-101'));
     await tester.pumpAndSettle();
     expect(find.text('Edit ID (Row 1)'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.close_rounded).last);
+    await tester.pumpAndSettle();
+
+    // Tapping a column header opens Column Actions with Rename & Delete Column
+    await tester.tap(find.text('B • Item'));
+    await tester.pumpAndSettle();
+    expect(find.text('Column B • Item'), findsOneWidget);
+    expect(find.text('Rename Column Header'), findsOneWidget);
+    expect(find.text('Delete Column'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -571,6 +581,67 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Use New Tab'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('FilesScreen Workbooks tab shows inline sheet preview and opens full-screen Sheet Editor cleanly',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    const preview = ExcelWorkbookPreview(
+      filePath: '/tmp/Sales_2026.xlsx',
+      fileName: 'Sales_2026.xlsx',
+      sheetNames: ['Jan', 'Feb'],
+      activeSheet: 'Jan',
+      headers: ['ID', 'Item', 'Amount'],
+      sampleRows: [
+        ['INV-1', 'Coffee', '240'],
+        ['INV-2', 'Tea', '120'],
+      ],
+      totalDataRows: 2,
+      keyColumnLetter: 'A',
+      labelColumnLetter: 'B',
+      suggestedTargetColumnLetter: 'C',
+      keyToRowIndex: {'INV-1': 1, 'INV-2': 2},
+      sampleRowSheetIndices: [1, 2],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWith(
+            () => _PresetWorkspaceNotifier(preview),
+          ),
+        ],
+        child: const SmartMarkScanApp(homeOverride: FilesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // Quick 1-tap Open Sheet banner visible on Entries tab
+    expect(find.text('Open Sheet'), findsOneWidget);
+
+    // Switch to Workbooks tab -> inline sheet preview + quick actions visible
+    await tester.tap(find.text('Workbooks'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    expect(find.text('Sales_2026'), findsOneWidget);
+    expect(find.text('Coffee'), findsOneWidget);
+    expect(find.text('Open Sheet Editor'), findsOneWidget);
+    expect(find.text('New'), findsOneWidget);
+
+    await tester.tap(find.text('Open Sheet Editor'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    expect(find.text('Sales_2026.xlsx'), findsOneWidget);
+    expect(find.text('A • ID'), findsOneWidget);
+    expect(find.text('INV-1'), findsOneWidget);
+    expect(find.text('Done'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

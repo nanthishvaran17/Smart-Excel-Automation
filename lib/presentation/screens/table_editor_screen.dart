@@ -337,6 +337,177 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
     }
   }
 
+  Future<void> _showTableColumnActions(int colIndex) async {
+    final curHeader = _columnMapping[colIndex]?.headerName ?? 'Col ${colIndex + 1}';
+    final canDelete = _grid.colCount > 1;
+    final action = await showMobileBottomSheet<String>(
+      context: context,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Column: $curHeader',
+              style: Theme.of(ctx).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 8),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.edit_outlined, color: AppTheme.primary),
+              title: const Text('Rename Header'),
+              onTap: () => Navigator.pop(ctx, 'rename'),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.add_box_outlined, color: AppTheme.accent),
+              title: const Text('Add Column'),
+              onTap: () => Navigator.pop(ctx, 'add'),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              enabled: canDelete,
+              leading: Icon(
+                Icons.delete_outline_rounded,
+                color: canDelete ? AppTheme.danger : null,
+              ),
+              title: Text(
+                'Delete Column',
+                style: TextStyle(color: canDelete ? AppTheme.danger : null),
+              ),
+              subtitle: Text(
+                canDelete
+                    ? 'Remove this column before saving'
+                    : 'Keep at least one column',
+              ),
+              onTap: canDelete ? () => Navigator.pop(ctx, 'delete') : null,
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'rename') {
+      final ctrl = TextEditingController(text: curHeader);
+      try {
+        final nextName = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Rename Column'),
+            content: TextField(controller: ctrl, autofocus: true),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+                child: const Text('Save'),
+              ),
+            ],
+          ),
+        );
+        if (nextName != null && nextName.isNotEmpty && mounted) {
+          setState(() {
+            final rule = _columnMapping[colIndex];
+            if (rule != null) {
+              _columnMapping[colIndex] = rule.copyWith(headerName: nextName);
+            }
+          });
+        }
+      } finally {
+        ctrl.dispose();
+      }
+    } else if (action == 'add') {
+      final newIdx = _grid.colCount;
+      setState(() {
+        final newCells = _grid.cells.map((r) => [...r, '']).toList();
+        final newConfs = _grid.cellConfidences.map((r) => [...r, 1.0]).toList();
+        final newDivs = [
+          ..._grid.colDividers,
+          1.0,
+        ];
+        final newHeaders = [
+          ..._grid.detectedHeaders,
+          'Col ${newIdx + 1}',
+        ];
+        _grid = _grid.copyWith(
+          cells: newCells,
+          cellConfidences: newConfs,
+          colDividers: newDivs,
+          detectedHeaders: newHeaders,
+        );
+        _columnMapping[newIdx] = ColumnRule(
+          excelColumnLetter: ExcelService.indexToColumnLetter(newIdx),
+          headerName: 'Col ${newIdx + 1}',
+          valueType: ColumnValueType.text,
+        );
+      });
+    } else if (action == 'delete' && canDelete) {
+      setState(() {
+        final newCells = <List<String>>[];
+        for (final r in _grid.cells) {
+          final copy = List<String>.from(r);
+          if (colIndex < copy.length) copy.removeAt(colIndex);
+          newCells.add(copy);
+        }
+        final newConfs = <List<double>>[];
+        for (final r in _grid.cellConfidences) {
+          final copy = List<double>.from(r);
+          if (colIndex < copy.length) copy.removeAt(colIndex);
+          newConfs.add(copy);
+        }
+        final newDivs = List<double>.from(_grid.colDividers);
+        if (newDivs.length > 2) {
+          newDivs.removeAt((colIndex + 1).clamp(1, newDivs.length - 1));
+        }
+        final remainingRules = <ColumnRule>[];
+        for (var c = 0; c < _grid.colCount; c++) {
+          if (c == colIndex) continue;
+          final existing = _columnMapping[c];
+          if (existing != null) remainingRules.add(existing);
+        }
+        final newHeaders = [
+          for (var i = 0; i < remainingRules.length; i++)
+            remainingRules[i].headerName,
+        ];
+        _grid = _grid.copyWith(
+          cells: newCells,
+          cellConfidences: newConfs,
+          colDividers: newDivs,
+          detectedHeaders: newHeaders,
+        );
+        _columnMapping = {
+          for (var i = 0; i < remainingRules.length; i++)
+            i: remainingRules[i].copyWith(
+              excelColumnLetter: ExcelService.indexToColumnLetter(i),
+            ),
+        };
+        if (_keyColIndex == colIndex) {
+          _keyColIndex = null;
+        } else if (_keyColIndex != null && _keyColIndex! > colIndex) {
+          _keyColIndex = _keyColIndex! - 1;
+        }
+      });
+    }
+  }
+
+  void _deleteGridRow(int rowIndex) {
+    if (_grid.cells.length <= 1) return;
+    setState(() {
+      final newCells = List<List<String>>.from(_grid.cells)..removeAt(rowIndex);
+      final newConfs = List<List<double>>.from(_grid.cellConfidences);
+      if (rowIndex < newConfs.length) newConfs.removeAt(rowIndex);
+      _grid = _grid.copyWith(cells: newCells, cellConfidences: newConfs);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -505,7 +676,7 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
             children: [
               Expanded(
                 child: Text(
-                  'Tap any cell to edit',
+                  'Tap cell, header, or # row to edit / delete',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
@@ -551,17 +722,20 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
                         ),
                       ),
                       for (var c = 0; c < _grid.colCount; c++)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          child: Text(
-                            '${_columnMapping[c]?.excelColumnLetter ?? ''} • ${_columnMapping[c]?.headerName ?? 'Col ${c + 1}'}',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 12.5,
-                              color: scheme.primary,
+                        InkWell(
+                          onTap: canEdit ? () => _showTableColumnActions(c) : null,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            child: Text(
+                              '${_columnMapping[c]?.excelColumnLetter ?? ''} • ${_columnMapping[c]?.headerName ?? 'Col ${c + 1}'}',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 12.5,
+                                color: scheme.primary,
+                              ),
                             ),
                           ),
                         ),
@@ -575,18 +749,23 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
                             : scheme.surface,
                       ),
                       children: [
-                        Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 11,
-                          ),
-                          child: Text(
-                            '${r + 1}',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: scheme.onSurface.withValues(alpha: 0.5),
+                        InkWell(
+                          onTap: canEdit && _grid.cells.length > 1
+                              ? () => _deleteGridRow(r)
+                              : null,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 11,
+                            ),
+                            child: Text(
+                              '${r + 1}',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: scheme.onSurface.withValues(alpha: 0.5),
+                              ),
                             ),
                           ),
                         ),

@@ -573,7 +573,7 @@ Return ONLY valid JSON with this exact schema:
     var maxCols = rawHeaders.length;
     for (final r in rawRows) {
       if (r is! List) continue;
-      final row = r.map((c) => OcrService.cleanDigitLookalikes(c.toString().trim())).toList();
+      final row = r.map((c) => c.toString().trim()).toList();
       if (row.every((c) => c.isEmpty)) continue;
       if (row.length > maxCols) maxCols = row.length;
       cells.add(row);

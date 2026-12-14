@@ -104,8 +104,8 @@ class ImageProcessingService {
     }
     final uprightRaw = img.bakeOrientation(decodedRaw);
 
-    // Downscale oversized photos early to prevent 32-bit RAM spikes and freezes
-    final maxDim = fastMode ? 1280 : 1600;
+    // Downscale oversized photos early to prevent 32-bit RAM spikes while keeping digits crisp
+    final maxDim = fastMode ? 1600 : 2000;
     final decoded = (uprightRaw.width > maxDim || uprightRaw.height > maxDim)
         ? (uprightRaw.width >= uprightRaw.height
             ? img.copyResize(uprightRaw, width: maxDim)
@@ -265,6 +265,7 @@ class ImageProcessingService {
     final gxCount = math.min(targetGrid, math.max(2, w ~/ 16));
     final gyCount = math.min(targetGrid, math.max(2, h ~/ 16));
     final bgGrid = List<double>.filled(gxCount * gyCount, 255.0);
+    final allSamples = <double>[];
 
     for (var gy = 0; gy < gyCount; gy++) {
       final y0 = (gy * h) ~/ gyCount;
@@ -278,7 +279,9 @@ class ImageProcessingService {
         for (var y = y0; y < y1; y += stepY) {
           for (var x = x0; x < x1; x += stepX) {
             final p = src.getPixel(x, y);
-            samples.add(0.299 * p.r + 0.587 * p.g + 0.114 * p.b);
+            final l = 0.299 * p.r + 0.587 * p.g + 0.114 * p.b;
+            samples.add(l);
+            allSamples.add(l);
           }
         }
         if (samples.isEmpty) continue;
@@ -286,6 +289,27 @@ class ImageProcessingService {
         // 88th percentile represents clean local paper brightness even with dense writing.
         final pIdx = ((samples.length - 1) * 0.88).round();
         bgGrid[gy * gxCount + gx] = math.max(52.0, samples[pIdx]);
+      }
+    }
+
+    // Dark-mode UI screenshots (light text on dark canvas): invert cleanly so OCR sees dark text on white.
+    if (allSamples.isNotEmpty) {
+      allSamples.sort();
+      final medianBg = allSamples[allSamples.length ~/ 2];
+      final p92 = allSamples[((allSamples.length - 1) * 0.92).round()];
+      if (medianBg < 85.0 && p92 > medianBg + 35.0) {
+        final darkOut = img.Image(width: w, height: h);
+        final span = math.max(30.0, p92 - medianBg);
+        for (var y = 0; y < h; y++) {
+          for (var x = 0; x < w; x++) {
+            final px = src.getPixel(x, y);
+            final luma = 0.299 * px.r + 0.587 * px.g + 0.114 * px.b;
+            final norm = ((luma - medianBg) / span).clamp(0.0, 1.0);
+            final val = (255.0 * (1.0 - norm)).round().clamp(0, 255);
+            darkOut.setPixelRgb(x, y, val, val, val);
+          }
+        }
+        return darkOut;
       }
     }
 

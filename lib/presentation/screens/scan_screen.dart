@@ -369,12 +369,15 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         return;
       }
 
+      final effectiveSelectedArea = fromUploadedImage
+          ? const NormalizedRect(left: 0.0, top: 0.0, width: 1.0, height: 1.0)
+          : ws.selectedArea;
       final useFastProcessing =
           fromUploadedImage || mode != ScanMode.singleValue;
       var processed =
           await ref.read(imageProcessingServiceProvider).processForOcr(
                 sourceBytes: rawBytes,
-                selectedArea: ws.selectedArea,
+                selectedArea: effectiveSelectedArea,
                 autoFixLowLight: settings.autoFixLowLight,
                 autoSharpen: true,
                 autoDeskew: true,
@@ -427,7 +430,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               }
             }
 
-            // Fast single pass first; only run heavy shadow-whitening fallback if sparse/unclear.
+            // Fast single pass first; run paper-normalized dual pass if sparse, low-conf, or uploaded.
             var grid1 = await extractPass(croppedOrRaw);
             if (grid1 == null && croppedOrRaw != rawBytes) {
               grid1 = await extractPass(rawBytes);
@@ -436,9 +439,10 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             final pass1Good = grid1 != null &&
                 TableDetectorService.isCoherentTableGrid(grid1) &&
                 grid1.cells.length >= 2 &&
+                _avgGridConfidence(grid1) >= 0.86 &&
                 !TableDetectorService.isLikelyGarbledOrSparseOcr(grid1);
 
-            if (pass1Good) {
+            if (pass1Good && !fromUploadedImage) {
               finalGrid = grid1;
             } else {
               if (processed.ocrPaperBytes == null) {
@@ -446,7 +450,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                     .read(imageProcessingServiceProvider)
                     .processForOcr(
                       sourceBytes: rawBytes,
-                      selectedArea: ws.selectedArea,
+                      selectedArea: effectiveSelectedArea,
                       autoFixLowLight: settings.autoFixLowLight,
                       autoSharpen: true,
                       autoDeskew: true,
@@ -478,7 +482,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                     .read(imageProcessingServiceProvider)
                     .processForOcr(
                       sourceBytes: rawBytes,
-                      selectedArea: ws.selectedArea,
+                      selectedArea: effectiveSelectedArea,
                       autoFixLowLight: settings.autoFixLowLight,
                       autoSharpen: true,
                       autoDeskew: true,
@@ -666,17 +670,17 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             ocrCorrections: corrections,
             knownKeys: knownKeys,
           );
-          if (!(fromUploadedImage &&
-              firstOcr.filteredValue.trim().isNotEmpty &&
-              firstOcr.rawText.trim().isNotEmpty)) {
-            if (processed.ocrPaperBytes == null &&
-                (firstOcr.filteredValue.trim().isEmpty ||
-                    firstOcr.rawText.trim().isEmpty)) {
+          final needPaperPass = firstOcr.filteredValue.trim().isEmpty ||
+              firstOcr.rawText.trim().isEmpty ||
+              firstOcr.overallConfidence < 0.86 ||
+              TableDetectorService.isLikelyGarbledRawText(firstOcr.rawText);
+          if (needPaperPass) {
+            if (processed.ocrPaperBytes == null) {
               processed = await ref
                   .read(imageProcessingServiceProvider)
                   .processForOcr(
                     sourceBytes: rawBytes,
-                    selectedArea: ws.selectedArea,
+                    selectedArea: effectiveSelectedArea,
                     autoFixLowLight: settings.autoFixLowLight,
                     autoSharpen: true,
                     autoDeskew: true,
@@ -690,12 +694,8 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                 ocrCorrections: corrections,
                 knownKeys: knownKeys,
               );
-              final nums1 = OcrService.extractCleanNumbers(firstOcr.rawText).length;
-              final nums2 =
-                  OcrService.extractCleanNumbers(paperOcr.rawText).length;
-              if (nums2 > nums1 ||
-                  (firstOcr.filteredValue.trim().isEmpty &&
-                      paperOcr.filteredValue.trim().isNotEmpty)) {
+              if (_scoreOcrTextQuality(paperOcr) >
+                  _scoreOcrTextQuality(firstOcr)) {
                 firstOcr = paperOcr;
               }
             } catch (_) {}
@@ -926,15 +926,31 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
           detectedGrid = TableDetectorService.buildGridFromReceipt(
             ocr.receiptData!,
           );
-        } else if (numbersOnlyMode || ocr.extractedKeyValues.length < 2) {
+        } else if (numbersOnlyMode ||
+            ocr.extractedLines.length >= 2 ||
+            ocr.extractedKeyValues.length < 2) {
           try {
             final ocrSvc = ref.read(ocrServiceProvider);
             final detector = ref.read(tableDetectorServiceProvider);
+            if (processed.ocrPaperBytes == null && fromUploadedImage) {
+              processed = await ref
+                  .read(imageProcessingServiceProvider)
+                  .processForOcr(
+                    sourceBytes: rawBytes,
+                    selectedArea: effectiveSelectedArea,
+                    autoFixLowLight: settings.autoFixLowLight,
+                    autoSharpen: true,
+                    autoDeskew: true,
+                    fastMode: false,
+                  );
+            }
             final elems1 =
                 await ocrSvc.recognizeTableElementsFromBytes(primaryOcrBytes);
-            final elems2 = await ocrSvc.recognizeTableElementsFromBytes(
-              processed.bestOcrBytes,
-            );
+            final elems2 = processed.ocrPaperBytes != null
+                ? await ocrSvc.recognizeTableElementsFromBytes(
+                    processed.bestOcrBytes,
+                  )
+                : const <OcrPositionedElement>[];
             final g1 = elems1.isNotEmpty
                 ? await detector.detectTableGridWithOcr(
                     primaryOcrBytes,
@@ -953,8 +969,13 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                     ? g2
                     : g1)
                 : (g2 ?? g1);
+            // Use spatial table grid if it has >=2 columns and isn't purely a single-record Key: Value form.
+            final isPureFormKv = ocr.extractedKeyValues.length >= 3 &&
+                (bestCandidate?.colCount ?? 0) == 2 &&
+                ocr.extractedLines.every((l) => l.contains(':'));
             if (bestCandidate != null &&
                 bestCandidate.colCount >= 2 &&
+                !isPureFormKv &&
                 TableDetectorService.isCoherentTableGrid(bestCandidate)) {
               detectedGrid = bestCandidate;
             }
@@ -1000,6 +1021,37 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     } finally {
       if (mounted) setState(() => _isProcessing = false);
     }
+  }
+
+  double _avgGridConfidence(DetectedTableGrid grid) {
+    var sum = 0.0;
+    var count = 0;
+    for (final row in grid.cellConfidences) {
+      for (final c in row) {
+        sum += c;
+        count++;
+      }
+    }
+    return count == 0 ? 0.0 : sum / count;
+  }
+
+  double _scoreOcrTextQuality(OcrRecognitionResult res) {
+    if (res.rawText.trim().isEmpty && res.filteredValue.trim().isEmpty) {
+      return -10.0;
+    }
+    var score = 0.0;
+    score += OcrService.extractCleanNumbers(res.rawText).length * 3.0;
+    score += res.extractedKeyValues.length * 2.5;
+    final words = res.rawText
+        .split(RegExp(r'\s+'))
+        .where((w) => RegExp(r'[\u0B80-\u0BFFA-Za-z]{2,}').hasMatch(w))
+        .length;
+    score += words * 1.2;
+    if (TableDetectorService.isLikelyGarbledRawText(res.rawText)) {
+      score -= 6.0;
+    }
+    score += res.overallConfidence * 2.0;
+    return score;
   }
 
   bool _canAutoSaveTableGrid(DetectedTableGrid grid) {
@@ -1048,9 +1100,8 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
       final picker = ImagePicker();
       if (_autoBatchConfig != null) {
         final pickedList = await picker.pickMultiImage(
-          maxWidth: 1800,
-          maxHeight: 1800,
-          imageQuality: 92,
+          maxWidth: 2400,
+          maxHeight: 2400,
         );
         if (pickedList.isEmpty) return;
         for (var i = 0; i < pickedList.length; i++) {
@@ -1075,9 +1126,8 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
 
       final picked = await picker.pickImage(
         source: ImageSource.gallery,
-        maxWidth: 1800,
-        maxHeight: 1800,
-        imageQuality: 92,
+        maxWidth: 2400,
+        maxHeight: 2400,
       );
       if (picked == null) return;
       final bytes = await picked.readAsBytes();
@@ -1573,126 +1623,216 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                Text(
-                  'Scanner Options',
-                  style: Theme.of(ctx).textTheme.titleLarge,
-                ),
-                const SizedBox(height: AppTheme.s8),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  secondary: const Icon(Icons.pin_outlined),
-                  title: const Text('Numbers Only Scan'),
-                  subtitle:
-                      const Text('Remove extra spaces, symbols & string text'),
-                  value: _numbersOnlyMode,
-                  onChanged: (v) {
-                    setState(() => _numbersOnlyMode = v);
-                    setSheetState(() {});
-                  },
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  secondary: const Icon(Icons.layers_outlined),
-                  title: const Text('Batch Queue Mode'),
-                  subtitle: const Text('Scan multiple items before saving'),
-                  value: _rapidBatchMode,
-                  onChanged: (v) {
-                    setState(() {
-                      _rapidBatchMode = v;
-                      if (_rapidBatchMode && _autoCapture) {
-                        _autoCapture = false;
-                        _autoCaptureTimer?.cancel();
-                        _autoStatusMessage = null;
-                      }
-                    });
-                    setSheetState(() {});
-                  },
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  secondary: const Icon(Icons.brightness_6_outlined),
-                  title: Text(l10n.t('dark_hall')),
-                  subtitle: const Text('Boost frame brightness in dim light'),
-                  value: _darkHallMode,
-                  onChanged: (v) {
-                    setState(() => _darkHallMode = v);
-                    setSheetState(() {});
-                  },
-                ),
-                const Divider(height: 12),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.mic_rounded, color: AppTheme.accent),
-                  title: const Text('Voice-to-Row Entry'),
-                  subtitle: const Text('Speak values directly into active Excel'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () {
-                    final activePreview = ref.read(workspaceProvider).excelPreview;
-                    Navigator.pop(ctx);
-                    if (!mounted) return;
-                    if (activePreview != null) {
-                      showVoiceToRowSheet(context, ref, activePreview);
-                    } else {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Open or create an Excel sheet first for voice entry.'),
-                        ),
-                      );
-                    }
-                  },
-                ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.document_scanner_outlined),
-                  title: const Text('Document Edge Scanner'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    _launchMlKitDocumentScanner();
-                  },
-                ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.crop_free_rounded),
-                  title: const Text('Scan Area Designer'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    _openTemplateDesigner();
-                  },
-                ),
-                if (_cameraReady && _maxZoom >= 1.4)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.zoom_in_rounded),
-                    title: const Text('Camera Zoom'),
-                    trailing: Text(
-                      '${_zoomLevel.toStringAsFixed(1)}x',
-                      style: const TextStyle(fontWeight: FontWeight.w700),
+                  Text(
+                    'Scanner Options',
+                    style: Theme.of(ctx).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 10),
+                  SmartCard(
+                    color: _autoBatchConfig != null
+                        ? AppTheme.accent.withValues(alpha: 0.10)
+                        : null,
+                    borderColor: _autoBatchConfig != null
+                        ? AppTheme.accent.withValues(alpha: 0.45)
+                        : null,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
                     ),
-                    onTap: () async {
-                      await _cycleZoom();
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _showAutoBatchSetupSheet();
+                    },
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: AppTheme.accent.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(
+                            Icons.bolt_rounded,
+                            color: AppTheme.accent,
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                _autoBatchConfig != null
+                                    ? 'Batch Auto-Save Active'
+                                    : 'Batch Auto-Save (Set Columns Once)',
+                                style: Theme.of(ctx)
+                                    .textTheme
+                                    .titleSmall
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                              Text(
+                                _autoBatchConfig != null
+                                    ? 'Saving ${_autoBatchConfig!.headers.join(', ')} (${_autoBatchConfig!.savedCount} saved)'
+                                    : 'Save multiple marks/rows straight to Excel without popups',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(ctx).textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Icon(Icons.chevron_right_rounded),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: AppTheme.s16),
+                  Text(
+                    'Capture Preferences',
+                    style: Theme.of(ctx).textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: Theme.of(ctx)
+                              .colorScheme
+                              .onSurface
+                              .withValues(alpha: 0.62),
+                        ),
+                  ),
+                  const SizedBox(height: 4),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    secondary: const Icon(Icons.pin_outlined),
+                    title: const Text('Numbers Only Scan'),
+                    subtitle: const Text(
+                      'Keep digits only; skip extra symbols & labels',
+                    ),
+                    value: _numbersOnlyMode,
+                    onChanged: (v) {
+                      setState(() => _numbersOnlyMode = v);
                       setSheetState(() {});
                     },
                   ),
-                if (excelSvc.canUndo)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    secondary: const Icon(Icons.layers_outlined),
+                    title: const Text('Batch Queue Mode'),
+                    subtitle: const Text('Review multiple scans before saving'),
+                    value: _rapidBatchMode,
+                    onChanged: (v) {
+                      setState(() {
+                        _rapidBatchMode = v;
+                        if (_rapidBatchMode && _autoCapture) {
+                          _autoCapture = false;
+                          _autoCaptureTimer?.cancel();
+                          _autoStatusMessage = null;
+                        }
+                      });
+                      setSheetState(() {});
+                    },
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    secondary: const Icon(Icons.brightness_6_outlined),
+                    title: Text(l10n.t('dark_hall')),
+                    subtitle: const Text('Boost frame brightness in dim light'),
+                    value: _darkHallMode,
+                    onChanged: (v) {
+                      setState(() => _darkHallMode = v);
+                      setSheetState(() {});
+                    },
+                  ),
+                  const Divider(height: 16),
+                  Text(
+                    'More Tools',
+                    style: Theme.of(ctx).textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: Theme.of(ctx)
+                              .colorScheme
+                              .onSurface
+                              .withValues(alpha: 0.62),
+                        ),
+                  ),
+                  const SizedBox(height: 4),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.undo_rounded),
-                    title: const Text('Undo Last Sheet Save'),
-                    onTap: () async {
-                      final messenger = ScaffoldMessenger.of(context);
+                    leading: const Icon(
+                      Icons.mic_rounded,
+                      color: AppTheme.accent,
+                    ),
+                    title: const Text('Voice-to-Row Entry'),
+                    subtitle: const Text(
+                      'Speak values directly into active Excel',
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () {
+                      final activePreview =
+                          ref.read(workspaceProvider).excelPreview;
                       Navigator.pop(ctx);
-                      await excelSvc.undoLastWrite();
-                      if (mounted) {
-                        messenger.showSnackBar(
-                          const SnackBar(content: Text('Undid last write')),
+                      if (!mounted) return;
+                      if (activePreview != null) {
+                        showVoiceToRowSheet(context, ref, activePreview);
+                      } else {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Open or create an Excel sheet first for voice entry.',
+                            ),
+                          ),
                         );
                       }
                     },
                   ),
-              ],
-            ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.document_scanner_outlined),
+                    title: const Text('Document Edge Scanner'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _launchMlKitDocumentScanner();
+                    },
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.crop_free_rounded),
+                    title: const Text('Scan Area Designer'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _openTemplateDesigner();
+                    },
+                  ),
+                  if (_cameraReady && _maxZoom >= 1.4)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.zoom_in_rounded),
+                      title: const Text('Camera Zoom'),
+                      trailing: Text(
+                        '${_zoomLevel.toStringAsFixed(1)}x',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      onTap: () async {
+                        await _cycleZoom();
+                        setSheetState(() {});
+                      },
+                    ),
+                  if (excelSvc.canUndo)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.undo_rounded),
+                      title: const Text('Undo Last Sheet Save'),
+                      onTap: () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        Navigator.pop(ctx);
+                        await excelSvc.undoLastWrite();
+                        if (mounted) {
+                          messenger.showSnackBar(
+                            const SnackBar(content: Text('Undid last write')),
+                          );
+                        }
+                      },
+                    ),
+                ],
+              ),
             ),
           ),
         ),
@@ -2044,7 +2184,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                   ),
                 ),
               )
-            else
+            else if (_autoBatchConfig != null || _batchProgressLabel != null)
               Positioned(
                 left: 14,
                 right: 14,
@@ -2059,36 +2199,23 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                         vertical: 6,
                       ),
                       decoration: BoxDecoration(
-                        color: (_autoBatchConfig != null
-                                ? AppTheme.accent
-                                : Colors.black87)
-                            .withValues(alpha: 0.85),
+                        color: AppTheme.accent.withValues(alpha: 0.90),
                         borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: _autoBatchConfig != null
-                              ? Colors.white70
-                              : Colors.white24,
-                        ),
+                        border: Border.all(color: Colors.white60),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(
-                            _autoBatchConfig != null
-                                ? Icons.bolt_rounded
-                                : Icons.playlist_add_check_rounded,
+                          const Icon(
+                            Icons.bolt_rounded,
                             size: 15,
-                            color: _autoBatchConfig != null
-                                ? Colors.white
-                                : AppTheme.accent,
+                            color: Colors.white,
                           ),
                           const SizedBox(width: 6),
                           Flexible(
                             child: Text(
                               _batchProgressLabel ??
-                                  (_autoBatchConfig != null
-                                      ? 'Auto-Save ON: ${_autoBatchConfig!.headers.join(', ')} (${_autoBatchConfig!.savedCount} saved)'
-                                      : 'Batch Auto-Save (Set Columns Once)'),
+                                  'Auto-Save ON: ${_autoBatchConfig!.headers.join(', ')} (${_autoBatchConfig!.savedCount} saved)',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
@@ -2422,22 +2549,36 @@ class _OfflinePreviewBackdrop extends StatelessWidget {
       ),
       child: Center(
         child: Container(
-          width: 260,
-          padding: const EdgeInsets.all(20),
+          width: 268,
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 22),
           decoration: BoxDecoration(
             color: Colors.white.withValues(alpha: 0.94),
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(22),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.22),
+                blurRadius: 20,
+                offset: const Offset(0, 8),
+              ),
+            ],
           ),
-          child: const Column(
+          child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(
-                Icons.document_scanner_rounded,
-                color: AppTheme.accent,
-                size: 38,
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppTheme.accent.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: const Icon(
+                  Icons.document_scanner_rounded,
+                  color: AppTheme.accent,
+                  size: 34,
+                ),
               ),
-              SizedBox(height: 10),
-              Text(
+              const SizedBox(height: 12),
+              const Text(
                 'Ready to Scan',
                 style: TextStyle(
                   color: Colors.black87,
@@ -2445,11 +2586,15 @@ class _OfflinePreviewBackdrop extends StatelessWidget {
                   fontSize: 17,
                 ),
               ),
-              SizedBox(height: 6),
-              Text(
-                'Tap Gallery to upload any image, or Capture when camera is ready.',
+              const SizedBox(height: 6),
+              const Text(
+                'Pick from Gallery below or tap Capture when camera is ready.',
                 textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.black54, fontSize: 12.5),
+                style: TextStyle(
+                  color: Colors.black54,
+                  fontSize: 12.5,
+                  height: 1.35,
+                ),
               ),
             ],
           ),
