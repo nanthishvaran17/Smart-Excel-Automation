@@ -139,8 +139,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         : const Icon(Icons.login_rounded),
                     label: Text(
                       _googleBusy
-                          ? 'Connecting Google...'
-                          : 'Continue with Google',
+                          ? l10n.t('connecting_google')
+                          : l10n.t('continue_google'),
                     ),
                   ),
                   if (_googleError != null) ...[
@@ -184,7 +184,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 12),
                         child: Text(
-                          'OR',
+                          l10n.t('or_divider'),
                           style: Theme.of(context).textTheme.labelSmall?.copyWith(
                                 color: scheme.onSurface.withValues(alpha: 0.5),
                                 fontWeight: FontWeight.w700,
@@ -200,7 +200,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     textInputAction: TextInputAction.done,
                     decoration: InputDecoration(
                       labelText: l10n.t('enter_name'),
-                      hintText: 'Your name (optional)',
+                      hintText: l10n.t('enter_name'),
                       prefixIcon: const Icon(Icons.person_outline_rounded),
                     ),
                   ),

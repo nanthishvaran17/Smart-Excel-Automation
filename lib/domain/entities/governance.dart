@@ -26,6 +26,33 @@ class AuditEntry {
     required this.reason,
     required this.timestamp,
   });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'sessionId': sessionId,
+        'recordKey': recordKey,
+        'fieldName': fieldName,
+        'oldValue': oldValue,
+        'newValue': newValue,
+        'changedByUserId': changedByUserId,
+        'changedByUserName': changedByUserName,
+        'reason': reason,
+        'timestamp': timestamp.toIso8601String(),
+      };
+
+  factory AuditEntry.fromJson(Map<String, dynamic> json) => AuditEntry(
+        id: (json['id'] as String?) ?? '',
+        sessionId: (json['sessionId'] as String?) ?? '',
+        recordKey: (json['recordKey'] as String?) ?? '',
+        fieldName: (json['fieldName'] as String?) ?? '',
+        oldValue: (json['oldValue'] as String?) ?? '',
+        newValue: (json['newValue'] as String?) ?? '',
+        changedByUserId: (json['changedByUserId'] as String?) ?? '',
+        changedByUserName: (json['changedByUserName'] as String?) ?? '',
+        reason: (json['reason'] as String?) ?? '',
+        timestamp: DateTime.tryParse((json['timestamp'] as String?) ?? '') ??
+            DateTime.now(),
+      );
 }
 
 enum SheetAccessMode {

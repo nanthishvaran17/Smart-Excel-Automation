@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:smart_mark_scan/app.dart';
 import 'package:smart_mark_scan/data/services/auth_security_service.dart';
 import 'package:smart_mark_scan/data/services/excel_service.dart';
@@ -12,8 +11,7 @@ import 'package:smart_mark_scan/presentation/screens/setup_screen.dart';
 
 void main() {
   setUp(() {
-    GoogleFonts.config.allowRuntimeFetching = false;
-  });
+      });
 
   group('GoogleSheetsService unit tests', () {
     test('extractSpreadsheetId parses URLs and raw IDs accurately', () {

@@ -1643,19 +1643,29 @@ Future<ExcelWorkbookPreview?> showCompareTwoSheetsSheet(
                               ? null
                               : () async {
                                   setS(() => busy = true);
-                                  final res = await autoSvc.compareWorkbooks(
-                                    primaryPath: activePreview.filePath,
-                                    primarySheet: activePreview.activeSheet,
-                                    primaryKeyCol: pKeyCol,
-                                    secondaryPath: secPreview!.filePath,
-                                    secondarySheet: secPreview!.activeSheet,
-                                    secondaryKeyCol: sKeyCol,
-                                  );
-                                  if (ctx.mounted) {
-                                    setS(() {
-                                      diff = res;
-                                      busy = false;
-                                    });
+                                  try {
+                                    final res = await autoSvc.compareWorkbooks(
+                                      primaryPath: activePreview.filePath,
+                                      primarySheet: activePreview.activeSheet,
+                                      primaryKeyCol: pKeyCol,
+                                      secondaryPath: secPreview!.filePath,
+                                      secondarySheet: secPreview!.activeSheet,
+                                      secondaryKeyCol: sKeyCol,
+                                    );
+                                    if (ctx.mounted) {
+                                      setS(() => diff = res);
+                                    }
+                                  } catch (e) {
+                                    if (ctx.mounted) {
+                                      ScaffoldMessenger.of(ctx).showSnackBar(
+                                        SnackBar(
+                                          backgroundColor: AppTheme.danger,
+                                          content: Text('Compare failed: $e'),
+                                        ),
+                                      );
+                                    }
+                                  } finally {
+                                    if (ctx.mounted) setS(() => busy = false);
                                   }
                                 },
                           icon: const Icon(Icons.difference_outlined),
@@ -1669,25 +1679,37 @@ Future<ExcelWorkbookPreview?> showCompareTwoSheetsSheet(
                               ? null
                               : () async {
                                   setS(() => busy = true);
-                                  final res = await ref
-                                      .read(workspaceProvider.notifier)
-                                      .applyVlookupFillFromSecondary(
-                                        secondaryPath: secPreview!.filePath,
-                                        secondarySheet: secPreview!.activeSheet,
-                                        primaryKeyCol: pKeyCol,
-                                        secondaryKeyCol: sKeyCol,
-                                        secondarySourceCol: sValCol,
-                                      );
-                                  if (ctx.mounted) {
-                                    ScaffoldMessenger.of(ctx).showSnackBar(
-                                      SnackBar(
-                                        backgroundColor: AppTheme.accent,
-                                        content: Text(
-                                          'VLOOKUP filled ${res.updatedRows} matching rows!',
+                                  try {
+                                    final res = await ref
+                                        .read(workspaceProvider.notifier)
+                                        .applyVlookupFillFromSecondary(
+                                          secondaryPath: secPreview!.filePath,
+                                          secondarySheet: secPreview!.activeSheet,
+                                          primaryKeyCol: pKeyCol,
+                                          secondaryKeyCol: sKeyCol,
+                                          secondarySourceCol: sValCol,
+                                        );
+                                    if (ctx.mounted) {
+                                      ScaffoldMessenger.of(ctx).showSnackBar(
+                                        SnackBar(
+                                          backgroundColor: AppTheme.accent,
+                                          content: Text(
+                                            'VLOOKUP filled ${res.updatedRows} matching rows!',
+                                          ),
                                         ),
-                                      ),
-                                    );
-                                    Navigator.pop(ctx, res.preview);
+                                      );
+                                      Navigator.pop(ctx, res.preview);
+                                    }
+                                  } catch (e) {
+                                    if (ctx.mounted) {
+                                      setS(() => busy = false);
+                                      ScaffoldMessenger.of(ctx).showSnackBar(
+                                        SnackBar(
+                                          backgroundColor: AppTheme.danger,
+                                          content: Text('VLOOKUP failed: $e'),
+                                        ),
+                                      );
+                                    }
                                   }
                                 },
                           icon: const Icon(Icons.merge_type_rounded),
@@ -2303,6 +2325,16 @@ Future<ExcelWorkbookPreview?> showCreateNewSheetBottomSheet(
           sheetName: tabCtrl.text.trim(),
           headers: headers,
         );
+  } catch (e) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.danger,
+          content: Text('Could not create sheet: $e'),
+        ),
+      );
+    }
+    return null;
   } finally {
     titleCtrl.dispose();
     tabCtrl.dispose();

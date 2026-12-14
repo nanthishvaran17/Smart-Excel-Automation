@@ -6,7 +6,6 @@ import 'package:excel/excel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:smart_mark_scan/app.dart';
 import 'package:smart_mark_scan/data/services/auth_security_service.dart';
 import 'package:smart_mark_scan/data/services/excel_service.dart';
@@ -35,8 +34,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
-    GoogleFonts.config.allowRuntimeFetching = false;
-  });
+      });
 
   test('GoogleDriveFileEntry identifies Google Sheets and .xlsx files accurately',
       () {

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -49,10 +51,12 @@ class SmartMarkScanApp extends ConsumerWidget {
               isDark ? Brightness.light : Brightness.dark,
         );
         final content = child ?? const SizedBox.shrink();
+        final baseScaler = MediaQuery.textScalerOf(context);
+        final currentFactor = baseScaler.scale(16.0) / 16.0;
         final scaled = largeFont
             ? MediaQuery(
                 data: MediaQuery.of(context).copyWith(
-                  textScaler: const TextScaler.linear(1.15),
+                  textScaler: TextScaler.linear(math.max(1.15, currentFactor)),
                 ),
                 child: content,
               )

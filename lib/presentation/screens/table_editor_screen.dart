@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
@@ -70,38 +71,9 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
     }
   }
 
-  void _addNextPageRows() {
+  Future<void> _addNextPageRows() async {
     HapticFeedback.lightImpact();
-    final cols = _grid.colCount <= 0 ? 3 : _grid.colCount;
-    final nextPage = DetectedTableGrid(
-      rowDividers: _grid.rowDividers,
-      colDividers: _grid.colDividers,
-      cells: [
-        List<String>.filled(cols, ''),
-      ],
-      cellConfidences: [
-        List<double>.filled(cols, 1.0),
-      ],
-    );
-    setState(() {
-      _grid = ref.read(tableDetectorServiceProvider).appendMultiPageRows(
-            existing: _grid,
-            nextPage: nextPage,
-          );
-      _pagesScanned++;
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Blank row added (${_grid.cells.length} rows total).'),
-      ),
-    );
-  }
-
-  Future<void> _saveTemplate() async {
-    final nameCtrl = TextEditingController(
-      text: 'Table Format (${_grid.colCount} cols)',
-    );
-    final name = await showMobileBottomSheet<String>(
+    final choice = await showMobileBottomSheet<String>(
       context: context,
       builder: (ctx) => Padding(
         padding: const EdgeInsets.fromLTRB(
@@ -112,49 +84,151 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'Save Table Mapping Template',
-              style: Theme.of(ctx).textTheme.titleLarge,
+            ListTile(
+              leading: const Icon(Icons.camera_alt_outlined),
+              title: const Text('Scan Next Page (Camera)'),
+              subtitle: const Text('Capture and append detected rows'),
+              onTap: () => Navigator.pop(ctx, 'camera'),
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: nameCtrl,
-              autofocus: true,
-              decoration: const InputDecoration(labelText: 'Template Name'),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Import Next Page (Gallery)'),
+              subtitle: const Text('Pick page photo and append rows'),
+              onTap: () => Navigator.pop(ctx, 'gallery'),
             ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('Cancel'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton(
-                    onPressed: () => Navigator.pop(ctx, nameCtrl.text.trim()),
-                    child: const Text('Save'),
-                  ),
-                ),
-              ],
+            ListTile(
+              leading: const Icon(Icons.post_add_rounded),
+              title: const Text('Add Blank Row'),
+              onTap: () => Navigator.pop(ctx, 'blank'),
             ),
           ],
         ),
       ),
     );
-    if (name != null && name.isNotEmpty) {
-      await ref
-          .read(workspaceProvider.notifier)
-          .saveTableTemplate(name, _columnMapping);
+    if (!mounted || choice == null) return;
+
+    if (choice == 'blank') {
+      final cols = _grid.colCount <= 0 ? 3 : _grid.colCount;
+      final nextPage = DetectedTableGrid(
+        rowDividers: _grid.rowDividers,
+        colDividers: _grid.colDividers,
+        cells: [List<String>.filled(cols, '')],
+        cellConfidences: [List<double>.filled(cols, 1.0)],
+      );
+      setState(() {
+        _grid = ref.read(tableDetectorServiceProvider).appendMultiPageRows(
+              existing: _grid,
+              nextPage: nextPage,
+            );
+      });
+      return;
+    }
+
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: choice == 'camera' ? ImageSource.camera : ImageSource.gallery,
+        imageQuality: 95,
+      );
+      if (picked == null || !mounted) return;
+      final bytes = await picked.readAsBytes();
+      final processed = await ref.read(imageProcessingServiceProvider).processForOcr(
+            sourceBytes: bytes,
+            selectedArea: const NormalizedRect(left: 0.02, top: 0.02, width: 0.96, height: 0.96),
+            autoFixLowLight: true,
+          );
+      final ocrEls = await ref
+          .read(ocrServiceProvider)
+          .recognizeTableElementsFromBytes(processed.bestOcrBytes);
+      final nextGrid = await ref.read(tableDetectorServiceProvider).detectTableGridWithOcr(
+            processed.bestOcrBytes,
+            ocrElements: ocrEls,
+          );
+      if (!mounted) return;
+      setState(() {
+        _grid = ref.read(tableDetectorServiceProvider).appendMultiPageRows(
+              existing: _grid,
+              nextPage: nextGrid,
+            );
+        _pagesScanned++;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.accent,
+          content: Text('Appended page $_pagesScanned (${_grid.cells.length} total rows).'),
+        ),
+      );
+    } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Saved table template "$name"')),
+          SnackBar(content: Text('Could not scan next page: $e')),
         );
       }
+    }
+  }
+
+  Future<void> _saveTemplate() async {
+    final nameCtrl = TextEditingController(
+      text: 'Table Format (${_grid.colCount} cols)',
+    );
+    try {
+      final name = await showMobileBottomSheet<String>(
+        context: context,
+        builder: (ctx) => Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s8,
+            AppTheme.s16,
+            AppTheme.s24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Save Table Mapping Template',
+                style: Theme.of(ctx).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: nameCtrl,
+                autofocus: true,
+                decoration: const InputDecoration(labelText: 'Template Name'),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Cancel'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: () => Navigator.pop(ctx, nameCtrl.text.trim()),
+                      child: const Text('Save'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+      if (name != null && name.isNotEmpty) {
+        await ref
+            .read(workspaceProvider.notifier)
+            .saveTableTemplate(name, _columnMapping);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Saved table template "$name"')),
+          );
+        }
+      }
+    } finally {
+      nameCtrl.dispose();
     }
   }
 
@@ -203,59 +277,63 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
 
   Future<void> _editCell(int row, int col) async {
     final ctrl = TextEditingController(text: _grid.cells[row][col]);
-    final updated = await showMobileBottomSheet<String>(
-      context: context,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppTheme.s16,
-          AppTheme.s8,
-          AppTheme.s16,
-          AppTheme.s24,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Edit Row ${row + 1}, Col ${col + 1}',
-              style: Theme.of(ctx).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: ctrl,
-              autofocus: true,
-              decoration: const InputDecoration(labelText: 'Cell Value'),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('Cancel'),
+    try {
+      final updated = await showMobileBottomSheet<String>(
+        context: context,
+        builder: (ctx) => Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s8,
+            AppTheme.s16,
+            AppTheme.s24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Edit Row ${row + 1}, Col ${col + 1}',
+                style: Theme.of(ctx).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: ctrl,
+                autofocus: true,
+                decoration: const InputDecoration(labelText: 'Cell Value'),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Cancel'),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton(
-                    onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-                    child: const Text('Update'),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+                      child: const Text('Update'),
+                    ),
                   ),
-                ),
-              ],
-            ),
-          ],
+                ],
+              ),
+            ],
+          ),
         ),
-      ),
-    );
-    if (updated != null) {
-      setState(() {
-        final newCells = _grid.cells.map((r) => [...r]).toList();
-        final newConf = _grid.cellConfidences.map((r) => [...r]).toList();
-        newCells[row][col] = updated;
-        newConf[row][col] = 1.0;
-        _grid = _grid.copyWith(cells: newCells, cellConfidences: newConf);
-      });
+      );
+      if (updated != null) {
+        setState(() {
+          final newCells = _grid.cells.map((r) => [...r]).toList();
+          final newConf = _grid.cellConfidences.map((r) => [...r]).toList();
+          newCells[row][col] = updated;
+          newConf[row][col] = 1.0;
+          _grid = _grid.copyWith(cells: newCells, cellConfidences: newConf);
+        });
+      }
+    } finally {
+      ctrl.dispose();
     }
   }
 
@@ -322,8 +400,9 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
                   ),
                 ),
               );
-              if (!context.mounted || val == null) return;
+              if (!mounted || val == null) return;
               if (val == 'template') await _saveTemplate();
+              if (!mounted) return;
               if (val == 'access') showSheetAccessDialog(context, ref);
             },
           ),

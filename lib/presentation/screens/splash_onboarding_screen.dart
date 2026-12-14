@@ -7,6 +7,7 @@ import '../../core/theme/app_theme.dart';
 import '../l10n/app_localizations.dart';
 import '../navigation/main_shell.dart';
 import '../providers/app_providers.dart';
+import 'login_screen.dart';
 
 class SplashOnboardingScreen extends ConsumerStatefulWidget {
   const SplashOnboardingScreen({super.key});
@@ -63,12 +64,9 @@ class _SplashOnboardingScreenState
   }
 
   Future<void> _finishOnboarding() async {
-    await ref.read(authProvider.notifier).loginOffline(name: 'User');
-    if (!mounted) return;
-    await ref.read(workspaceProvider.notifier).loadAll();
     if (!mounted) return;
     Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => const MainShell()),
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
     );
   }
 
@@ -80,7 +78,7 @@ class _SplashOnboardingScreenState
 
     if (_showSplash) {
       return Scaffold(
-        backgroundColor: AppTheme.primary,
+        backgroundColor: scheme.primary,
         body: Center(
           child: TweenAnimationBuilder<double>(
             tween: Tween(begin: 0.85, end: 1.0),
@@ -106,10 +104,10 @@ class _SplashOnboardingScreenState
                       ),
                     ],
                   ),
-                  child: const Icon(
+                  child: Icon(
                     Icons.document_scanner_rounded,
                     size: 48,
-                    color: AppTheme.primary,
+                    color: scheme.primary,
                   ),
                 ),
                 const SizedBox(height: AppTheme.s24),
@@ -121,7 +119,8 @@ class _SplashOnboardingScreenState
                 ),
                 const SizedBox(height: AppTheme.s8),
                 Text(
-                  'Scan Anything • Instant Excel & Google Sheets',
+                  l10n.t('hero_badge'),
+                  textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         color: Colors.white.withValues(alpha: 0.85),
                       ),
@@ -138,13 +137,13 @@ class _SplashOnboardingScreenState
         Icons.crop_free_rounded,
         l10n.t('slide1_title'),
         l10n.t('slide1_desc'),
-        AppTheme.primary,
+        scheme.primary,
       ),
       (
         Icons.table_chart_rounded,
         l10n.t('slide2_title'),
         l10n.t('slide2_desc'),
-        AppTheme.accent,
+        scheme.secondary,
       ),
       (
         Icons.verified_user_rounded,
@@ -166,22 +165,33 @@ class _SplashOnboardingScreenState
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  SegmentedButton<String>(
-                    showSelectedIcon: false,
-                    style: SegmentedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                  DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value: AppLocalizations.languageDisplayNames
+                              .containsKey(locale.languageCode)
+                          ? locale.languageCode
+                          : 'en',
+                      borderRadius: BorderRadius.circular(14),
+                      icon: const Icon(Icons.language_rounded, size: 18),
+                      items: AppLocalizations.languageDisplayNames.entries
+                          .map(
+                            (e) => DropdownMenuItem(
+                              value: e.key,
+                              child: Text(
+                                e.value,
+                                style: const TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (code) {
+                        if (code != null) {
+                          ref
+                              .read(localeProvider.notifier)
+                              .setLocale(Locale(code));
+                        }
+                      },
                     ),
-                    segments: const [
-                      ButtonSegment(value: 'en', label: Text('EN')),
-                      ButtonSegment(value: 'ta', label: Text('தமிழ்')),
-                    ],
-                    selected: {locale.languageCode},
-                    onSelectionChanged: (val) {
-                      ref
-                          .read(localeProvider.notifier)
-                          .setLocale(Locale(val.first));
-                    },
                   ),
                   TextButton(
                     onPressed: _finishOnboarding,

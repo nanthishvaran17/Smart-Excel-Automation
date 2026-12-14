@@ -135,8 +135,24 @@ class OcrRecognitionResult {
 /// key-value / line extraction service for any document, receipt, form, or sheet.
 class OcrService {
   final ValidationEngine _validationEngine;
+  int _tempSeq = 0;
+  TextRecognizer? _cachedRecognizer;
+  BarcodeScanner? _cachedBarcodeScanner;
 
   OcrService(this._validationEngine);
+
+  TextRecognizer get _textRecognizer =>
+      _cachedRecognizer ??= TextRecognizer(script: TextRecognitionScript.latin);
+
+  BarcodeScanner get _barcodeScanner =>
+      _cachedBarcodeScanner ??= BarcodeScanner(formats: [BarcodeFormat.all]);
+
+  Future<void> dispose() async {
+    await _cachedRecognizer?.close();
+    _cachedRecognizer = null;
+    await _cachedBarcodeScanner?.close();
+    _cachedBarcodeScanner = null;
+  }
 
   /// Launches Google ML Kit's on-device Document Scanner UI (crop, filter, deskew).
   Future<List<String>> scanWithDocumentScanner({int maxPages = 5}) async {
@@ -176,17 +192,18 @@ class OcrService {
 
     final tempDir = await getTemporaryDirectory();
     final tempFile = File(
-      p.join(tempDir.path, 'ocr_${DateTime.now().millisecondsSinceEpoch}.jpg'),
+      p.join(
+        tempDir.path,
+        'ocr_${DateTime.now().microsecondsSinceEpoch}_${_tempSeq++}.jpg',
+      ),
     );
     await tempFile.writeAsBytes(uprightBytes, flush: true);
 
     final inputImage = InputImage.fromFilePath(tempFile.path);
-    final textRecognizer = TextRecognizer(script: TextRecognitionScript.latin);
-    final barcodeScanner = BarcodeScanner(formats: [BarcodeFormat.all]);
 
     try {
-      final recognized = await textRecognizer.processImage(inputImage);
-      final barcodes = await barcodeScanner.processImage(inputImage);
+      final recognized = await _textRecognizer.processImage(inputImage);
+      final barcodes = await _barcodeScanner.processImage(inputImage);
 
       final barcodeVal =
           barcodes.isNotEmpty ? barcodes.first.rawValue : null;
@@ -200,8 +217,6 @@ class OcrService {
         knownKeys: knownKeys,
       );
     } finally {
-      await textRecognizer.close();
-      await barcodeScanner.close();
       if (await tempFile.exists()) {
         await tempFile.delete();
       }
@@ -228,15 +243,17 @@ class OcrService {
 
     final tempDir = await getTemporaryDirectory();
     final tempFile = File(
-      p.join(tempDir.path, 'tbl_ocr_${DateTime.now().millisecondsSinceEpoch}.jpg'),
+      p.join(
+        tempDir.path,
+        'tbl_ocr_${DateTime.now().microsecondsSinceEpoch}_${_tempSeq++}.jpg',
+      ),
     );
     await tempFile.writeAsBytes(uprightBytes, flush: true);
 
     final inputImage = InputImage.fromFilePath(tempFile.path);
-    final textRecognizer = TextRecognizer(script: TextRecognitionScript.latin);
 
     try {
-      final recognized = await textRecognizer.processImage(inputImage);
+      final recognized = await _textRecognizer.processImage(inputImage);
       final elements = <OcrPositionedElement>[];
       for (final block in recognized.blocks) {
         for (final line in block.lines) {
@@ -275,7 +292,6 @@ class OcrService {
       }
       return elements;
     } finally {
-      await textRecognizer.close();
       if (await tempFile.exists()) {
         await tempFile.delete();
       }
@@ -292,8 +308,11 @@ class OcrService {
     Iterable<String> knownKeys = const [],
   }) {
     var effectiveText = rawText.trim();
+    final compactKey = effectiveText.replaceAll(RegExp(r'\s+'), ' ').trim();
     if (ocrCorrections.containsKey(effectiveText)) {
       effectiveText = ocrCorrections[effectiveText]!;
+    } else if (ocrCorrections.containsKey(compactKey)) {
+      effectiveText = ocrCorrections[compactKey]!;
     }
 
     final lines = effectiveText

@@ -182,6 +182,52 @@ class ScanSession {
       updatedAt: updatedAt ?? this.updatedAt,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'excelFilePath': excelFilePath,
+        'sheetName': sheetName,
+        'targetColumn': targetColumn,
+        'keyColumnLetter': keyColumnLetter,
+        'valueType': valueType.name,
+        'mode': mode.name,
+        'scannedCount': scannedCount,
+        'ownerId': ownerId,
+        'ownerName': ownerName,
+        'isSynced': isSynced,
+        'createdAt': createdAt.toIso8601String(),
+        'updatedAt': updatedAt.toIso8601String(),
+      };
+
+  factory ScanSession.fromJson(Map<String, dynamic> json) {
+    final modeName = json['mode'] as String?;
+    final typeName = json['valueType'] as String?;
+    return ScanSession(
+      id: (json['id'] as String?) ?? '',
+      title: (json['title'] as String?) ?? 'Quick Scan Sheet',
+      excelFilePath: (json['excelFilePath'] as String?) ?? '',
+      sheetName: (json['sheetName'] as String?) ?? 'Sheet1',
+      targetColumn: (json['targetColumn'] as String?) ?? 'C',
+      keyColumnLetter: (json['keyColumnLetter'] as String?) ?? 'A',
+      valueType: ColumnValueType.values.firstWhere(
+        (e) => e.name == typeName,
+        orElse: () => ColumnValueType.text,
+      ),
+      mode: ScanMode.values.firstWhere(
+        (e) => e.name == modeName,
+        orElse: () => ScanMode.table,
+      ),
+      scannedCount: (json['scannedCount'] as num?)?.toInt() ?? 0,
+      ownerId: (json['ownerId'] as String?) ?? 'USR-LOCAL-01',
+      ownerName: (json['ownerName'] as String?) ?? 'Local User',
+      isSynced: json['isSynced'] as bool? ?? false,
+      createdAt: DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
+          DateTime.now(),
+      updatedAt: DateTime.tryParse((json['updatedAt'] as String?) ?? '') ??
+          DateTime.now(),
+    );
+  }
 }
 
 class ScanResult {
@@ -251,6 +297,58 @@ class ScanResult {
       extraColumnValues: extraColumnValues ?? this.extraColumnValues,
       isEncryptedProof: isEncryptedProof,
       scannedAt: scannedAt,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'sessionId': sessionId,
+        'rowKey': rowKey,
+        'rowLabel': rowLabel,
+        'barcodeValue': barcodeValue,
+        'rawOcrText': rawOcrText,
+        'confirmedValue': confirmedValue,
+        'valueType': valueType.name,
+        'digitConfidences': digitConfidences.map((d) => d.toJson()).toList(),
+        'overallConfidence': overallConfidence,
+        'croppedImagePath': croppedImagePath,
+        'excelRowIndex': excelRowIndex,
+        'targetColumn': targetColumn,
+        'extraColumnValues': extraColumnValues,
+        'isEncryptedProof': isEncryptedProof,
+        'scannedAt': scannedAt.toIso8601String(),
+      };
+
+  factory ScanResult.fromJson(Map<String, dynamic> json) {
+    final typeName = json['valueType'] as String?;
+    final rawExtra = json['extraColumnValues'];
+    return ScanResult(
+      id: (json['id'] as String?) ?? '',
+      sessionId: (json['sessionId'] as String?) ?? '',
+      rowKey: (json['rowKey'] as String?) ?? '',
+      rowLabel: (json['rowLabel'] as String?) ?? '',
+      barcodeValue: json['barcodeValue'] as String?,
+      rawOcrText: (json['rawOcrText'] as String?) ?? '',
+      confirmedValue: (json['confirmedValue'] as String?) ?? '',
+      valueType: ColumnValueType.values.firstWhere(
+        (e) => e.name == typeName,
+        orElse: () => ColumnValueType.text,
+      ),
+      digitConfidences: (json['digitConfidences'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(DigitConfidence.fromJson)
+          .toList(),
+      overallConfidence:
+          (json['overallConfidence'] as num?)?.toDouble() ?? 0.9,
+      croppedImagePath: (json['croppedImagePath'] as String?) ?? '',
+      excelRowIndex: (json['excelRowIndex'] as num?)?.toInt(),
+      targetColumn: (json['targetColumn'] as String?) ?? 'C',
+      extraColumnValues: rawExtra is Map
+          ? rawExtra.map((k, v) => MapEntry(k.toString(), v.toString()))
+          : const {},
+      isEncryptedProof: json['isEncryptedProof'] as bool? ?? true,
+      scannedAt: DateTime.tryParse((json['scannedAt'] as String?) ?? '') ??
+          DateTime.now(),
     );
   }
 }

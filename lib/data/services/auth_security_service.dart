@@ -10,15 +10,6 @@ import 'package:local_auth/local_auth.dart';
 import '../../domain/entities/user.dart';
 import '../../domain/repositories/repositories.dart';
 
-/// Optional Firebase/SSO adapter hook so college institutional auth can plug in
-/// without coupling offline mode to network availability.
-abstract class CloudAuthAdapter {
-  Future<User?> signInWithInstitutionalSso({
-    required String email,
-    required String password,
-  });
-}
-
 /// Biometric hardware & enrollment inspection result.
 class BiometricCapability {
   final bool isDeviceSupported;
@@ -87,10 +78,13 @@ class AuthSecurityService implements AuthRepository {
   static const _googleAccountMetaKey = 'sms_google_account_meta_v1';
   static const _googleWebClientIdKey = 'sms_google_web_client_id_v1';
   static const _excelFormattingKey = 'sms_excel_formatting_v1';
+  static const _appPreferencesKey = 'sms_app_preferences_v1';
+  static const _aiQuotaKey = 'sms_ai_quota_v1';
+  static const _brandReportConfigKey = 'sms_brand_report_config_v1';
+  static const _v2Magic = <int>[0x53, 0x4D, 0x53, 0x32]; // 'SMS2'
 
   final FlutterSecureStorage _secureStorage;
   final LocalAuthentication _localAuth;
-  final CloudAuthAdapter? cloudAuthAdapter;
 
   // In-memory fallback for unit/widget tests where secure storage channel is absent.
   final Map<String, String> _memoryFallback = {};
@@ -98,7 +92,6 @@ class AuthSecurityService implements AuthRepository {
   AuthSecurityService({
     FlutterSecureStorage? secureStorage,
     LocalAuthentication? localAuth,
-    this.cloudAuthAdapter,
   })  : _secureStorage = secureStorage ?? const FlutterSecureStorage(),
         _localAuth = localAuth ?? LocalAuthentication();
 
@@ -144,31 +137,80 @@ class AuthSecurityService implements AuthRepository {
     return key;
   }
 
+  ({enc.Key encKey, List<int> macKey}) _deriveSubKeys(enc.Key masterKey) {
+    final encDigest = sha256.convert([...masterKey.bytes, ...utf8.encode('enc-v2')]);
+    final macDigest = sha256.convert([...masterKey.bytes, ...utf8.encode('mac-v2')]);
+    return (
+      encKey: enc.Key(Uint8List.fromList(encDigest.bytes)),
+      macKey: macDigest.bytes,
+    );
+  }
+
   /// Encrypts arbitrary bytes (e.g. cropped proof image or backup archive)
-  /// with AES-256-CBC and prepends the 16-byte random IV.
+  /// using Encrypt-then-MAC: `'SMS2'` header + 16-byte IV + AES-256-CBC + 32-byte HMAC-SHA256.
   Future<Uint8List> encryptBytes(Uint8List plainBytes, {enc.Key? overrideKey}) async {
-    final key = overrideKey ?? await getOrCreateAesKey();
+    final masterKey = overrideKey ?? await getOrCreateAesKey();
+    final sub = _deriveSubKeys(masterKey);
     final iv = enc.IV.fromSecureRandom(16);
-    final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
+    final encrypter = enc.Encrypter(enc.AES(sub.encKey, mode: enc.AESMode.cbc));
     final encrypted = encrypter.encryptBytes(plainBytes, iv: iv);
-    final output = Uint8List(16 + encrypted.bytes.length);
-    output.setRange(0, 16, iv.bytes);
-    output.setRange(16, output.length, encrypted.bytes);
+    final mac = Hmac(sha256, sub.macKey)
+        .convert([..._v2Magic, ...iv.bytes, ...encrypted.bytes])
+        .bytes;
+
+    final output = Uint8List(4 + 16 + encrypted.bytes.length + 32);
+    output.setRange(0, 4, _v2Magic);
+    output.setRange(4, 20, iv.bytes);
+    output.setRange(20, 20 + encrypted.bytes.length, encrypted.bytes);
+    output.setRange(20 + encrypted.bytes.length, output.length, mac);
     return output;
   }
 
-  /// Decrypts AES-256-CBC payload produced by [encryptBytes].
+  bool _constantTimeByteEquals(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a[i] ^ b[i];
+    }
+    return diff == 0;
+  }
+
+  /// Decrypts `'SMS2'` authenticated payloads AND legacy v1 AES-256-CBC payloads.
   Future<Uint8List> decryptBytes(
-    Uint8List cipherWithIv, {
+    Uint8List payload, {
     enc.Key? overrideKey,
   }) async {
-    if (cipherWithIv.length <= 16) {
+    if (payload.length <= 16) {
       throw ArgumentError('Encrypted payload too short');
     }
-    final key = overrideKey ?? await getOrCreateAesKey();
-    final iv = enc.IV(cipherWithIv.sublist(0, 16));
-    final cipherBytes = cipherWithIv.sublist(16);
-    final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
+    final masterKey = overrideKey ?? await getOrCreateAesKey();
+
+    final isV2 = payload.length > 52 &&
+        payload[0] == _v2Magic[0] &&
+        payload[1] == _v2Magic[1] &&
+        payload[2] == _v2Magic[2] &&
+        payload[3] == _v2Magic[3];
+    if (isV2) {
+      final sub = _deriveSubKeys(masterKey);
+      final macStart = payload.length - 32;
+      final authenticatedBody = payload.sublist(0, macStart);
+      final providedMac = payload.sublist(macStart);
+      final expectedMac = Hmac(sha256, sub.macKey).convert(authenticatedBody).bytes;
+      if (!_constantTimeByteEquals(providedMac, expectedMac)) {
+        throw StateError('Encrypted payload integrity verification failed.');
+      }
+      final iv = enc.IV(payload.sublist(4, 20));
+      final cipherBytes = payload.sublist(20, macStart);
+      final encrypter = enc.Encrypter(enc.AES(sub.encKey, mode: enc.AESMode.cbc));
+      return Uint8List.fromList(
+        encrypter.decryptBytes(enc.Encrypted(cipherBytes), iv: iv),
+      );
+    }
+
+    // Legacy v1 fallback: 16-byte IV + AES-256-CBC ciphertext
+    final iv = enc.IV(payload.sublist(0, 16));
+    final cipherBytes = payload.sublist(16);
+    final encrypter = enc.Encrypter(enc.AES(masterKey, mode: enc.AESMode.cbc));
     final decrypted = encrypter.decryptBytes(
       enc.Encrypted(cipherBytes),
       iv: iv,
@@ -176,32 +218,25 @@ class AuthSecurityService implements AuthRepository {
     return Uint8List.fromList(decrypted);
   }
 
-  Future<String> encryptText(String plainText, {enc.Key? overrideKey}) async {
-    final bytes = Uint8List.fromList(utf8.encode(plainText));
-    final encrypted = await encryptBytes(bytes, overrideKey: overrideKey);
-    return base64Encode(encrypted);
-  }
-
-  Future<String> decryptText(String base64Cipher, {enc.Key? overrideKey}) async {
-    final cipherWithIv = base64Decode(base64Cipher);
-    final decrypted = await decryptBytes(cipherWithIv, overrideKey: overrideKey);
-    return utf8.decode(decrypted);
-  }
-
   String _hashLegacyPin(String pin) {
     final digest = sha256.convert(utf8.encode('smart_mark_scan::$pin'));
     return digest.toString();
   }
 
-  String _deriveSaltedPinHash(String pin, Uint8List saltBytes) {
+  String _deriveSaltedPinHash(
+    String pin,
+    Uint8List saltBytes, {
+    int iterations = 32000,
+    String prefix = 'v3',
+  }) {
     final hmac = Hmac(sha256, saltBytes);
     var current = Uint8List.fromList(utf8.encode('smart_mark_scan::$pin'));
-    for (var i = 0; i < 4096; i++) {
+    for (var i = 0; i < iterations; i++) {
       current = Uint8List.fromList(hmac.convert(current).bytes);
     }
     final saltB64 = base64Encode(saltBytes);
     final hashB64 = base64Encode(current);
-    return 'v2\$$saltB64\$$hashB64';
+    return '$prefix\$$saltB64\$$hashB64';
   }
 
   bool _constantTimeEquals(String a, String b) {
@@ -313,14 +348,34 @@ class AuthSecurityService implements AuthRepository {
     if (stored == null || stored.isEmpty) {
       return false;
     }
-    if (stored.startsWith('v2\$')) {
+    if (stored.startsWith('v3\$')) {
       final parts = stored.split('\$');
       if (parts.length != 3) return false;
       final saltBytes = base64Decode(parts[1]);
       final expected = _deriveSaltedPinHash(clean, saltBytes);
       return _constantTimeEquals(stored, expected);
     }
-    return _constantTimeEquals(stored, _hashLegacyPin(clean));
+    if (stored.startsWith('v2\$')) {
+      final parts = stored.split('\$');
+      if (parts.length != 3) return false;
+      final saltBytes = base64Decode(parts[1]);
+      final expected = _deriveSaltedPinHash(
+        clean,
+        saltBytes,
+        iterations: 4096,
+        prefix: 'v2',
+      );
+      final ok = _constantTimeEquals(stored, expected);
+      if (ok) {
+        await savePin(clean);
+      }
+      return ok;
+    }
+    final ok = _constantTimeEquals(stored, _hashLegacyPin(clean));
+    if (ok) {
+      await savePin(clean);
+    }
+    return ok;
   }
 
   /// Detailed PIN verification with brute-force attempt tracking & lockout.
@@ -482,8 +537,15 @@ class AuthSecurityService implements AuthRepository {
   }) async {
     final cleanName = name.trim().isEmpty ? 'User' : name.trim();
     final cleanEmail = email.trim();
+    final stableSuffix = cleanEmail.isNotEmpty
+        ? sha256
+            .convert(utf8.encode(cleanEmail.toLowerCase()))
+            .toString()
+            .substring(0, 12)
+            .toUpperCase()
+        : 'LOCAL-01';
     final user = User(
-      id: 'USR-${cleanEmail.isNotEmpty ? cleanEmail.hashCode.abs() : 'LOCAL-01'}',
+      id: 'USR-$stableSuffix',
       name: cleanName,
       email: cleanEmail,
       role: role,
@@ -585,5 +647,29 @@ class AuthSecurityService implements AuthRepository {
 
   Future<String?> readExcelFormattingJson() async {
     return _readSecret(_excelFormattingKey);
+  }
+
+  Future<void> saveAppPreferencesJson(String json) async {
+    await _writeSecret(_appPreferencesKey, json);
+  }
+
+  Future<String?> readAppPreferencesJson() async {
+    return _readSecret(_appPreferencesKey);
+  }
+
+  Future<void> saveAiQuotaJson(String json) async {
+    await _writeSecret(_aiQuotaKey, json);
+  }
+
+  Future<String?> readAiQuotaJson() async {
+    return _readSecret(_aiQuotaKey);
+  }
+
+  Future<void> saveBrandReportConfigJson(String json) async {
+    await _writeSecret(_brandReportConfigKey, json);
+  }
+
+  Future<String?> readBrandReportConfigJson() async {
+    return _readSecret(_brandReportConfigKey);
   }
 }

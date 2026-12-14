@@ -804,16 +804,24 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                   width: double.infinity,
                   child: SegmentedButton<int>(
                     showSelectedIcon: false,
-                    segments: const [
+                    segments: [
                       ButtonSegment(
                         value: 0,
-                        label: Text('Entries'),
-                        icon: Icon(Icons.image_search_rounded),
+                        label: Text(
+                          l10n.t('entries_tab'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        icon: const Icon(Icons.image_search_rounded),
                       ),
                       ButtonSegment(
                         value: 1,
-                        label: Text('Workbooks'),
-                        icon: Icon(Icons.table_chart_outlined),
+                        label: Text(
+                          l10n.t('workbooks_tab'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        icon: const Icon(Icons.table_chart_outlined),
                       ),
                     ],
                     selected: {_tabIndex},
@@ -947,6 +955,18 @@ class _ScannedEntriesList extends ConsumerWidget {
       key: ValueKey('results_${query}_${ws.activeSessionResults.length}_$reloadTick'),
       future: storage.searchResults(query),
       builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return EmptyStateView(
+            icon: Icons.error_outline_rounded,
+            title: 'Could Not Load Entries',
+            subtitle: '${snapshot.error}',
+            action: FilledButton.tonalIcon(
+              onPressed: onMutated,
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('Retry'),
+            ),
+          );
+        }
         if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
         }
@@ -961,8 +981,8 @@ class _ScannedEntriesList extends ConsumerWidget {
             },
             child: ListView(
               children: [
-                SizedBox(
-                  height: 360,
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 280),
                   child: EmptyStateView(
                     icon: Icons.manage_search_rounded,
                     title: rawResults.isEmpty
@@ -1031,16 +1051,28 @@ class _ScannedEntriesList extends ConsumerWidget {
                   child: const Icon(Icons.delete_outline, color: Colors.white),
                 ),
                 onDismissed: (_) async {
-                  await ref
-                      .read(workspaceProvider.notifier)
-                      .deleteResultAndUndo(r);
-                  onMutated();
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Removed ${r.rowKey} entry'),
-                      ),
-                    );
+                  try {
+                    await ref
+                        .read(workspaceProvider.notifier)
+                        .deleteResultAndUndo(r);
+                    onMutated();
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Removed ${r.rowKey} entry'),
+                        ),
+                      );
+                    }
+                  } catch (e) {
+                    onMutated();
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          backgroundColor: AppTheme.danger,
+                          content: Text('Could not remove entry: $e'),
+                        ),
+                      );
+                    }
                   }
                 },
                 child: SmartCard(
@@ -1495,39 +1527,86 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                                       title: const Text('Sheet Access & Ownership'),
                                       onTap: () => Navigator.pop(ctx, 'access'),
                                     ),
+                                  const Divider(height: 12),
+                                  ListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: const Icon(
+                                      Icons.content_paste_go_rounded,
+                                    ),
+                                    title: const Text('Paste Text → Excel'),
+                                    onTap: () => Navigator.pop(ctx, 'paste'),
+                                  ),
+                                  ListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: const Icon(
+                                      Icons.compare_arrows_rounded,
+                                    ),
+                                    title: const Text('Compare Two Sheets'),
+                                    onTap: () => Navigator.pop(ctx, 'compare'),
+                                  ),
+                                  ListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: const Icon(Icons.call_merge_rounded),
+                                    title: const Text('Merge / Split Workbooks'),
+                                    onTap: () => Navigator.pop(ctx, 'merge'),
+                                  ),
                                 ],
                               ),
                             ),
                           );
                           if (action == null || !context.mounted) return;
                           if (action == 'pdf') {
-                            final pdfSvc = ref.read(pdfReportServiceProvider);
-                            final bytes = await pdfSvc.buildSheetPdf(
-                              title: preview.fileName,
-                              sheetName: preview.activeSheet,
-                              headers: preview.headers,
-                              rows: preview.sampleRows,
-                              accountEmail: ws.googleAccount?.email,
-                            );
-                            await pdfSvc.shareOrPrintPdf(
-                              bytes: bytes,
-                              fileName: '${preview.fileName}.pdf',
-                            );
+                            try {
+                              final pdfSvc = ref.read(pdfReportServiceProvider);
+                              final brand = ref.read(brandReportConfigProvider);
+                              final bytes = await pdfSvc.buildSheetPdf(
+                                title: preview.fileName,
+                                sheetName: preview.activeSheet,
+                                headers: preview.headers,
+                                rows: preview.sampleRows,
+                                accountEmail: ws.googleAccount?.email,
+                                brand: brand,
+                              );
+                              await pdfSvc.shareOrPrintPdf(
+                                bytes: bytes,
+                                fileName: '${preview.fileName}.pdf',
+                              );
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    backgroundColor: AppTheme.danger,
+                                    content: Text('PDF export failed: $e'),
+                                  ),
+                                );
+                              }
+                            }
                           } else if (action == 'csv' &&
                               ws.activeSession != null) {
-                            final path = await ref
-                                .read(excelServiceProvider)
-                                .exportResultsToCsv(
-                                  sessionTitle: ws.activeSession!.title,
-                                  results: ws.activeSessionResults,
+                            try {
+                              final path = await ref
+                                  .read(excelServiceProvider)
+                                  .exportResultsToCsv(
+                                    sessionTitle: ws.activeSession!.title,
+                                    results: ws.activeSessionResults,
+                                  );
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    backgroundColor: AppTheme.accent,
+                                    content: Text('CSV exported to $path'),
+                                  ),
                                 );
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  backgroundColor: AppTheme.accent,
-                                  content: Text('CSV exported to $path'),
-                                ),
-                              );
+                              }
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    backgroundColor: AppTheme.danger,
+                                    content: Text('CSV export failed: $e'),
+                                  ),
+                                );
+                              }
                             }
                           } else if (action == 'share') {
                             await shareExcelWorkbookSheet(
@@ -1537,6 +1616,43 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                             );
                           } else if (action == 'access') {
                             await showSheetAccessDialog(context, ref);
+                          } else if (action == 'paste') {
+                            final updated = await showPasteTextToExcelSheet(
+                              context,
+                              ref,
+                              preview,
+                            );
+                            if (updated != null && context.mounted) {
+                              await showExcelWorkbookPreviewSheet(
+                                context,
+                                updated,
+                              );
+                            }
+                          } else if (action == 'compare') {
+                            final updated = await showCompareTwoSheetsSheet(
+                              context,
+                              ref,
+                              preview,
+                            );
+                            if (updated != null && context.mounted) {
+                              await showExcelWorkbookPreviewSheet(
+                                context,
+                                updated,
+                              );
+                            }
+                          } else if (action == 'merge') {
+                            final updated =
+                                await showMergeOrSplitWorkbooksSheet(
+                              context,
+                              ref,
+                              preview,
+                            );
+                            if (updated != null && context.mounted) {
+                              await showExcelWorkbookPreviewSheet(
+                                context,
+                                updated,
+                              );
+                            }
                           }
                         },
                       ),
@@ -1595,83 +1711,6 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () async {
-                          final updated = await showCompareTwoSheetsSheet(
-                            context,
-                            ref,
-                            preview,
-                          );
-                          if (updated != null && context.mounted) {
-                            await showExcelWorkbookPreviewSheet(
-                              context,
-                              updated,
-                            );
-                          }
-                        },
-                        icon: const Icon(Icons.compare_arrows_rounded, size: 18),
-                        label: const Text(
-                          'Compare / VLOOKUP',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () async {
-                          final updated =
-                              await showMergeOrSplitWorkbooksSheet(
-                            context,
-                            ref,
-                            preview,
-                          );
-                          if (updated != null && context.mounted) {
-                            await showExcelWorkbookPreviewSheet(
-                              context,
-                              updated,
-                            );
-                          }
-                        },
-                        icon: const Icon(Icons.call_merge_rounded, size: 18),
-                        label: const Text(
-                          'Merge / Split',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                if (preview != null) ...[
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      onPressed: () async {
-                        final updated = await showPasteTextToExcelSheet(
-                          context,
-                          ref,
-                          preview,
-                        );
-                        if (updated != null && context.mounted) {
-                          await showExcelWorkbookPreviewSheet(context, updated);
-                        }
-                      },
-                      icon: const Icon(Icons.content_paste_go_rounded, size: 18),
-                      label: const Text(
-                        'Paste WhatsApp / SMS Text → Excel',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ),
-                ],
                 if (preview != null) ...[
                   const SizedBox(height: 8),
                   SizedBox(

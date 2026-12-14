@@ -24,6 +24,7 @@ import '../../data/services/sheet_access_service.dart';
 import '../../data/services/table_detector_service.dart';
 import '../../data/services/tts_voice_service.dart';
 import '../../data/services/voice_entry_service.dart';
+import '../../domain/entities/document_packs.dart';
 import '../../domain/entities/governance.dart';
 import '../../domain/entities/reports.dart';
 import '../../domain/entities/scanning.dart';
@@ -31,6 +32,7 @@ import '../../domain/entities/templates.dart';
 import '../../domain/entities/user.dart';
 import '../../domain/repositories/repositories.dart';
 import '../../domain/services/validation_engine.dart';
+import '../../data/services/sheet_copilot_service.dart';
 
 // ---------------------------------------------------------------------------
 // Core Service Providers
@@ -77,7 +79,13 @@ final excelAutomationServiceProvider = Provider<ExcelAutomationService>((ref) {
 });
 
 final voiceEntryServiceProvider = Provider<VoiceEntryService>((ref) {
-  return VoiceEntryService();
+  return VoiceEntryService(
+    permissionService: ref.watch(permissionServiceProvider),
+  );
+});
+
+final sheetCopilotServiceProvider = Provider<SheetCopilotService>((ref) {
+  return SheetCopilotService(ref.watch(aiVisionOcrServiceProvider));
 });
 
 final googleSheetsServiceProvider = Provider<GoogleSheetsService>((ref) {
@@ -108,26 +116,55 @@ final permissionServiceProvider = Provider<PermissionService>((ref) {
 });
 
 final syncBackupRepositoryProvider = Provider<SyncBackupRepository>((ref) {
+  final googleAuth = ref.watch(googleAuthServiceProvider);
   return SyncBackupRepository(
     ref.watch(storageRepositoryProvider),
     ref.watch(authSecurityServiceProvider),
+    onRefreshGoogleToken: (expired) => googleAuth.getValidAccessToken(
+      forceRefreshAfter401: true,
+      expiredToken: expired,
+    ),
   );
 });
 
 // ---------------------------------------------------------------------------
-// App Preferences: Theme, Locale & Scanner Settings
+// App Preferences: Persisted Theme, Locale, Brand PDF & Scanner Settings
 // ---------------------------------------------------------------------------
+
+Future<void> _persistPreferencesPatch(
+  Ref ref,
+  Map<String, dynamic> patch,
+) async {
+  final sec = ref.read(authSecurityServiceProvider);
+  final existing = <String, dynamic>{};
+  try {
+    final raw = await sec.readAppPreferencesJson();
+    if (raw != null && raw.isNotEmpty) {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        existing.addAll(decoded);
+      }
+    }
+  } catch (_) {}
+  existing.addAll(patch);
+  await sec.saveAppPreferencesJson(jsonEncode(existing));
+}
 
 class LocaleNotifier extends Notifier<Locale> {
   @override
   Locale build() => const Locale('en');
 
-  void setLocale(Locale locale) => state = locale;
+  void hydrateLocale(Locale locale) => state = locale;
+
+  void setLocale(Locale locale) {
+    state = locale;
+    _persistPreferencesPatch(ref, {'locale': locale.languageCode});
+  }
 
   void toggleLanguage() {
-    state = state.languageCode == 'en'
-        ? const Locale('ta')
-        : const Locale('en');
+    setLocale(
+      state.languageCode == 'en' ? const Locale('ta') : const Locale('en'),
+    );
   }
 }
 
@@ -139,10 +176,15 @@ class ThemeModeNotifier extends Notifier<ThemeMode> {
   @override
   ThemeMode build() => ThemeMode.light;
 
-  void setThemeMode(ThemeMode mode) => state = mode;
+  void hydrateThemeMode(ThemeMode mode) => state = mode;
+
+  void setThemeMode(ThemeMode mode) {
+    state = mode;
+    _persistPreferencesPatch(ref, {'themeMode': mode.name});
+  }
 
   void toggle() {
-    state = state == ThemeMode.light ? ThemeMode.dark : ThemeMode.light;
+    setThemeMode(state == ThemeMode.light ? ThemeMode.dark : ThemeMode.light);
   }
 }
 
@@ -154,12 +196,36 @@ class ColorPaletteNotifier extends Notifier<AppColorPalette> {
   @override
   AppColorPalette build() => AppColorPalette.royalBlue;
 
-  void setPalette(AppColorPalette palette) => state = palette;
+  void hydratePalette(AppColorPalette palette) => state = palette;
+
+  void setPalette(AppColorPalette palette) {
+    state = palette;
+    _persistPreferencesPatch(ref, {'palette': palette.name});
+  }
 }
 
 final colorPaletteProvider =
     NotifierProvider<ColorPaletteNotifier, AppColorPalette>(
   ColorPaletteNotifier.new,
+);
+
+class BrandReportNotifier extends Notifier<BrandReportConfig> {
+  @override
+  BrandReportConfig build() => const BrandReportConfig();
+
+  void hydrate(BrandReportConfig cfg) => state = cfg;
+
+  Future<void> updateConfig(BrandReportConfig cfg) async {
+    state = cfg;
+    await ref
+        .read(authSecurityServiceProvider)
+        .saveBrandReportConfigJson(jsonEncode(cfg.toJson()));
+  }
+}
+
+final brandReportConfigProvider =
+    NotifierProvider<BrandReportNotifier, BrandReportConfig>(
+  BrandReportNotifier.new,
 );
 
 class AppSettingsState {
@@ -220,32 +286,66 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
   @override
   AppSettingsState build() => const AppSettingsState();
 
-  void setAutoVoiceConfirm(bool v) =>
-      state = state.copyWith(autoVoiceConfirm: v);
+  void hydrate(AppSettingsState loaded) => state = loaded;
 
-  void setAutoCaptureDefault(bool v) =>
-      state = state.copyWith(autoCaptureDefault: v);
+  void _persistSettings() {
+    _persistPreferencesPatch(ref, {
+      'autoVoiceConfirm': state.autoVoiceConfirm,
+      'autoCaptureDefault': state.autoCaptureDefault,
+      'skipPopupQuickConvert': state.skipPopupQuickConvert,
+      'darkHallDefault': state.darkHallDefault,
+      'autoFixLowLight': state.autoFixLowLight,
+      'encryptProofImages': state.encryptProofImages,
+      'autoSyncOnWifi': state.autoSyncOnWifi,
+      'largeFontAccessibility': state.largeFontAccessibility,
+      'useAiVisionOcr': state.useAiVisionOcr,
+    });
+  }
 
-  void setSkipPopupQuickConvert(bool v) =>
-      state = state.copyWith(skipPopupQuickConvert: v);
+  void setAutoVoiceConfirm(bool v) {
+    state = state.copyWith(autoVoiceConfirm: v);
+    _persistSettings();
+  }
 
-  void setDarkHallDefault(bool v) =>
-      state = state.copyWith(darkHallDefault: v);
+  void setAutoCaptureDefault(bool v) {
+    state = state.copyWith(autoCaptureDefault: v);
+    _persistSettings();
+  }
 
-  void setAutoFixLowLight(bool v) =>
-      state = state.copyWith(autoFixLowLight: v);
+  void setSkipPopupQuickConvert(bool v) {
+    state = state.copyWith(skipPopupQuickConvert: v);
+    _persistSettings();
+  }
 
-  void setEncryptProofImages(bool v) =>
-      state = state.copyWith(encryptProofImages: v);
+  void setDarkHallDefault(bool v) {
+    state = state.copyWith(darkHallDefault: v);
+    _persistSettings();
+  }
 
-  void setAutoSyncOnWifi(bool v) =>
-      state = state.copyWith(autoSyncOnWifi: v);
+  void setAutoFixLowLight(bool v) {
+    state = state.copyWith(autoFixLowLight: v);
+    _persistSettings();
+  }
 
-  void setLargeFontAccessibility(bool v) =>
-      state = state.copyWith(largeFontAccessibility: v);
+  void setEncryptProofImages(bool v) {
+    state = state.copyWith(encryptProofImages: v);
+    _persistSettings();
+  }
 
-  void setUseAiVisionOcr(bool v) =>
-      state = state.copyWith(useAiVisionOcr: v);
+  void setAutoSyncOnWifi(bool v) {
+    state = state.copyWith(autoSyncOnWifi: v);
+    _persistSettings();
+  }
+
+  void setLargeFontAccessibility(bool v) {
+    state = state.copyWith(largeFontAccessibility: v);
+    _persistSettings();
+  }
+
+  void setUseAiVisionOcr(bool v) {
+    state = state.copyWith(useAiVisionOcr: v);
+    _persistSettings();
+  }
 
   void setExcelFormatting(ExcelFormattingOptions opts) =>
       state = state.copyWith(excelFormatting: opts);
@@ -302,10 +402,64 @@ class AuthNotifier extends Notifier<AuthState> {
   @override
   AuthState build() => const AuthState();
 
+  Future<void> _hydratePersistedPreferences(AuthSecurityService sec) async {
+    try {
+      final raw = await sec.readAppPreferencesJson();
+      if (raw != null && raw.isNotEmpty) {
+        final m = jsonDecode(raw) as Map<String, dynamic>;
+        final locCode = m['locale'] as String?;
+        if (locCode != null && locCode.isNotEmpty) {
+          ref.read(localeProvider.notifier).hydrateLocale(Locale(locCode));
+        }
+        final themeStr = m['themeMode'] as String?;
+        if (themeStr != null) {
+          ref.read(themeModeProvider.notifier).hydrateThemeMode(
+                ThemeMode.values.firstWhere(
+                  (t) => t.name == themeStr,
+                  orElse: () => ThemeMode.light,
+                ),
+              );
+        }
+        final palStr = m['palette'] as String?;
+        if (palStr != null) {
+          ref.read(colorPaletteProvider.notifier).hydratePalette(
+                AppColorPalette.values.firstWhere(
+                  (p) => p.name == palStr,
+                  orElse: () => AppColorPalette.royalBlue,
+                ),
+              );
+        }
+        final cur = ref.read(appSettingsProvider);
+        ref.read(appSettingsProvider.notifier).hydrate(
+              cur.copyWith(
+                autoVoiceConfirm: m['autoVoiceConfirm'] as bool? ?? cur.autoVoiceConfirm,
+                autoCaptureDefault: m['autoCaptureDefault'] as bool? ?? cur.autoCaptureDefault,
+                skipPopupQuickConvert: m['skipPopupQuickConvert'] as bool? ?? cur.skipPopupQuickConvert,
+                darkHallDefault: m['darkHallDefault'] as bool? ?? cur.darkHallDefault,
+                autoFixLowLight: m['autoFixLowLight'] as bool? ?? cur.autoFixLowLight,
+                encryptProofImages: m['encryptProofImages'] as bool? ?? cur.encryptProofImages,
+                autoSyncOnWifi: m['autoSyncOnWifi'] as bool? ?? cur.autoSyncOnWifi,
+                largeFontAccessibility: m['largeFontAccessibility'] as bool? ?? cur.largeFontAccessibility,
+                useAiVisionOcr: m['useAiVisionOcr'] as bool? ?? cur.useAiVisionOcr,
+              ),
+            );
+      }
+      final rawBrand = await sec.readBrandReportConfigJson();
+      if (rawBrand != null && rawBrand.isNotEmpty) {
+        ref.read(brandReportConfigProvider.notifier).hydrate(
+              BrandReportConfig.fromJson(
+                jsonDecode(rawBrand) as Map<String, dynamic>,
+              ),
+            );
+      }
+    } catch (_) {}
+  }
+
   Future<void> restoreSession() async {
     final storage = ref.read(storageRepositoryProvider);
     await storage.initialize();
     final sec = ref.read(authSecurityServiceProvider);
+    await _hydratePersistedPreferences(sec);
     final existing = await sec.getCurrentUser();
     final lockEnabled = await sec.isBiometricLockEnabled();
     if (existing != null) {
@@ -480,6 +634,7 @@ class ScanWorkspaceState {
     bool clearGoogleAccount = false,
     SheetAccessPolicy? activeSheetPolicy,
     String? statusBanner,
+    bool clearStatusBanner = false,
   }) {
     return ScanWorkspaceState(
       isLoading: isLoading ?? this.isLoading,
@@ -499,7 +654,8 @@ class ScanWorkspaceState {
       googleAccount:
           clearGoogleAccount ? null : (googleAccount ?? this.googleAccount),
       activeSheetPolicy: activeSheetPolicy ?? this.activeSheetPolicy,
-      statusBanner: statusBanner,
+      statusBanner:
+          clearStatusBanner ? null : (statusBanner ?? this.statusBanner),
     );
   }
 }
@@ -526,12 +682,12 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     final pendingSync = await storage.getPendingSyncItems();
 
     final previousActiveId = state.activeSession?.id;
-    var active = previousActiveId != null
+    var active = (previousActiveId != null && sessions.isNotEmpty)
         ? sessions.firstWhere(
             (s) => s.id == previousActiveId,
-            orElse: () => state.activeSession!,
+            orElse: () => sessions.first,
           )
-        : (sessions.isNotEmpty ? sessions.first : null);
+        : (sessions.isNotEmpty ? sessions.first : state.activeSession);
     final excelSvc = ref.read(excelServiceProvider);
     try {
       final rawFmt =
@@ -682,8 +838,12 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       updatedAt: DateTime.now(),
     );
     await ref.read(storageRepositoryProvider).saveSession(updated);
-    await loadAll();
+    final updatedSessions = [
+      updated,
+      ...state.sessions.where((s) => s.id != updated.id),
+    ];
     state = state.copyWith(
+      sessions: updatedSessions,
       activeSession: updated,
       selectedArea: mode == ScanMode.table
           ? NormalizedRect.defaultTableBox
@@ -718,11 +878,44 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       createdAt: now,
       updatedAt: now,
     );
-    await ref.read(storageRepositoryProvider).saveSession(session);
-    state = state.copyWith(activeSession: session);
-    await loadAll();
+    final storage = ref.read(storageRepositoryProvider);
+    await storage.saveSession(session);
+    final sessions = await storage.getSessions();
+    state = state.copyWith(sessions: sessions, activeSession: session);
     await selectSession(session);
     return session;
+  }
+
+  /// Applies a ready-made [DocumentPack] (GST Invoice, Expense, Attendance,
+  /// Business Card CRM, Inventory) to create a formatted workbook + session in 1 tap.
+  Future<ExcelWorkbookPreview> createWorkbookFromDocumentPack(
+    DocumentPack pack, {
+    String? customTitle,
+  }) async {
+    final preview = await createNewSheetWorkbook(
+      title: customTitle?.trim().isNotEmpty == true
+          ? customTitle!.trim()
+          : pack.title,
+      sheetName: pack.defaultSheetName,
+      headers: pack.headers,
+    );
+    final current = state.activeSession;
+    if (current != null) {
+      final firstNum = pack.columns.firstWhere(
+        (c) => c.valueType == ColumnValueType.number,
+        orElse: () => pack.columns.last,
+      );
+      final updated = current.copyWith(
+        keyColumnLetter: pack.columns.first.excelColumnLetter,
+        targetColumn: firstNum.excelColumnLetter,
+        valueType: firstNum.valueType,
+        mode: pack.defaultMode,
+        updatedAt: DateTime.now(),
+      );
+      await ref.read(storageRepositoryProvider).saveSession(updated);
+      state = state.copyWith(activeSession: updated);
+    }
+    return preview;
   }
 
   /// Creates a brand-new workbook (and creates a real Google Sheet if signed in
@@ -1297,6 +1490,28 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
                 config: cfgForTab,
                 rows: [rowList],
                 overrideAccessToken: freshToken,
+                onRefreshToken: (expired) async {
+                  final refreshed = await authSvc.getValidAccessToken(
+                    forceRefreshAfter401: true,
+                    expiredToken: expired,
+                  );
+                  if (refreshed != null && refreshed.isNotEmpty) {
+                    freshToken = refreshed;
+                    final curAcc = state.googleAccount;
+                    if (curAcc != null) {
+                      final updatedAcc = curAcc.copyWith(accessToken: refreshed);
+                      final updatedCfg = googleCfg.copyWith(accessToken: refreshed);
+                      await ref
+                          .read(googleSheetsServiceProvider)
+                          .saveConfig(updatedCfg);
+                      state = state.copyWith(
+                        googleAccount: updatedAcc,
+                        googleExcelConfig: updatedCfg,
+                      );
+                    }
+                  }
+                  return refreshed;
+                },
               );
         } else {
           await ref.read(googleSheetsServiceProvider).pushCellUpdateToGoogleSheet(
@@ -1358,6 +1573,14 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       throw StateError(policy.editDeniedReason(user));
     }
     await ref.read(storageRepositoryProvider).deleteScanResult(result.id);
+    if (result.croppedImagePath.trim().isNotEmpty) {
+      try {
+        final proofFile = File(result.croppedImagePath);
+        if (await proofFile.exists()) {
+          await proofFile.delete();
+        }
+      } catch (_) {}
+    }
     await ref.read(excelServiceProvider).undoLastWrite();
     final session = state.activeSession;
     if (session != null) {
@@ -1371,6 +1594,21 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
             ),
           );
     }
+    await loadAll();
+  }
+
+  Future<void> deleteAreaTemplate(String id) async {
+    await ref.read(storageRepositoryProvider).deleteAreaTemplate(id);
+    await loadAll();
+  }
+
+  Future<void> deleteTableTemplate(String id) async {
+    await ref.read(storageRepositoryProvider).deleteTableTemplate(id);
+    await loadAll();
+  }
+
+  Future<void> deleteSession(String sessionId) async {
+    await ref.read(storageRepositoryProvider).deleteSession(sessionId);
     await loadAll();
   }
 
@@ -1524,6 +1762,10 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
                 config: googleCfg.copyWith(sheetName: targetSheet),
                 rows: mappedRows,
                 overrideAccessToken: token,
+                onRefreshToken: (expired) => authSvc.getValidAccessToken(
+                  forceRefreshAfter401: true,
+                  expiredToken: expired,
+                ),
               );
         } else if (googleCfg.isDriveXlsxFile &&
             ref.read(appSettingsProvider).autoSyncOnWifi &&
@@ -1622,7 +1864,27 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
 
   Future<void> signOutGoogleAccount() async {
     await ref.read(googleAuthServiceProvider).signOut();
-    state = state.copyWith(clearGoogleAccount: true);
+    final cfg = state.googleExcelConfig;
+    GoogleExcelAccountConfig? sanitizedCfg;
+    if (cfg != null) {
+      sanitizedCfg = GoogleExcelAccountConfig(
+        googleEmail: cfg.googleEmail,
+        spreadsheetId: cfg.spreadsheetId,
+        sheetUrl: cfg.sheetUrl,
+        sheetName: cfg.sheetName,
+        localMirrorPath: cfg.localMirrorPath,
+        accessToken: null,
+        appsScriptWebhookUrl: cfg.appsScriptWebhookUrl,
+        isOfflineMirror: cfg.isOfflineMirror,
+        isDriveXlsxFile: cfg.isDriveXlsxFile,
+        connectedAt: cfg.connectedAt,
+      );
+      await ref.read(googleSheetsServiceProvider).saveConfig(sanitizedCfg);
+    }
+    state = state.copyWith(
+      clearGoogleAccount: true,
+      googleExcelConfig: sanitizedCfg,
+    );
   }
 
   Future<List<GoogleDriveFileEntry>> listMyDriveWorkbooks({
@@ -1765,6 +2027,10 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
                 value: newValue,
                 excelRowIndex: rowIndex,
                 overrideAccessToken: token,
+                onRefreshToken: (expired) => authSvc.getValidAccessToken(
+                  forceRefreshAfter401: true,
+                  expiredToken: expired,
+                ),
               );
         }
       } catch (_) {}
@@ -1971,6 +2237,96 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     final summary = await ref
         .read(syncBackupRepositoryProvider)
         .runEncryptedBackupAndSync(provider);
+    await loadAll();
+    return summary;
+  }
+
+  /// Processes queued offline Google Sheet/Drive changes and pulls the latest
+  /// remote workbook copy when online.
+  Future<({int pushed, int pending})> processPendingSyncQueue() async {
+    final storage = ref.read(storageRepositoryProvider);
+    final pending = await storage.getPendingSyncItems();
+    var pushed = 0;
+
+    final googleCfg = state.googleExcelConfig;
+    final authSvc = ref.read(googleAuthServiceProvider);
+    final token =
+        state.googleAccount?.accessToken ?? await authSvc.getValidAccessToken();
+
+    if (googleCfg != null && token != null && token.isNotEmpty) {
+      if (googleCfg.isDriveXlsxFile) {
+        final f = File(googleCfg.localMirrorPath);
+        if (await f.exists()) {
+          try {
+            await authSvc.uploadWorkbookToDrive(
+              fileName: state.excelPreview?.fileName ?? 'Smart_Scan_Sheet.xlsx',
+              xlsxBytes: await f.readAsBytes(),
+              existingDriveFileId: googleCfg.spreadsheetId,
+              overrideToken: token,
+            );
+            for (final item in pending) {
+              await storage.markSyncItemCompleted(item.id);
+              pushed++;
+            }
+          } catch (e) {
+            for (final item in pending) {
+              await storage.updateSyncItemFailure(
+                id: item.id,
+                retryCount: item.retryCount + 1,
+                lastError: e.toString(),
+              );
+            }
+          }
+        }
+      } else {
+        final sheetsSvc = ref.read(googleSheetsServiceProvider);
+        for (final item in pending) {
+          if (item.payloadType != 'result') continue;
+          final match = state.activeSessionResults
+              .where((r) => r.id == item.referenceId)
+              .toList();
+          if (match.isEmpty) continue;
+          final r = match.first;
+          final ok = await sheetsSvc.pushCellUpdateToGoogleSheet(
+            config: googleCfg,
+            rowKey: r.rowKey,
+            rowLabel: r.rowLabel,
+            targetColumnLetter: r.targetColumn,
+            value: r.confirmedValue,
+            excelRowIndex: r.excelRowIndex,
+            overrideAccessToken: token,
+            onRefreshToken: (expired) => authSvc.getValidAccessToken(
+              forceRefreshAfter401: true,
+              expiredToken: expired,
+            ),
+          );
+          if (ok) {
+            await storage.markSyncItemCompleted(item.id);
+            pushed++;
+          } else {
+            await storage.updateSyncItemFailure(
+              id: item.id,
+              retryCount: item.retryCount + 1,
+              lastError: 'Google Sheets sync failed or offline',
+            );
+          }
+        }
+      }
+    }
+
+    final remaining = await storage.getPendingSyncItems();
+    state = state.copyWith(pendingSyncCount: remaining.length);
+    return (pushed: pushed, pending: remaining.length);
+  }
+
+  /// Restores sessions, scan results, templates & audit entries from an
+  /// AES-256 encrypted `.smsbackup.enc` archive.
+  Future<RestoreBackupSummary> restoreFromEncryptedBackupFile(
+    Uint8List encryptedBytes,
+  ) async {
+    final summary = await ref
+        .read(syncBackupRepositoryProvider)
+        .restoreFromEncryptedBackup(encryptedBytes);
     await loadAll();
     return summary;
   }

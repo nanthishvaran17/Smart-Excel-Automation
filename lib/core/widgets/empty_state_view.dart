@@ -25,7 +25,7 @@ class EmptyStateView extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(AppTheme.s24),
         child: Column(
           mainAxisSize: MainAxisSize.min,

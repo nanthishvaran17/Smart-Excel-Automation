@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,6 +9,8 @@ import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
 import '../../core/widgets/top_pull_down_drawer.dart';
 import '../../data/services/auth_security_service.dart';
+import '../../data/services/pdf_report_service.dart';
+import '../../domain/entities/document_packs.dart';
 import '../../domain/entities/reports.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
@@ -39,9 +44,9 @@ class ProfileSettingsScreen extends ConsumerWidget {
         (user?.email.isNotEmpty == true ? user!.email : 'Offline Mode');
 
     final modeLabel = switch (themeMode) {
-      ThemeMode.light => 'White',
-      ThemeMode.dark => 'Dark',
-      ThemeMode.system => 'Auto',
+      ThemeMode.light => l10n.t('theme_white'),
+      ThemeMode.dark => l10n.t('theme_dark'),
+      ThemeMode.system => l10n.t('theme_auto'),
     };
 
     return Scaffold(
@@ -124,23 +129,12 @@ class ProfileSettingsScreen extends ConsumerWidget {
                     color: Color(0xFF2AABEE),
                   ),
                   title: Text(l10n.t('language')),
-                  onTap: () =>
-                      ref.read(localeProvider.notifier).toggleLanguage(),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        locale.languageCode == 'ta' ? 'தமிழ்' : 'English',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                      const SizedBox(width: 8),
-                      Switch(
-                        value: locale.languageCode == 'ta',
-                        onChanged: (_) =>
-                            ref.read(localeProvider.notifier).toggleLanguage(),
-                      ),
-                    ],
+                  subtitle: Text(
+                    AppLocalizations.languageDisplayNames[locale.languageCode] ??
+                        'English',
                   ),
+                  onTap: () => _showLanguagePickerSheet(context, ref),
+                  trailing: const Icon(Icons.chevron_right_rounded),
                 ),
                 const Divider(indent: 62),
                 ListTile(
@@ -796,6 +790,28 @@ class ProfileSettingsScreen extends ConsumerWidget {
                     );
                   },
                 ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.restore_page_outlined),
+                  title: const Text('Restore Encrypted Backup'),
+                  subtitle: const Text('Import a .smsbackup.enc archive'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await _restoreEncryptedBackup(context, ref);
+                  },
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.badge_outlined),
+                  title: const Text('PDF Brand Header'),
+                  subtitle: Text(ref.read(brandReportConfigProvider).organizationName),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await _showBrandReportDialog(context, ref);
+                  },
+                ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   secondary: const Icon(Icons.wifi_outlined),
@@ -906,6 +922,36 @@ class ProfileSettingsScreen extends ConsumerWidget {
                 subtitle: Text(
                   '${t.colDividers.length - 1} columns • ${t.rowDividers.length - 1} rows',
                 ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Copy shareable link',
+                      icon: const Icon(Icons.share_outlined),
+                      onPressed: () async {
+                        final link = DocumentPack.encodeTableTemplateLink(t);
+                        await Clipboard.setData(ClipboardData(text: link));
+                        if (ctx.mounted) {
+                          ScaffoldMessenger.of(ctx).showSnackBar(
+                            const SnackBar(
+                              content: Text('Shareable template link copied!'),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                    IconButton(
+                      tooltip: 'Delete template',
+                      icon: const Icon(Icons.delete_outline, color: AppTheme.danger),
+                      onPressed: () async {
+                        await ref
+                            .read(workspaceProvider.notifier)
+                            .deleteTableTemplate(t.id);
+                        if (ctx.mounted) Navigator.pop(ctx);
+                      },
+                    ),
+                  ],
+                ),
               ),
             ),
           ],
@@ -933,6 +979,128 @@ class ProfileSettingsScreen extends ConsumerWidget {
     );
   }
 
+  Future<void> _showLanguagePickerSheet(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final current = ref.read(localeProvider).languageCode;
+    final picked = await showMobilePickerSheet<String>(
+      context: context,
+      title: AppLocalizations.of(context).t('choose_language'),
+      headerIcon: Icons.translate_rounded,
+      selectedValue: current,
+      options: AppLocalizations.languageDisplayNames.entries
+          .map(
+            (e) => MobilePickerOption<String>(
+              value: e.key,
+              label: e.value,
+              subtitle: e.key == 'ar' ? 'RTL layout' : null,
+            ),
+          )
+          .toList(),
+    );
+    if (picked != null) {
+      ref.read(localeProvider.notifier).setLocale(Locale(picked));
+    }
+  }
+
+  Future<void> _restoreEncryptedBackup(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    try {
+      final picked = await FilePicker.pickFile(type: FileType.any);
+      if (picked == null) return;
+      final pickedBytes =
+          await picked.readAsBytes().catchError((_) => Uint8List(0));
+      final bytes = pickedBytes.isNotEmpty
+          ? pickedBytes
+          : (picked.path != null
+              ? await File(picked.path!).readAsBytes()
+              : Uint8List(0));
+      if (bytes.isEmpty) return;
+      final summary = await ref
+          .read(workspaceProvider.notifier)
+          .restoreFromEncryptedBackupFile(bytes);
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.accent,
+          content: Text(
+            'Restored ${summary.sessionsRestored} sheets, ${summary.resultsRestored} entries, ${summary.templatesRestored} templates.',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.danger,
+          content: Text('Backup restore failed: $e'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _showBrandReportDialog(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final current = ref.read(brandReportConfigProvider);
+    final orgCtrl = TextEditingController(text: current.organizationName);
+    final footCtrl = TextEditingController(text: current.footerNote);
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('PDF Brand Header'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: orgCtrl,
+                decoration: const InputDecoration(labelText: 'Business / Org Name'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: footCtrl,
+                decoration: const InputDecoration(labelText: 'Footer Note'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                await ref
+                    .read(brandReportConfigProvider.notifier)
+                    .updateConfig(
+                      BrandReportConfig(
+                        organizationName: orgCtrl.text.trim().isEmpty
+                            ? 'Smart Excel Scan'
+                            : orgCtrl.text.trim(),
+                        footerNote: footCtrl.text.trim().isEmpty
+                            ? 'Generated by Smart Excel Scan'
+                            : footCtrl.text.trim(),
+                        accentArgb: current.accentArgb,
+                      ),
+                    );
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      orgCtrl.dispose();
+      footCtrl.dispose();
+    }
+  }
+
   Future<bool> _verifyIdentityBeforeUnlockDisable(
     BuildContext context,
     WidgetRef ref,
@@ -944,13 +1112,17 @@ class ProfileSettingsScreen extends ConsumerWidget {
     if (outcome.isSuccess) return true;
     if (!context.mounted) return false;
     final hasPin = await sec.hasPinConfigured();
-    if (!hasPin) return true;
+    if (!hasPin) {
+      return outcome.status == BiometricAuthStatus.unavailable;
+    }
     if (!context.mounted) return false;
 
     final pinCtrl = TextEditingController();
-    var obscure = true;
-    String? err;
-    final ok = await showMobileBottomSheet<bool>(
+    bool? ok;
+    try {
+      var obscure = true;
+      String? err;
+      ok = await showMobileBottomSheet<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) => Padding(
@@ -1030,7 +1202,9 @@ class ProfileSettingsScreen extends ConsumerWidget {
         ),
       ),
     );
-    pinCtrl.dispose();
+    } finally {
+      pinCtrl.dispose();
+    }
     return ok ?? false;
   }
 

@@ -583,76 +583,92 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
 
   Future<void> _addNewTabDialog() async {
     final ctrl = TextEditingController(text: 'Scan_${DateTime.now().day}');
-    final tabName = await showMobileBottomSheet<String>(
-      context: context,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppTheme.s16,
-          AppTheme.s8,
-          AppTheme.s16,
-          AppTheme.s24,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.tab_outlined, color: AppTheme.primary),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'New Worksheet Tab',
-                    style: Theme.of(ctx).textTheme.titleLarge,
+    String? tabName;
+    try {
+      tabName = await showMobileBottomSheet<String>(
+        context: context,
+        builder: (ctx) => Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s8,
+            AppTheme.s16,
+            AppTheme.s24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.tab_outlined, color: AppTheme.primary),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'New Worksheet Tab',
+                      style: Theme.of(ctx).textTheme.titleLarge,
+                    ),
                   ),
-                ),
-                IconButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  icon: const Icon(Icons.close_rounded),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: ctrl,
-              autofocus: true,
-              decoration: const InputDecoration(labelText: 'Tab Name'),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
+                  IconButton(
                     onPressed: () => Navigator.pop(ctx),
-                    child: const Text('Cancel'),
+                    icon: const Icon(Icons.close_rounded),
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  flex: 2,
-                  child: FilledButton.icon(
-                    onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-                    icon: const Icon(Icons.add_rounded),
-                    label: const Text('Add Tab'),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: ctrl,
+                autofocus: true,
+                decoration: const InputDecoration(labelText: 'Tab Name'),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Cancel'),
+                    ),
                   ),
-                ),
-              ],
-            ),
-          ],
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton.icon(
+                      onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+                      icon: const Icon(Icons.add_rounded),
+                      label: const Text('Add Tab'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      ctrl.dispose();
+    }
     if (tabName != null && tabName.isNotEmpty) {
-      final headers = _computeSuggestedHeaders()
-          .split(',')
-          .map((e) => e.trim())
-          .where((e) => e.isNotEmpty)
-          .toList();
-      final preview = await ref
-          .read(workspaceProvider.notifier)
-          .addSheetTabAndSelect(tabName: tabName, headers: headers);
-      if (mounted) {
-        setState(() => _selectedSheetName = preview.activeSheet);
+      try {
+        final headers = _computeSuggestedHeaders()
+            .split(',')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+        final preview = await ref
+            .read(workspaceProvider.notifier)
+            .addSheetTabAndSelect(tabName: tabName, headers: headers);
+        if (mounted) {
+          setState(() => _selectedSheetName = preview.activeSheet);
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: AppTheme.danger,
+              content: Text('Could not create tab: $e'),
+            ),
+          );
+        }
       }
     }
   }

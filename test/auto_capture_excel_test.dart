@@ -4,7 +4,6 @@ import 'package:excel/excel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:smart_mark_scan/app.dart';
 import 'package:smart_mark_scan/data/services/excel_service.dart';
 import 'package:smart_mark_scan/data/services/tts_voice_service.dart';
@@ -55,11 +54,17 @@ class _InMemoryStorageRepo implements LocalStorageRepository {
   }
 
   @override
+  Future<void> deleteSession(String sessionId) async {
+    _sessions.removeWhere((s) => s.id == sessionId);
+  }
+
+  @override
   Future<List<ScanResult>> getResultsForSession(String sessionId) async =>
       _results.where((r) => r.sessionId == sessionId).toList();
 
   @override
-  Future<List<ScanResult>> searchResults(String query) async => List.of(_results);
+  Future<List<ScanResult>> searchResults(String query, {int? limit}) async =>
+      limit != null ? _results.take(limit).toList() : List.of(_results);
 
   @override
   Future<void> saveScanResult(ScanResult result) async {
@@ -88,6 +93,9 @@ class _InMemoryStorageRepo implements LocalStorageRepository {
   Future<void> saveTableTemplate(TableTemplate template) async {}
 
   @override
+  Future<void> deleteTableTemplate(String id) async {}
+
+  @override
   Future<List<AuditEntry>> getAuditEntries() async => List.of(_audits);
 
   @override
@@ -112,6 +120,13 @@ class _InMemoryStorageRepo implements LocalStorageRepository {
 
   @override
   Future<void> markSyncItemCompleted(String id) async {}
+
+  @override
+  Future<void> updateSyncItemFailure({
+    required String id,
+    required int retryCount,
+    required String lastError,
+  }) async {}
 }
 
 class _NoopTtsService extends TtsVoiceService {
@@ -130,8 +145,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
-    GoogleFonts.config.allowRuntimeFetching = false;
-  });
+      });
 
   testWidgets(
     'Auto Convert on ScanScreen saves verified sample directly into Excel without popup',

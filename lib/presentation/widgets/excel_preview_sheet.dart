@@ -9,8 +9,10 @@ import '../../data/services/excel_automation_service.dart';
 import '../../data/services/excel_service.dart';
 import '../../data/services/google_auth_service.dart';
 import '../providers/app_providers.dart';
+import 'excel_charts_sheet.dart';
 import 'excel_power_sheets.dart';
 import 'google_drive_picker_sheet.dart';
+import 'sheet_copilot_sheet.dart';
 
 /// Opens the system file picker for `.xlsx` / `.csv` without Android MIME-type
 /// filtering bugs, persists the file into app storage, parses it, and gives
@@ -358,7 +360,9 @@ class _ExcelWorkbookEditorSheetState
     required String title,
   }) async {
     final ctrl = TextEditingController(text: currentValue);
-    final updated = await showMobileBottomSheet<String>(
+    String? updated;
+    try {
+      updated = await showMobileBottomSheet<String>(
       context: context,
       builder: (dCtx) => Padding(
         padding: const EdgeInsets.fromLTRB(
@@ -419,6 +423,9 @@ class _ExcelWorkbookEditorSheetState
         ),
       ),
     );
+    } finally {
+      ctrl.dispose();
+    }
     if (updated == null || !mounted) return;
 
     HapticFeedback.lightImpact();
@@ -974,8 +981,43 @@ class _ExcelWorkbookEditorSheetState
                   ),
                   const Divider(height: 18),
                   Text(
-                    'Reports, Merge & Drive',
+                    'Reports, Charts, AI & Drive',
                     style: Theme.of(drawerCtx).textTheme.labelLarge,
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.auto_awesome_rounded),
+                    title: const Text('Ask Sheet AI (Copilot)'),
+                    onTap: () => runTool(drawerCtx, () async {
+                      await showSheetCopilotModal(
+                        parentCtx,
+                        preview: _preview,
+                        onApplyFilter: (q) => setState(() {
+                          _showSearchAndStats = true;
+                          _searchCtrl.text = q;
+                        }),
+                        onApplySort: (col, asc) => setState(() {
+                          _showSearchAndStats = true;
+                          _sortCol = col;
+                          _sortOrder = asc
+                              ? PreviewSortOrder.asc
+                              : PreviewSortOrder.desc;
+                        }),
+                      );
+                      final latest = ref.read(workspaceProvider).excelPreview;
+                      if (mounted && latest != null) {
+                        setState(() => _preview = latest);
+                      }
+                    }),
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.pie_chart_outline_rounded),
+                    title: const Text('Visual Charts (Bar / Line / Pie)'),
+                    onTap: () => runTool(
+                      drawerCtx,
+                      () => showExcelChartsSheet(parentCtx, preview: _preview),
+                    ),
                   ),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
@@ -1180,7 +1222,42 @@ class _ExcelWorkbookEditorSheetState
                   ],
                 ),
               ),
-              if (colCount > 0)
+              if (colCount > 0) ...[
+                IconButton(
+                  tooltip: 'Ask Sheet AI (Copilot)',
+                  onPressed: _isBusy
+                      ? null
+                      : () async {
+                          await showSheetCopilotModal(
+                            context,
+                            preview: _preview,
+                            onApplyFilter: (q) => setState(() {
+                              _showSearchAndStats = true;
+                              _searchCtrl.text = q;
+                            }),
+                            onApplySort: (col, asc) => setState(() {
+                              _showSearchAndStats = true;
+                              _sortCol = col;
+                              _sortOrder = asc
+                                  ? PreviewSortOrder.asc
+                                  : PreviewSortOrder.desc;
+                            }),
+                          );
+                          final latest =
+                              ref.read(workspaceProvider).excelPreview;
+                          if (mounted && latest != null) {
+                            setState(() => _preview = latest);
+                          }
+                        },
+                  icon: const Icon(Icons.auto_awesome_rounded, size: 20),
+                ),
+                IconButton(
+                  tooltip: 'Visual Charts',
+                  onPressed: _isBusy
+                      ? null
+                      : () => showExcelChartsSheet(context, preview: _preview),
+                  icon: const Icon(Icons.bar_chart_rounded, size: 20),
+                ),
                 IconButton(
                   tooltip: _showSearchAndStats
                       ? 'Hide search & totals'
@@ -1195,6 +1272,7 @@ class _ExcelWorkbookEditorSheetState
                     size: 20,
                   ),
                 ),
+              ],
               if (excelSvc.canUndo)
                 IconButton(
                   tooltip: 'Undo last edit',

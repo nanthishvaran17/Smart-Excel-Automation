@@ -50,6 +50,7 @@ class ExcelUndoEntry {
   final int colIndex;
   final String previousValue;
   final String newValue;
+  final List<ExcelUndoEntry> batchCells;
 
   const ExcelUndoEntry({
     required this.filePath,
@@ -58,6 +59,7 @@ class ExcelUndoEntry {
     required this.colIndex,
     required this.previousValue,
     required this.newValue,
+    this.batchCells = const [],
   });
 }
 
@@ -443,6 +445,10 @@ class ExcelService {
         final cellVal = switch (v) {
           IntCellValue() => v,
           DoubleCellValue() => v,
+          BoolCellValue() => v,
+          DateCellValue() => v,
+          DateTimeCellValue() => v,
+          FormulaCellValue() => v,
           _ => TextCellValue(_cellToString(v).trim()),
         };
         dstSheet.updateCell(
@@ -674,7 +680,7 @@ class ExcelService {
       final hasAnyValue = strRow.any((cell) => cell.trim().isNotEmpty);
       if (!hasAnyValue) continue;
       totalDataRows++;
-      if (sampleRows.length < 250) {
+      if (sampleRows.length < 10000) {
         sampleRows.add(strRow);
         sampleRowSheetIndices.add(r);
       }
@@ -821,15 +827,28 @@ class ExcelService {
       await file.writeAsBytes(outBytes, flush: true);
     }
     if (columnValues.isNotEmpty) {
-      final firstEntry = columnValues.entries.first;
+      final batch = columnValues.entries
+          .map(
+            (e) => ExcelUndoEntry(
+              filePath: filePath,
+              sheetName: resolvedSheet,
+              rowIndex: targetRow,
+              colIndex: columnLetterToIndex(e.key),
+              previousValue: '',
+              newValue: e.value,
+            ),
+          )
+          .toList();
+      final firstEntry = batch.first;
       _undoStack.add(
         ExcelUndoEntry(
           filePath: filePath,
           sheetName: resolvedSheet,
           rowIndex: targetRow,
-          colIndex: columnLetterToIndex(firstEntry.key),
+          colIndex: firstEntry.colIndex,
           previousValue: '',
-          newValue: firstEntry.value,
+          newValue: firstEntry.newValue,
+          batchCells: batch.length > 1 ? batch : const [],
         ),
       );
       _redoStack.clear();
@@ -979,6 +998,7 @@ class ExcelService {
         : _guessKeyColumn(headers, dataRows: dataRows);
 
     var written = 0;
+    final batchUndo = <ExcelUndoEntry>[];
     for (final row in tableRows) {
       if (row.every((c) => c.trim().isEmpty)) continue;
       final hasMappedValue = columnMapping.keys.any(
@@ -1009,6 +1029,26 @@ class ExcelService {
         if (cellText.isEmpty) continue;
         final rule = entry.value;
         final colIdx = columnLetterToIndex(rule.excelColumnLetter);
+        final prev = _cellToString(
+          sheet
+              .cell(
+                CellIndex.indexByColumnRow(
+                  columnIndex: colIdx,
+                  rowIndex: targetRow,
+                ),
+              )
+              .value,
+        );
+        batchUndo.add(
+          ExcelUndoEntry(
+            filePath: filePath,
+            sheetName: resolvedSheet,
+            rowIndex: targetRow,
+            colIndex: colIdx,
+            previousValue: prev,
+            newValue: cellText,
+          ),
+        );
         sheet.updateCell(
           CellIndex.indexByColumnRow(columnIndex: colIdx, rowIndex: targetRow),
           _toCellValue(cellText, rule.valueType),
@@ -1025,18 +1065,33 @@ class ExcelService {
     if (outBytes != null) {
       await file.writeAsBytes(outBytes, flush: true);
     }
+    if (batchUndo.isNotEmpty) {
+      _undoStack.add(
+        ExcelUndoEntry(
+          filePath: filePath,
+          sheetName: resolvedSheet,
+          rowIndex: batchUndo.first.rowIndex,
+          colIndex: batchUndo.first.colIndex,
+          previousValue: batchUndo.first.previousValue,
+          newValue: batchUndo.first.newValue,
+          batchCells: batchUndo,
+        ),
+      );
+      _redoStack.clear();
+    }
     return written;
   }
 
   Future<ExcelUndoEntry?> undoLastWrite() async {
     if (_undoStack.isEmpty) return null;
     final entry = _undoStack.removeLast();
-    await _applyRawCell(
+    final cells = entry.batchCells.isNotEmpty ? entry.batchCells : [entry];
+    await _applyRawCellsBatch(
       filePath: entry.filePath,
       sheetName: entry.sheetName,
-      rowIndex: entry.rowIndex,
-      colIndex: entry.colIndex,
-      value: entry.previousValue,
+      cells: cells
+          .map((c) => (row: c.rowIndex, col: c.colIndex, val: c.previousValue))
+          .toList(),
     );
     _redoStack.add(entry);
     return entry;
@@ -1045,15 +1100,53 @@ class ExcelService {
   Future<ExcelUndoEntry?> redoLastWrite() async {
     if (_redoStack.isEmpty) return null;
     final entry = _redoStack.removeLast();
-    await _applyRawCell(
+    final cells = entry.batchCells.isNotEmpty ? entry.batchCells : [entry];
+    await _applyRawCellsBatch(
       filePath: entry.filePath,
       sheetName: entry.sheetName,
-      rowIndex: entry.rowIndex,
-      colIndex: entry.colIndex,
-      value: entry.newValue,
+      cells: cells
+          .map((c) => (row: c.rowIndex, col: c.colIndex, val: c.newValue))
+          .toList(),
     );
     _undoStack.add(entry);
     return entry;
+  }
+
+  Future<void> _applyRawCellsBatch({
+    required String filePath,
+    required String sheetName,
+    required List<({int row, int col, String val})> cells,
+  }) async {
+    final file = File(filePath);
+    if (!await file.exists()) return;
+    final workbook = Excel.decodeBytes(await file.readAsBytes());
+    final resolvedSheet = workbook.tables.containsKey(sheetName)
+        ? sheetName
+        : (workbook.tables.keys.isNotEmpty
+            ? workbook.tables.keys.first
+            : sheetName);
+    final sheet = workbook[resolvedSheet];
+    for (final c in cells) {
+      final inferredType = c.row > 0 && double.tryParse(c.val.trim()) != null
+          ? ColumnValueType.number
+          : ColumnValueType.text;
+      sheet.updateCell(
+        CellIndex.indexByColumnRow(columnIndex: c.col, rowIndex: c.row),
+        _toCellValue(c.val, inferredType),
+      );
+    }
+    final styledRows = sheet.rows
+        .map((row) => row.map((c) => _cellToString(c?.value)).toList())
+        .toList();
+    final headerIdx = styledRows.isEmpty ? 0 : _detectHeaderRowIndex(styledRows);
+    final out = _saveStyledWorkbook(
+      workbook,
+      targetSheetName: resolvedSheet,
+      targetHeaderRowIdx: headerIdx,
+    );
+    if (out != null) {
+      await file.writeAsBytes(out, flush: true);
+    }
   }
 
   /// Directly edits any cell (header or data row) in an `.xlsx` file while
@@ -1147,7 +1240,24 @@ class ExcelService {
     }
   }
 
-  /// Exports scanned results to a clean RFC-4180 CSV file.
+  static String _sanitizeCsvCell(String raw) {
+    final trimmed = raw.trimLeft();
+    if (trimmed.isEmpty) return raw;
+    final first = trimmed[0];
+    final isNumeric = double.tryParse(trimmed) != null;
+    if (!isNumeric &&
+        (first == '=' ||
+            first == '+' ||
+            first == '-' ||
+            first == '@' ||
+            first == '\t' ||
+            first == '\r')) {
+      return "'$raw";
+    }
+    return raw;
+  }
+
+  /// Exports scanned results to a clean RFC-4180 CSV file (with formula-injection guard).
   Future<String> exportResultsToCsv({
     required String sessionTitle,
     required List<ScanResult> results,
@@ -1175,11 +1285,11 @@ class ExcelService {
       ],
       ...results.map(
         (r) => [
-          r.rowKey,
-          r.rowLabel,
-          r.confirmedValue,
+          _sanitizeCsvCell(r.rowKey),
+          _sanitizeCsvCell(r.rowLabel),
+          _sanitizeCsvCell(r.confirmedValue),
           '${(r.overallConfidence * 100).round()}%',
-          r.targetColumn,
+          _sanitizeCsvCell(r.targetColumn),
           r.excelRowIndex ?? '-',
           r.scannedAt.toIso8601String(),
         ],
@@ -1630,26 +1740,37 @@ class ExcelService {
         for (var r = 0; r < srcSheet.rows.length; r++) {
           final row = srcSheet.rows[r];
           for (var c = 0; c < row.length; c++) {
-            final val = row[c]?.value;
+            final srcCell = row[c];
+            final val = srcCell?.value;
             if (val != null) {
               dstSheet.updateCell(
                 CellIndex.indexByColumnRow(columnIndex: c, rowIndex: r),
                 val,
+                cellStyle: srcCell?.cellStyle,
               );
             }
           }
         }
-        final rowsAsText = dstSheet.rows
-            .map((row) => row.map((c) => _cellToString(c?.value)).toList())
-            .toList();
-        final hIdx = name == targetSheetName
-            ? targetHeaderRowIdx
-            : (rowsAsText.isEmpty ? 0 : _detectHeaderRowIndex(rowsAsText));
-        _applyProfessionalSheetStyle(
-          dstSheet,
-          headerRowIdx: hIdx,
-          formatting: formatting,
-        );
+        final isTarget = name == targetSheetName;
+        if (isTarget || formatting != null) {
+          final rowsAsText = dstSheet.rows
+              .map((row) => row.map((c) => _cellToString(c?.value)).toList())
+              .toList();
+          final hIdx = isTarget
+              ? targetHeaderRowIdx
+              : (rowsAsText.isEmpty ? 0 : _detectHeaderRowIndex(rowsAsText));
+          _applyProfessionalSheetStyle(
+            dstSheet,
+            headerRowIdx: hIdx,
+            formatting: formatting,
+          );
+        } else {
+          for (final entry in srcSheet.getColumnWidths.entries) {
+            if (entry.value > 0) {
+              dstSheet.setColumnWidth(entry.key, entry.value);
+            }
+          }
+        }
       }
     }
     return fresh.save();

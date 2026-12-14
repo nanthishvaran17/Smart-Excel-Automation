@@ -1170,6 +1170,171 @@ class TableDetectorService {
     );
   }
 
+  /// Matches only the user-requested [targetHeaders] (e.g. `['Reg No', 'Mark']`)
+  /// from an OCR result, returning `Excel Column Letter -> Extracted Value`.
+  static Map<String, String> extractConfiguredColumnsFromOcr({
+    required OcrRecognitionResult ocr,
+    required List<String> targetHeaders,
+  }) {
+    final cleanedHeaders = [
+      for (final h in targetHeaders)
+        if (h.trim().isNotEmpty) h.trim(),
+    ];
+    if (cleanedHeaders.isEmpty) return const {};
+
+    final kv = ocr.extractedKeyValues;
+    final out = <String, String>{};
+    final usedKvKeys = <String>{};
+
+    bool matchesField(String target, String candidate) {
+      final t = target.toLowerCase().trim();
+      final c = candidate.toLowerCase().trim();
+      if (t == c || c.contains(t) || t.contains(c)) return true;
+      const groups = [
+        ['reg', 'reg no', 'register', 'roll', 'id', 'key', 'code'],
+        ['name', 'student', 'item', 'title', 'person'],
+        ['mark', 'marks', 'score', 'total', 'amount', 'value', 'qty', 'price'],
+        ['phone', 'mobile', 'contact', 'number', 'tel'],
+        ['place', 'city', 'address', 'relation', 'dept', 'section'],
+      ];
+      for (final g in groups) {
+        final tHit = g.any((k) => t.contains(k));
+        final cHit = g.any((k) => c.contains(k));
+        if (tHit && cHit) return true;
+      }
+      return false;
+    }
+
+    for (var i = 0; i < cleanedHeaders.length; i++) {
+      final target = cleanedHeaders[i];
+      String? matchedVal;
+      for (final entry in kv.entries) {
+        if (usedKvKeys.contains(entry.key)) continue;
+        if (matchesField(target, entry.key) && entry.value.trim().isNotEmpty) {
+          matchedVal = OcrService.cleanDigitLookalikes(entry.value.trim());
+          usedKvKeys.add(entry.key);
+          break;
+        }
+      }
+
+      if (matchedVal == null || matchedVal.isEmpty) {
+        final lower = target.toLowerCase();
+        if (lower.contains('reg') ||
+            lower.contains('roll') ||
+            lower.contains('id')) {
+          matchedVal = (ocr.detectedKey?.trim().isNotEmpty == true)
+              ? ocr.detectedKey!.trim()
+              : null;
+        } else if (lower.contains('name') || lower.contains('student')) {
+          matchedVal = (ocr.detectedLabel?.trim().isNotEmpty == true)
+              ? ocr.detectedLabel!.trim()
+              : null;
+        } else if (lower.contains('mark') ||
+            lower.contains('score') ||
+            lower.contains('total') ||
+            lower.contains('amount') ||
+            lower.contains('value')) {
+          final v = OcrService.cleanDigitLookalikes(ocr.filteredValue.trim());
+          matchedVal = v.isNotEmpty ? v : null;
+        } else if (lower.contains('phone') || lower.contains('mobile')) {
+          final phones = OcrService.extractCleanNumbers(ocr.rawText)
+              .where((n) => n.replaceAll('.', '').length >= 8)
+              .toList();
+          if (phones.isNotEmpty) matchedVal = phones.first;
+        }
+      }
+
+      if (matchedVal != null && matchedVal.isNotEmpty) {
+        final colLetter = _colIndexToLetter(i);
+        out[colLetter] = matchedVal;
+      }
+    }
+    return out;
+  }
+
+  /// Filters a multi-column [grid] down to only the user's configured
+  /// [targetHeaders] (preserving order) for fast Staff/Mark auto-storage.
+  static DetectedTableGrid filterGridColumnsForHeaders({
+    required DetectedTableGrid grid,
+    required List<String> targetHeaders,
+  }) {
+    final cleanedTargets = [
+      for (final h in targetHeaders)
+        if (h.trim().isNotEmpty) h.trim(),
+    ];
+    if (cleanedTargets.isEmpty || grid.colCount == 0) return grid;
+
+    final pickedIndices = <int>[];
+    final usedSourceCols = <int>{};
+
+    for (final target in cleanedTargets) {
+      final tLow = target.toLowerCase();
+      var foundIdx = -1;
+      for (var c = 0; c < grid.colCount; c++) {
+        if (usedSourceCols.contains(c)) continue;
+        final srcH = c < grid.detectedHeaders.length
+            ? grid.detectedHeaders[c].toLowerCase().trim()
+            : '';
+        if (srcH.isNotEmpty &&
+            (srcH == tLow ||
+                srcH.contains(tLow) ||
+                tLow.contains(srcH) ||
+                ((tLow.contains('mark') || tLow.contains('score')) &&
+                    (srcH.contains('amount') || srcH.contains('mark'))) ||
+                ((tLow.contains('reg') || tLow.contains('roll')) &&
+                    (srcH.contains('id') || srcH.contains('reg'))))) {
+          foundIdx = c;
+          break;
+        }
+      }
+      if (foundIdx >= 0) {
+        pickedIndices.add(foundIdx);
+        usedSourceCols.add(foundIdx);
+      }
+    }
+
+    if (pickedIndices.isEmpty) return grid;
+
+    final filteredCells = <List<String>>[];
+    final filteredConfs = <List<double>>[];
+    for (var r = 0; r < grid.cells.length; r++) {
+      final row = grid.cells[r];
+      final confRow =
+          r < grid.cellConfidences.length ? grid.cellConfidences[r] : const <double>[];
+      filteredCells.add([
+        for (final c in pickedIndices) c < row.length ? row[c] : '',
+      ]);
+      filteredConfs.add([
+        for (final c in pickedIndices) c < confRow.length ? confRow[c] : 0.9,
+      ]);
+    }
+
+    final resolvedHeaders = [
+      for (var i = 0; i < pickedIndices.length; i++)
+        i < cleanedTargets.length
+            ? cleanedTargets[i]
+            : (pickedIndices[i] < grid.detectedHeaders.length
+                ? grid.detectedHeaders[pickedIndices[i]]
+                : 'Col ${i + 1}'),
+    ];
+
+    return grid.copyWith(
+      cells: filteredCells,
+      cellConfidences: filteredConfs,
+      detectedHeaders: resolvedHeaders,
+    );
+  }
+
+  static String _colIndexToLetter(int index) {
+    var n = index;
+    var result = '';
+    while (n >= 0) {
+      result = String.fromCharCode((n % 26) + 65) + result;
+      n = (n ~/ 26) - 1;
+    }
+    return result;
+  }
+
   /// Provides a clean editable general table sample for quick testing.
   static DetectedTableGrid defaultSampleGrid() {
     return const DetectedTableGrid(

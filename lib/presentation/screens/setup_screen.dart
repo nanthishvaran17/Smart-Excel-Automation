@@ -292,7 +292,8 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
     bool allowOfflineMirror = false;
     bool isBusy = false;
 
-    await showMobileBottomSheet<void>(
+    try {
+      await showMobileBottomSheet<void>(
       context: context,
       isDismissible: false,
       enableDrag: false,
@@ -377,6 +378,11 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
               setDialogState(() {
                 isBusy = false;
                 errorMsg = e.message;
+              });
+            } catch (e) {
+              setDialogState(() {
+                isBusy = false;
+                errorMsg = 'Could not link offline mirror: $e';
               });
             }
           }
@@ -592,6 +598,13 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
         },
       ),
     );
+    } finally {
+      emailCtrl.dispose();
+      urlCtrl.dispose();
+      tabCtrl.dispose();
+      tokenCtrl.dispose();
+      webhookCtrl.dispose();
+    }
   }
 
   Future<void> _createNewSheetDialog() async {
@@ -638,51 +651,56 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
     final ctrl = TextEditingController(
       text: 'Scan Box Col $_selectedColumn',
     );
-    final name = await showMobileBottomSheet<String>(
-      context: context,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppTheme.s16,
-          AppTheme.s8,
-          AppTheme.s16,
-          AppTheme.s24,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Save Area & Column Template',
-              style: Theme.of(ctx).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: ctrl,
-              autofocus: true,
-              decoration: const InputDecoration(labelText: 'Template Name'),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('Cancel'),
+    String? name;
+    try {
+      name = await showMobileBottomSheet<String>(
+        context: context,
+        builder: (ctx) => Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s8,
+            AppTheme.s16,
+            AppTheme.s24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Save Area & Column Template',
+                style: Theme.of(ctx).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: ctrl,
+                autofocus: true,
+                decoration: const InputDecoration(labelText: 'Template Name'),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Cancel'),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton(
-                    onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-                    child: const Text('Save'),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+                      child: const Text('Save'),
+                    ),
                   ),
-                ),
-              ],
-            ),
-          ],
+                ],
+              ),
+            ],
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      ctrl.dispose();
+    }
     if (name != null && name.isNotEmpty) {
       await ref.read(workspaceProvider.notifier).saveAreaTemplate(
             name: name,

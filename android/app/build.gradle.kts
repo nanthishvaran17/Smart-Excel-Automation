@@ -31,8 +31,8 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         multiDexEnabled = true
-        // Strip 80+ unused Play Services / AndroidX locale resources from APK
-        resourceConfigurations += listOf("en", "ta")
+        // Include supported global languages while stripping unused Play Services locales
+        resourceConfigurations += listOf("en", "ta", "hi", "es", "ar", "fr")
     }
 
     signingConfigs {

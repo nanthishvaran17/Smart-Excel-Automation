@@ -27,6 +27,24 @@ import '../widgets/scan_to_sheet_popup.dart';
 import 'setup_screen.dart';
 import 'template_designer_screen.dart';
 
+class _AutoBatchConfig {
+  final List<String> headers;
+  final bool matchByKey;
+  final int savedCount;
+
+  const _AutoBatchConfig({
+    required this.headers,
+    this.matchByKey = true,
+    this.savedCount = 0,
+  });
+
+  _AutoBatchConfig copyWith({int? savedCount}) => _AutoBatchConfig(
+        headers: headers,
+        matchByKey: matchByKey,
+        savedCount: savedCount ?? this.savedCount,
+      );
+}
+
 class _QueuedBatchScan {
   String rowKey;
   String rowLabel;
@@ -78,6 +96,8 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
   Offset? _focusPointNormalized;
   Timer? _focusIndicatorTimer;
   Timer? _autoCaptureTimer;
+  _AutoBatchConfig? _autoBatchConfig;
+  String? _batchProgressLabel;
   final List<_QueuedBatchScan> _batchQueue = [];
 
   @override
@@ -91,7 +111,9 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
       _autoStatusMessage = 'Auto Convert ON • Align inside frame';
       _startAutoCaptureTimer();
     }
-    _initCamera();
+    if (!ref.read(authProvider).isAppLocked) {
+      _initCamera();
+    }
   }
 
   @override
@@ -117,7 +139,9 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         if (mounted) setState(() {});
       }
     } else if (state == AppLifecycleState.resumed) {
-      if (_cameraController == null && !_isProcessing) {
+      if (!ref.read(authProvider).isAppLocked &&
+          _cameraController == null &&
+          !_isProcessing) {
         _initCamera();
       }
       if (_autoCapture) {
@@ -127,6 +151,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
   }
 
   Future<void> _initCamera() async {
+    if (ref.read(authProvider).isAppLocked) return;
     if (mounted) setState(() => _cameraInitializing = true);
     final perm =
         await ref.read(permissionServiceProvider).ensureCameraPermission();
@@ -187,6 +212,14 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
   }
 
   Future<void> _toggleFlash() async {
+    if (!_cameraReady || _cameraController == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Camera is not active for flash.')),
+        );
+      }
+      return;
+    }
     HapticFeedback.selectionClick();
     final next = !_flashOn;
     setState(() => _flashOn = next);
@@ -291,8 +324,10 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     final mode = session.mode;
     final user = ref.read(authProvider).user;
     final settings = ref.read(appSettingsProvider);
-    final autoSaveMode =
-        fromAutoCapture || (_autoCapture && isSample) || settings.skipPopupQuickConvert;
+    final autoSaveMode = fromAutoCapture ||
+        (_autoCapture && isSample) ||
+        settings.skipPopupQuickConvert ||
+        _autoBatchConfig != null;
 
     try {
       if (autoSaveMode && !ws.canEditFor(user)) {
@@ -334,13 +369,16 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         return;
       }
 
-      final processed =
+      final useFastProcessing =
+          fromUploadedImage || mode != ScanMode.singleValue;
+      var processed =
           await ref.read(imageProcessingServiceProvider).processForOcr(
                 sourceBytes: rawBytes,
                 selectedArea: ws.selectedArea,
                 autoFixLowLight: settings.autoFixLowLight,
                 autoSharpen: true,
                 autoDeskew: true,
+                fastMode: useFastProcessing,
               );
       final numbersOnlyMode =
           _numbersOnlyMode || session.valueType == ColumnValueType.number;
@@ -374,7 +412,6 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             final detector = ref.read(tableDetectorServiceProvider);
             final croppedOrRaw =
                 fromUploadedImage ? rawBytes : processed.croppedRegionBytes;
-            final paperNormalized = processed.bestOcrBytes;
 
             Future<DetectedTableGrid?> extractPass(Uint8List imgBytes) async {
               try {
@@ -390,31 +427,65 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               }
             }
 
-            // Dual-pass OCR: compare cropped upright frame vs shadow-whitened paper image
-            // and keep whichever produces cleaner numbers and fewer garbled characters.
+            // Fast single pass first; only run heavy shadow-whitening fallback if sparse/unclear.
             var grid1 = await extractPass(croppedOrRaw);
             if (grid1 == null && croppedOrRaw != rawBytes) {
               grid1 = await extractPass(rawBytes);
             }
-            final grid2 = await extractPass(paperNormalized);
 
-            if (grid1 != null && grid2 != null) {
-              final s1 = TableDetectorService.scoreTableGridQuality(grid1);
-              final s2 = TableDetectorService.scoreTableGridQuality(grid2);
-              finalGrid = s2 >= s1 ? grid2 : grid1;
-            } else if (grid2 != null) {
-              finalGrid = grid2;
-            } else if (grid1 != null) {
+            final pass1Good = grid1 != null &&
+                TableDetectorService.isCoherentTableGrid(grid1) &&
+                grid1.cells.length >= 2 &&
+                !TableDetectorService.isLikelyGarbledOrSparseOcr(grid1);
+
+            if (pass1Good) {
               finalGrid = grid1;
             } else {
-              final fallbackGrid = await detector.detectTableGridWithOcr(
-                rawBytes,
-                ocrElements: const [],
-              );
-              finalGrid = fallbackGrid;
+              if (processed.ocrPaperBytes == null) {
+                processed = await ref
+                    .read(imageProcessingServiceProvider)
+                    .processForOcr(
+                      sourceBytes: rawBytes,
+                      selectedArea: ws.selectedArea,
+                      autoFixLowLight: settings.autoFixLowLight,
+                      autoSharpen: true,
+                      autoDeskew: true,
+                      fastMode: false,
+                    );
+              }
+              final paperNormalized = processed.bestOcrBytes;
+              final grid2 = await extractPass(paperNormalized);
+
+              if (grid1 != null && grid2 != null) {
+                final s1 = TableDetectorService.scoreTableGridQuality(grid1);
+                final s2 = TableDetectorService.scoreTableGridQuality(grid2);
+                finalGrid = s2 >= s1 ? grid2 : grid1;
+              } else if (grid2 != null) {
+                finalGrid = grid2;
+              } else if (grid1 != null) {
+                finalGrid = grid1;
+              } else {
+                finalGrid = await detector.detectTableGridWithOcr(
+                  rawBytes,
+                  ocrElements: const [],
+                );
+              }
             }
 
             if (!TableDetectorService.isCoherentTableGrid(finalGrid)) {
+              if (processed.ocrPaperBytes == null) {
+                processed = await ref
+                    .read(imageProcessingServiceProvider)
+                    .processForOcr(
+                      sourceBytes: rawBytes,
+                      selectedArea: ws.selectedArea,
+                      autoFixLowLight: settings.autoFixLowLight,
+                      autoSharpen: true,
+                      autoDeskew: true,
+                      fastMode: false,
+                    );
+              }
+              final paperNormalized = processed.bestOcrBytes;
               OcrRecognitionResult? fallbackOcr;
               try {
                 fallbackOcr = await ocrSvc.recognizeFromBytes(
@@ -476,6 +547,12 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         }
 
         if (autoSaveMode && _canAutoSaveTableGrid(finalGrid)) {
+          if (_autoBatchConfig != null) {
+            finalGrid = TableDetectorService.filterGridColumnsForHeaders(
+              grid: finalGrid,
+              targetHeaders: _autoBatchConfig!.headers,
+            );
+          }
           final tableSig = finalGrid.cells.map((r) => r.join('|')).join('\n');
           if (tableSig == _lastAutoTableSignature && fromAutoCapture) {
             if (mounted) {
@@ -502,20 +579,28 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               .saveTableGridToExcel(
                 grid: finalGrid,
                 columnMapping: mapping,
+                keyColIndex:
+                    (_autoBatchConfig?.matchByKey ?? false) ? 0 : null,
+                matchExistingByKey: _autoBatchConfig?.matchByKey ?? false,
               );
           _lastAutoTableSignature = tableSig;
           HapticFeedback.heavyImpact();
           if (mounted) {
             setState(() {
+              if (_autoBatchConfig != null) {
+                _autoBatchConfig = _autoBatchConfig!.copyWith(
+                  savedCount: _autoBatchConfig!.savedCount + written,
+                );
+              }
               _autoStatusIsSuccess = true;
               _autoStatusMessage =
-                  'Converted $written rows to ${session.sheetName} ✓';
+                  'Saved $written rows to ${session.sheetName} ✓';
             });
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 duration: const Duration(seconds: 2),
                 backgroundColor: AppTheme.accent,
-                content: Text('Converted $written rows straight to sheet!'),
+                content: Text('Saved $written rows straight to Excel!'),
               ),
             );
           }
@@ -581,22 +666,40 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             ocrCorrections: corrections,
             knownKeys: knownKeys,
           );
-          try {
-            final paperOcr = await ocrSvc.recognizeFromBytes(
-              imageBytes: processed.bestOcrBytes,
-              valueType: effectiveType,
-              ocrCorrections: corrections,
-              knownKeys: knownKeys,
-            );
-            final nums1 = OcrService.extractCleanNumbers(firstOcr.rawText).length;
-            final nums2 =
-                OcrService.extractCleanNumbers(paperOcr.rawText).length;
-            if (nums2 > nums1 ||
-                (firstOcr.filteredValue.trim().isEmpty &&
-                    paperOcr.filteredValue.trim().isNotEmpty)) {
-              firstOcr = paperOcr;
+          if (!(fromUploadedImage &&
+              firstOcr.filteredValue.trim().isNotEmpty &&
+              firstOcr.rawText.trim().isNotEmpty)) {
+            if (processed.ocrPaperBytes == null &&
+                (firstOcr.filteredValue.trim().isEmpty ||
+                    firstOcr.rawText.trim().isEmpty)) {
+              processed = await ref
+                  .read(imageProcessingServiceProvider)
+                  .processForOcr(
+                    sourceBytes: rawBytes,
+                    selectedArea: ws.selectedArea,
+                    autoFixLowLight: settings.autoFixLowLight,
+                    autoSharpen: true,
+                    autoDeskew: true,
+                    fastMode: false,
+                  );
             }
-          } catch (_) {}
+            try {
+              final paperOcr = await ocrSvc.recognizeFromBytes(
+                imageBytes: processed.bestOcrBytes,
+                valueType: effectiveType,
+                ocrCorrections: corrections,
+                knownKeys: knownKeys,
+              );
+              final nums1 = OcrService.extractCleanNumbers(firstOcr.rawText).length;
+              final nums2 =
+                  OcrService.extractCleanNumbers(paperOcr.rawText).length;
+              if (nums2 > nums1 ||
+                  (firstOcr.filteredValue.trim().isEmpty &&
+                      paperOcr.filteredValue.trim().isNotEmpty)) {
+                firstOcr = paperOcr;
+              }
+            } catch (_) {}
+          }
           if (firstOcr.filteredValue.isEmpty && firstOcr.rawText.isEmpty) {
             final fallbackBytes = primaryOcrBytes == rawBytes
                 ? processed.enhancedBytes
@@ -647,10 +750,79 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
       setState(() => _isProcessing = false);
 
       if (autoSaveMode && !_rapidBatchMode) {
+        if (_autoBatchConfig != null) {
+          final cfg = _autoBatchConfig!;
+          final mapped = TableDetectorService.extractConfiguredColumnsFromOcr(
+            ocr: ocr,
+            targetHeaders: cfg.headers,
+          );
+          if (mapped.isNotEmpty) {
+            final headerMap = <String, String>{
+              for (var i = 0; i < cfg.headers.length; i++)
+                ExcelService.indexToColumnLetter(i): cfg.headers[i],
+            };
+            final colTypes = <String, ColumnValueType>{
+              for (final e in mapped.entries)
+                e.key: double.tryParse(e.value) != null
+                    ? ColumnValueType.number
+                    : ColumnValueType.text,
+            };
+            final summaryText = mapped.values.join(' → ');
+            final saved =
+                await ref.read(workspaceProvider.notifier).convertScanToSheet(
+                      rowKey: mapped['A'] ?? rowKey,
+                      rowLabel: cfg.headers.length > 2
+                          ? (mapped['B'] ?? rowLabel)
+                          : rowLabel,
+                      rawOcrText: ocr.rawText,
+                      confirmedValue: mapped.values.last,
+                      digitConfidences: ocr.digitConfidences,
+                      overallConfidence: ocr.overallConfidence,
+                      croppedProofBytes: proofBytes,
+                      barcodeValue: barcode,
+                      multiColumnValues: mapped,
+                      multiColumnHeaders: headerMap,
+                      multiColumnTypes: colTypes,
+                      matchByKey: cfg.matchByKey,
+                    );
+            HapticFeedback.heavyImpact();
+            if (mounted) {
+              setState(() {
+                _autoBatchConfig =
+                    cfg.copyWith(savedCount: cfg.savedCount + 1);
+                _autoStatusIsSuccess = true;
+                _autoStatusMessage = 'Saved $summaryText ✓';
+              });
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  behavior: SnackBarBehavior.floating,
+                  margin: const EdgeInsets.fromLTRB(16, 0, 16, 102),
+                  duration: const Duration(seconds: 2),
+                  backgroundColor: AppTheme.accent,
+                  content: Text(
+                    'Saved #${_autoBatchConfig!.savedCount}: $summaryText',
+                  ),
+                  action: SnackBarAction(
+                    label: 'Undo',
+                    textColor: Colors.white,
+                    onPressed: () {
+                      ref
+                          .read(workspaceProvider.notifier)
+                          .deleteResultAndUndo(saved);
+                    },
+                  ),
+                ),
+              );
+            }
+            return;
+          }
+        }
+
         final validationOutcome =
             ref.read(validationEngineProvider).validateValue(
                   rawValue: ocr.filteredValue,
                   valueType: session.valueType,
+                  alreadyScannedKeys: knownKeys,
                 );
         final sig = '${rowKey.toUpperCase()}|${validationOutcome.normalizedValue}';
 
@@ -873,7 +1045,40 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
   Future<void> _pickFromGallery() async {
     _isOverlayOpen = true;
     try {
-      final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
+      final picker = ImagePicker();
+      if (_autoBatchConfig != null) {
+        final pickedList = await picker.pickMultiImage(
+          maxWidth: 1800,
+          maxHeight: 1800,
+          imageQuality: 92,
+        );
+        if (pickedList.isEmpty) return;
+        for (var i = 0; i < pickedList.length; i++) {
+          if (!mounted) break;
+          setState(() {
+            _batchProgressLabel =
+                'Saving photo ${i + 1} of ${pickedList.length}...';
+          });
+          final bytes = await pickedList[i].readAsBytes();
+          if (bytes.isEmpty) continue;
+          await _captureAndProcess(
+            overrideBytes: bytes,
+            fromAutoCapture: false,
+            fromUploadedImage: true,
+          );
+        }
+        if (mounted) {
+          setState(() => _batchProgressLabel = null);
+        }
+        return;
+      }
+
+      final picked = await picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1800,
+        maxHeight: 1800,
+        imageQuality: 92,
+      );
       if (picked == null) return;
       final bytes = await picked.readAsBytes();
       if (bytes.isEmpty) {
@@ -1097,6 +1302,178 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     }
   }
 
+  Future<void> _showAutoBatchSetupSheet() async {
+    _isOverlayOpen = true;
+    final ws = ref.read(workspaceProvider);
+    final existingHeaders =
+        ws.excelPreview?.headers.where((h) => h.trim().isNotEmpty).toList() ??
+            const <String>[];
+    final initialCols = _autoBatchConfig?.headers.join(', ') ??
+        (existingHeaders.isNotEmpty
+            ? existingHeaders.join(', ')
+            : 'Reg No, Mark');
+    final colsCtrl = TextEditingController(text: initialCols);
+    var matchByKey = _autoBatchConfig?.matchByKey ?? true;
+
+    try {
+      await showMobileBottomSheet<void>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final presets = <({String label, String cols})>[
+              (label: 'Marks (Reg + Mark)', cols: 'Reg No, Mark'),
+              (label: 'Full Marks (Reg + Name + Mark)', cols: 'Reg No, Name, Mark'),
+              (label: 'Phone Book (Name + Phone)', cols: 'Name, Phone Number'),
+              (label: 'Bills (Item + Amount)', cols: 'Item, Amount'),
+            ];
+            return SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                AppTheme.s16,
+                AppTheme.s8,
+                AppTheme.s16,
+                MediaQuery.viewInsetsOf(ctx).bottom + AppTheme.s24,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.bolt_rounded,
+                        color: AppTheme.accent,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Auto-Save Batch Setup',
+                          style: Theme.of(ctx).textTheme.titleLarge,
+                        ),
+                      ),
+                      if (_autoBatchConfig != null)
+                        TextButton(
+                          onPressed: () {
+                            setState(() => _autoBatchConfig = null);
+                            Navigator.pop(ctx);
+                          },
+                          child: const Text('Turn Off'),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Pick the columns you want ONCE, then scan or upload multiple photos non-stop — every mark saves directly into Excel with zero popups.',
+                    style: Theme.of(ctx).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Quick Presets',
+                    style: Theme.of(ctx).textTheme.labelMedium,
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: presets
+                        .map(
+                          (p) => ActionChip(
+                            label: Text(p.label),
+                            onPressed: () =>
+                                setSheetState(() => colsCtrl.text = p.cols),
+                          ),
+                        )
+                        .toList(),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: colsCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Columns to Extract (comma separated)',
+                      hintText: 'e.g. Reg No, Mark',
+                      prefixIcon: Icon(Icons.view_column_rounded),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Update row if Reg No / ID matches'),
+                    subtitle: const Text('Avoids duplicate student rows'),
+                    value: matchByKey,
+                    onChanged: (v) => setSheetState(() => matchByKey = v),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          final preview = await showCreateNewSheetBottomSheet(
+                            context,
+                            ref,
+                          );
+                          if (preview != null && ctx.mounted) {
+                            setSheetState(() {});
+                          }
+                        },
+                        icon: const Icon(Icons.add_rounded, size: 18),
+                        label: const Text('New Excel'),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppTheme.accent,
+                            foregroundColor: Colors.white,
+                          ),
+                          onPressed: () {
+                            final headers = colsCtrl.text
+                                .split(',')
+                                .map((e) => e.trim())
+                                .where((e) => e.isNotEmpty)
+                                .toList();
+                            if (headers.isEmpty) return;
+                            setState(() {
+                              _autoBatchConfig = _AutoBatchConfig(
+                                headers: headers,
+                                matchByKey: matchByKey,
+                              );
+                            });
+                            Navigator.pop(ctx);
+                          },
+                          icon: const Icon(Icons.play_arrow_rounded),
+                          label: const Text('Start Auto-Saving'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_autoBatchConfig != null && ws.excelPreview != null) ...[
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.tonalIcon(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          showExcelWorkbookPreviewSheet(
+                            context,
+                            ws.excelPreview!,
+                          );
+                        },
+                        icon: const Icon(Icons.table_view_rounded, size: 18),
+                        label: const Text('View Saved Excel'),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          },
+        ),
+      );
+    } finally {
+      colsCtrl.dispose();
+      _isOverlayOpen = false;
+    }
+  }
+
   Future<void> _openQuickSheetPicker() async {
     _isOverlayOpen = true;
     try {
@@ -1252,8 +1629,15 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                   onTap: () {
                     final activePreview = ref.read(workspaceProvider).excelPreview;
                     Navigator.pop(ctx);
-                    if (activePreview != null && mounted) {
+                    if (!mounted) return;
+                    if (activePreview != null) {
                       showVoiceToRowSheet(context, ref, activePreview);
+                    } else {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Open or create an Excel sheet first for voice entry.'),
+                        ),
+                      );
                     }
                   },
                 ),
@@ -1659,6 +2043,66 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                     ),
                   ),
                 ),
+              )
+            else
+              Positioned(
+                left: 14,
+                right: 14,
+                top: 62,
+                child: Center(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: _showAutoBatchSetupSheet,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: (_autoBatchConfig != null
+                                ? AppTheme.accent
+                                : Colors.black87)
+                            .withValues(alpha: 0.85),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: _autoBatchConfig != null
+                              ? Colors.white70
+                              : Colors.white24,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _autoBatchConfig != null
+                                ? Icons.bolt_rounded
+                                : Icons.playlist_add_check_rounded,
+                            size: 15,
+                            color: _autoBatchConfig != null
+                                ? Colors.white
+                                : AppTheme.accent,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              _batchProgressLabel ??
+                                  (_autoBatchConfig != null
+                                      ? 'Auto-Save ON: ${_autoBatchConfig!.headers.join(', ')} (${_autoBatchConfig!.savedCount} saved)'
+                                      : 'Batch Auto-Save (Set Columns Once)'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               ),
 
             if (_batchQueue.isNotEmpty)
@@ -1690,10 +2134,10 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                       color: Colors.black.withValues(alpha: 0.78),
                       borderRadius: BorderRadius.circular(18),
                     ),
-                    child: const Row(
+                    child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        SizedBox(
+                        const SizedBox(
                           width: 14,
                           height: 14,
                           child: CircularProgressIndicator(
@@ -1701,13 +2145,13 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                             color: AppTheme.accent,
                           ),
                         ),
-                        SizedBox(width: 8),
+                        const SizedBox(width: 8),
                         Flexible(
                           child: Text(
-                            'Reading & converting scan...',
+                            _batchProgressLabel ?? 'Reading & saving...',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
+                            style: const TextStyle(
                               color: Colors.white,
                               fontSize: 12.5,
                               fontWeight: FontWeight.w600,

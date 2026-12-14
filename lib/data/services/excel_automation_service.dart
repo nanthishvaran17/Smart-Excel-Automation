@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:excel/excel.dart';
@@ -357,8 +356,9 @@ class ExcelAutomationService {
   void _rewriteSheetRows(
     Excel workbook,
     String sheetName,
-    List<List<String>> rows,
-  ) {
+    List<List<String>> rows, {
+    int headerRowIdx = 0,
+  }) {
     // excel v4 ignores delete() when sheetName is the default sheet or only sheet,
     // so create a clean temporary sheet, swap names if needed, then delete the old one.
     final tmpName = '__rewrite_tmp_${sheetName.hashCode.abs()}';
@@ -369,7 +369,9 @@ class ExcelAutomationService {
     for (var r = 0; r < rows.length; r++) {
       for (var c = 0; c < rows[r].length; c++) {
         final raw = rows[r][c];
-        final type = (r > 0 && !raw.trim().startsWith('=') && tryParseFlexibleNumber(raw) != null)
+        final type = (r > headerRowIdx &&
+                !raw.trim().startsWith('=') &&
+                tryParseFlexibleNumber(raw) != null)
             ? ColumnValueType.number
             : ColumnValueType.text;
         fresh.updateCell(
@@ -713,11 +715,14 @@ class ExcelAutomationService {
       sheetName: sheetName,
       transform: (book, resolvedSheet, sheet, headerIdx) {
         final rows = _sheetToTextMatrix(sheet);
+        final hasExistingTotal =
+            rows.length > headerIdx + 1 && _isSummaryTotalRow(rows.last);
         final firstDataOneBased = headerIdx + 2; // 1-based Excel row index
-        final lastDataRowZeroBased = rows.length - 1;
+        final lastDataRowZeroBased =
+            hasExistingTotal ? rows.length - 2 : rows.length - 1;
         if (lastDataRowZeroBased <= headerIdx) return;
 
-        final targetRow = rows.length;
+        final targetRow = hasExistingTotal ? rows.length - 1 : rows.length;
         final label = rowLabel ?? kind.excelFunction;
         sheet.updateCell(
           CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: targetRow),
@@ -934,14 +939,16 @@ class ExcelAutomationService {
   String? _tryNormalizeIsoDate(String raw) {
     final m = RegExp(r'^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})$').firstMatch(raw);
     if (m == null) return null;
-    final p1 = int.parse(m.group(1)!);
-    final p2 = int.parse(m.group(2)!);
+    final day = int.parse(m.group(1)!);
+    final month = int.parse(m.group(2)!);
     var year = int.parse(m.group(3)!);
     if (year < 100) year += 2000;
-    if (p1 > 31 || p2 > 12 || p2 == 0 || p1 == 0) return null;
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    final dt = DateTime(year, month, day);
+    if (dt.year != year || dt.month != month || dt.day != day) return null;
     return '${year.toString().padLeft(4, '0')}-'
-        '${p2.toString().padLeft(2, '0')}-'
-        '${p1.toString().padLeft(2, '0')}';
+        '${month.toString().padLeft(2, '0')}-'
+        '${day.toString().padLeft(2, '0')}';
   }
 
   String _toTitleCase(String input) {
@@ -1522,41 +1529,48 @@ class ExcelAutomationService {
     required PivotSummaryResult summary,
     String tabName = 'Pivot_Summary',
   }) async {
-    await _mutateWorkbook(
-      filePath: filePath,
-      sheetName: tabName,
-      transform: (book, _, __, ___) {
-        final rows = <List<String>>[
-          [
-            summary.groupHeader,
-            'Count',
-            'Total (${summary.valueHeader})',
-            'Average',
-            'Min',
-            'Max',
-          ],
-          ...summary.buckets.map(
-            (b) => [
-              b.category,
-              '${b.rowCount}',
-              formatCompactNumber(b.sum),
-              formatCompactNumber(b.average),
-              formatCompactNumber(b.min),
-              formatCompactNumber(b.max),
-            ],
-          ),
-          [
-            'GRAND TOTAL',
-            '${summary.totalRows}',
-            formatCompactNumber(summary.grandTotal),
-            '',
-            '',
-            '',
-          ],
-        ];
-        _rewriteSheetRows(book, tabName, rows);
-      },
+    final file = File(filePath);
+    if (!await file.exists()) {
+      throw FileSystemException('Workbook file not found', filePath);
+    }
+    final workbook = Excel.decodeBytes(await file.readAsBytes());
+    final rows = <List<String>>[
+      [
+        summary.groupHeader,
+        'Count',
+        'Total (${summary.valueHeader})',
+        'Average',
+        'Min',
+        'Max',
+      ],
+      ...summary.buckets.map(
+        (b) => [
+          b.category,
+          '${b.rowCount}',
+          formatCompactNumber(b.sum),
+          formatCompactNumber(b.average),
+          formatCompactNumber(b.min),
+          formatCompactNumber(b.max),
+        ],
+      ),
+      [
+        'GRAND TOTAL',
+        '${summary.totalRows}',
+        formatCompactNumber(summary.grandTotal),
+        '',
+        '',
+        '',
+      ],
+    ];
+    _rewriteSheetRows(workbook, tabName, rows);
+    final outBytes = _excelService.saveStyledWorkbook(
+      workbook,
+      targetSheetName: tabName,
+      targetHeaderRowIdx: 0,
     );
+    if (outBytes != null) {
+      await file.writeAsBytes(outBytes, flush: true);
+    }
     return _excelService.inspectWorkbook(filePath, preferredSheet: tabName);
   }
 
@@ -1662,30 +1676,6 @@ class ExcelAutomationService {
       initialRows: rows,
       overrideDirectory: exportDir,
     );
-  }
-
-  Future<String> saveMergedMasterJsonBackup({
-    required ExcelWorkbookPreview preview,
-  }) async {
-    final dir = await _documentsDirectoryProvider();
-    final exportDir = Directory(p.join(dir.path, 'exports'));
-    if (!await exportDir.exists()) {
-      await exportDir.create(recursive: true);
-    }
-    final path = p.join(
-      exportDir.path,
-      '${ExcelService.cleanDisplayTitle(preview.fileName)}_${DateTime.now().millisecondsSinceEpoch}.json',
-    );
-    await File(path).writeAsString(
-      jsonEncode({
-        'file': preview.fileName,
-        'sheet': preview.activeSheet,
-        'headers': preview.headers,
-        'rows': preview.sampleRows,
-      }),
-      flush: true,
-    );
-    return path;
   }
 
   // ---------------------------------------------------------------------------

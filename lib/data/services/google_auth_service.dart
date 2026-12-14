@@ -451,7 +451,10 @@ class GoogleAuthService {
           "or name contains '.xlsx' "
           "or name contains '.csv')",
     ];
-    final cleanQ = searchQuery?.trim().replaceAll("'", "\\'");
+    final cleanQ = searchQuery
+        ?.trim()
+        .replaceAll('\\', '\\\\')
+        .replaceAll("'", "\\'");
     if (cleanQ != null && cleanQ.isNotEmpty) {
       filterParts.add("name contains '$cleanQ'");
     }
@@ -566,10 +569,14 @@ class GoogleAuthService {
           );
         }
         final builder = BytesBuilder(copy: false);
-        await for (final chunk in res) {
+        await for (final chunk in res.timeout(const Duration(seconds: 25))) {
           builder.add(chunk);
         }
         return builder.takeBytes();
+      } on SocketException {
+        throw const GoogleAuthException(
+          'No internet connection to download from Google Drive.',
+        );
       } finally {
         client.close();
       }
@@ -633,6 +640,15 @@ class GoogleAuthService {
             final parsed = jsonDecode(body) as Map<String, dynamic>;
             return (parsed['id'] as String?) ?? existingDriveFileId;
           }
+          if (res.statusCode == 401 || res.statusCode == 403) {
+            throw const GoogleAuthException(
+              'Google Drive update authorization denied. Tap "Grant Drive Access" and try again.',
+              requiresScopeAuthorization: true,
+            );
+          }
+          throw GoogleAuthException(
+            'Google Drive file update failed (HTTP ${res.statusCode}).',
+          );
         }
 
         final boundary = 'sms_xlsx_${DateTime.now().millisecondsSinceEpoch}';
@@ -706,6 +722,10 @@ class GoogleAuthService {
         }
         final parsed = jsonDecode(body) as Map<String, dynamic>;
         return (parsed['id'] as String?) ?? fileName;
+      } on SocketException {
+        throw const GoogleAuthException(
+          'No internet connection to upload workbook to Google Drive.',
+        );
       } finally {
         client.close();
       }

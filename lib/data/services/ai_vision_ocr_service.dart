@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
@@ -18,25 +19,78 @@ class AiVisionException implements Exception {
   String toString() => message;
 }
 
-/// Cloud AI Vision OCR & Smart Column/Relation Predictor (Gemini 2.5 Flash or
-/// OpenAI Vision) for 99–100% accurate handwritten Tamil, multilingual text,
-/// phone numbers, receipts, and notebook lists into structured Excel columns.
+class AiQuotaStatus {
+  final int dailyLimit;
+  final int usedToday;
+  final String dateKey;
+  final bool isProUnlocked;
+
+  const AiQuotaStatus({
+    this.dailyLimit = 10,
+    this.usedToday = 0,
+    required this.dateKey,
+    this.isProUnlocked = false,
+  });
+
+  int get remainingFree =>
+      isProUnlocked ? 999 : (dailyLimit - usedToday).clamp(0, dailyLimit);
+
+  bool get canUseManagedAi => isProUnlocked || usedToday < dailyLimit;
+
+  Map<String, dynamic> toJson() => {
+        'dailyLimit': dailyLimit,
+        'usedToday': usedToday,
+        'dateKey': dateKey,
+        'isProUnlocked': isProUnlocked,
+      };
+
+  factory AiQuotaStatus.fromJson(Map<String, dynamic> json, String todayKey) {
+    final storedDate = json['dateKey'] as String? ?? '';
+    final sameDay = storedDate == todayKey;
+    return AiQuotaStatus(
+      dailyLimit: (json['dailyLimit'] as num?)?.toInt() ?? 10,
+      usedToday: sameDay ? ((json['usedToday'] as num?)?.toInt() ?? 0) : 0,
+      dateKey: todayKey,
+      isProUnlocked: json['isProUnlocked'] as bool? ?? false,
+    );
+  }
+}
+
+/// Cloud AI Vision OCR & Smart Column/Relation Predictor supporting:
+/// 1. Zero-config Managed Cloud AI Proxy (`AI_PROXY_URL`, with 10 free scans/day)
+/// 2. User BYOK Gemini (`x-goog-api-key` header) or OpenAI (`gpt-4o-mini`)
+/// for handwritten Tamil, multilingual text, phone numbers, receipts & tables.
 class AiVisionOcrService {
   static const String _envGeminiKey = String.fromEnvironment(
     'GEMINI_API_KEY',
+    defaultValue: '',
+  );
+  static const String _envManagedProxyUrl = String.fromEnvironment(
+    'AI_PROXY_URL',
     defaultValue: '',
   );
 
   final AuthSecurityService _security;
   final HttpClient Function() _httpClientFactory;
   final Uri? _geminiBaseUriOverride;
+  final Uri? _managedProxyUriOverride;
 
   AiVisionOcrService(
     this._security, {
     HttpClient Function()? httpClientFactory,
     Uri? geminiBaseUriOverride,
+    Uri? managedProxyUriOverride,
   })  : _httpClientFactory = httpClientFactory ?? HttpClient.new,
-        _geminiBaseUriOverride = geminiBaseUriOverride;
+        _geminiBaseUriOverride = geminiBaseUriOverride,
+        _managedProxyUriOverride = managedProxyUriOverride;
+
+  Uri? get managedProxyUri {
+    if (_managedProxyUriOverride != null) return _managedProxyUriOverride;
+    if (_envManagedProxyUrl.trim().isNotEmpty) {
+      return Uri.tryParse(_envManagedProxyUrl.trim());
+    }
+    return null;
+  }
 
   Future<String?> readConfiguredApiKey() async {
     final stored = await _security.readAiApiKey();
@@ -47,15 +101,48 @@ class AiVisionOcrService {
 
   Future<bool> hasConfiguredApiKey() async {
     final key = await readConfiguredApiKey();
-    return key != null && key.isNotEmpty;
+    if (key != null && key.isNotEmpty) return true;
+    return managedProxyUri != null;
   }
 
   Future<void> saveApiKey(String key) => _security.saveAiApiKey(key);
 
   Future<void> clearApiKey() => _security.clearAiApiKey();
 
-  /// Compresses image cleanly before upload while preserving sharp handwriting detail.
-  Uint8List _prepareImagePayload(Uint8List sourceBytes) {
+  String _todayKey() {
+    final now = DateTime.now();
+    return '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+  }
+
+  Future<AiQuotaStatus> getQuotaStatus() async {
+    final today = _todayKey();
+    final raw = await _security.readAiQuotaJson();
+    if (raw == null || raw.isEmpty) {
+      return AiQuotaStatus(dateKey: today);
+    }
+    try {
+      return AiQuotaStatus.fromJson(
+        jsonDecode(raw) as Map<String, dynamic>,
+        today,
+      );
+    } catch (_) {
+      return AiQuotaStatus(dateKey: today);
+    }
+  }
+
+  Future<void> _consumeManagedQuota() async {
+    final cur = await getQuotaStatus();
+    final updated = AiQuotaStatus(
+      dailyLimit: cur.dailyLimit,
+      usedToday: cur.usedToday + 1,
+      dateKey: cur.dateKey,
+      isProUnlocked: cur.isProUnlocked,
+    );
+    await _security.saveAiQuotaJson(jsonEncode(updated.toJson()));
+  }
+
+  /// Compresses image cleanly inside a background isolate so UI stays 60fps.
+  static Uint8List _prepareImagePayloadSync(Uint8List sourceBytes) {
     try {
       final decoded = img.decodeImage(sourceBytes);
       if (decoded == null) return sourceBytes;
@@ -75,29 +162,59 @@ class AiVisionOcrService {
     }
   }
 
-  /// Extracts clean table rows + AI-predicted column headers & relations
-  /// (e.g., `Name`, `Phone Number`, `Place / Relation`) from any handwritten
-  /// or printed image in Tamil, English, or mixed scripts.
+  Future<Uint8List> _prepareImagePayload(Uint8List sourceBytes) {
+    if (sourceBytes.length < 4096) {
+      return Future.value(_prepareImagePayloadSync(sourceBytes));
+    }
+    return Isolate.run(() => _prepareImagePayloadSync(sourceBytes));
+  }
+
+  /// Extracts clean table rows + AI-predicted column headers & relations.
   Future<DetectedTableGrid> extractStructuredTableWithAi({
     required Uint8List imageBytes,
     String? overrideApiKey,
     String? hintContext,
   }) async {
     final apiKey = (overrideApiKey ?? await readConfiguredApiKey())?.trim();
-    if (apiKey == null || apiKey.isEmpty) {
+    final proxy = managedProxyUri;
+
+    if ((apiKey == null || apiKey.isEmpty) && proxy == null) {
       throw const AiVisionException(
-        'Configure a Gemini or OpenAI API key in Settings for AI Handwriting & Tamil OCR.',
+        'Configure a Gemini or OpenAI API key in Settings, or deploy your Managed AI Proxy URL.',
         missingApiKey: true,
       );
     }
 
-    final jpegBytes = _prepareImagePayload(imageBytes);
+    final jpegBytes = await _prepareImagePayload(imageBytes);
     final b64 = base64Encode(jpegBytes);
     final prompt = _buildStructuredExtractionPrompt(hintContext: hintContext);
 
-    final rawJson = apiKey.startsWith('sk-')
-        ? await _callOpenAiVision(apiKey: apiKey, base64Jpeg: b64, prompt: prompt)
-        : await _callGeminiVision(apiKey: apiKey, base64Jpeg: b64, prompt: prompt);
+    late final String rawJson;
+    if (apiKey != null && apiKey.isNotEmpty) {
+      if (apiKey.startsWith('sk-ant-')) {
+        throw const AiVisionException(
+          'Anthropic keys are not supported directly; use Gemini or OpenAI key.',
+        );
+      }
+      rawJson = apiKey.startsWith('sk-')
+          ? await _callOpenAiVision(apiKey: apiKey, base64Jpeg: b64, prompt: prompt)
+          : await _callGeminiVision(apiKey: apiKey, base64Jpeg: b64, prompt: prompt);
+    } else {
+      final quota = await getQuotaStatus();
+      if (!quota.canUseManagedAi) {
+        throw const AiVisionException(
+          'Daily free Cloud AI limit (10/day) reached. Add your own Gemini key or upgrade to Pro.',
+          missingApiKey: true,
+        );
+      }
+      rawJson = await _callManagedProxyVision(
+        proxyUri: proxy!,
+        base64Jpeg: b64,
+        prompt: prompt,
+        hintContext: hintContext,
+      );
+      await _consumeManagedQuota();
+    }
 
     final parsed = parseStructuredTableJson(rawJson);
     if (parsed == null || parsed.cells.isEmpty) {
@@ -129,15 +246,24 @@ class AiVisionOcrService {
               : 'Field ${c + 1}';
           kv[h] = v;
         }
+      } else if (row.length == 2 &&
+          row[0].trim().isNotEmpty &&
+          row[1].trim().isNotEmpty &&
+          !kv.containsKey(row[0].trim())) {
+        kv[row[0].trim()] = row[1].trim();
       }
     }
 
     final firstRow = grid.cells.isNotEmpty ? grid.cells.first : const <String>[];
     final nonEmptyFirst = firstRow.where((c) => c.trim().isNotEmpty).toList();
+    final primaryValue = nonEmptyFirst.firstWhere(
+      (c) => RegExp(r'\d').hasMatch(c),
+      orElse: () =>
+          nonEmptyFirst.isNotEmpty ? nonEmptyFirst.last : lines.join(' | '),
+    );
     return OcrRecognitionResult(
       rawText: lines.join('\n'),
-      filteredValue:
-          nonEmptyFirst.isNotEmpty ? nonEmptyFirst.last : lines.join(' | '),
+      filteredValue: primaryValue,
       detectedKey: nonEmptyFirst.isNotEmpty ? nonEmptyFirst.first : null,
       detectedLabel: nonEmptyFirst.length > 1 ? nonEmptyFirst[1] : null,
       extractedLines: lines,
@@ -178,7 +304,6 @@ Return ONLY valid JSON with this exact schema:
         Uri.parse('https://generativelanguage.googleapis.com');
     final uri = base.replace(
       path: '/v1beta/models/gemini-2.5-flash:generateContent',
-      queryParameters: {'key': apiKey},
     );
 
     final client = _httpClientFactory()
@@ -186,6 +311,7 @@ Return ONLY valid JSON with this exact schema:
     try {
       final req = await client.postUrl(uri);
       req.headers.contentType = ContentType.json;
+      req.headers.set('x-goog-api-key', apiKey);
       req.write(
         jsonEncode({
           'contents': [
@@ -208,7 +334,7 @@ Return ONLY valid JSON with this exact schema:
         }),
       );
       final res = await req.close().timeout(const Duration(seconds: 35));
-      final body = await res.transform(utf8.decoder).join();
+      final body = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 25));
       if (res.statusCode == 400 || res.statusCode == 401 || res.statusCode == 403) {
         throw const AiVisionException(
           'Gemini API key was rejected. Check your API key in Settings.',
@@ -233,6 +359,122 @@ Return ONLY valid JSON with this exact schema:
       return (parts.first as Map<String, dynamic>)['text'] as String? ?? '';
     } on SocketException {
       throw const AiVisionException('Offline — using on-device OCR instead.');
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<String> _callManagedProxyVision({
+    required Uri proxyUri,
+    required String base64Jpeg,
+    required String prompt,
+    String? hintContext,
+  }) async {
+    final client = _httpClientFactory()
+      ..connectionTimeout = const Duration(seconds: 15);
+    try {
+      final req = await client.postUrl(
+        proxyUri.replace(path: '${proxyUri.path.replaceAll(RegExp(r'/+$'), '')}/v1/vision-ocr'),
+      );
+      req.headers.contentType = ContentType.json;
+      req.write(
+        jsonEncode({
+          'imageBase64': base64Jpeg,
+          'prompt': prompt,
+          'hintContext': hintContext ?? '',
+        }),
+      );
+      final res = await req.close().timeout(const Duration(seconds: 35));
+      final body = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 25));
+      if (res.statusCode == 429) {
+        throw const AiVisionException(
+          'Managed Cloud AI rate limit reached. Add your own key or retry shortly.',
+        );
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw AiVisionException(
+          'Managed AI Proxy returned HTTP ${res.statusCode}.',
+        );
+      }
+      return body;
+    } on SocketException {
+      throw const AiVisionException('Offline — using on-device OCR instead.');
+    } finally {
+      client.close();
+    }
+  }
+
+  /// Sends a text-only structured JSON prompt to Gemini/OpenAI/Proxy for
+  /// "Talk to Your Sheet" AI Copilot commands. Returns null when unconfigured/offline.
+  Future<String?> runTextCopilotPrompt({required String prompt}) async {
+    final apiKey = (await readConfiguredApiKey())?.trim();
+    final proxy = managedProxyUri;
+    if ((apiKey == null || apiKey.isEmpty) && proxy == null) return null;
+
+    final client = _httpClientFactory()
+      ..connectionTimeout = const Duration(seconds: 10);
+    try {
+      if (apiKey != null && apiKey.isNotEmpty) {
+        if (apiKey.startsWith('sk-') && !apiKey.startsWith('sk-ant-')) {
+          final req = await client.postUrl(
+            Uri.parse('https://api.openai.com/v1/chat/completions'),
+          );
+          req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $apiKey');
+          req.headers.contentType = ContentType.json;
+          req.write(jsonEncode({
+            'model': 'gpt-4o-mini',
+            'temperature': 0.1,
+            'response_format': {'type': 'json_object'},
+            'messages': [
+              {'role': 'user', 'content': prompt},
+            ],
+          }));
+          final res = await req.close().timeout(const Duration(seconds: 20));
+          final body = await res.transform(utf8.decoder).join();
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            final parsed = jsonDecode(body) as Map<String, dynamic>;
+            final choices = parsed['choices'] as List<dynamic>?;
+            final msg = (choices?.first as Map<String, dynamic>?)?['message']
+                as Map<String, dynamic>?;
+            return msg?['content'] as String?;
+          }
+          return null;
+        }
+        final base = _geminiBaseUriOverride ??
+            Uri.parse('https://generativelanguage.googleapis.com');
+        final uri = base.replace(
+          path: '/v1beta/models/gemini-2.5-flash:generateContent',
+        );
+        final req = await client.postUrl(uri);
+        req.headers.contentType = ContentType.json;
+        req.headers.set('x-goog-api-key', apiKey);
+        req.write(jsonEncode({
+          'contents': [
+            {
+              'parts': [
+                {'text': prompt},
+              ],
+            },
+          ],
+          'generationConfig': {
+            'temperature': 0.1,
+            'responseMimeType': 'application/json',
+          },
+        }));
+        final res = await req.close().timeout(const Duration(seconds: 20));
+        final body = await res.transform(utf8.decoder).join();
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          final parsed = jsonDecode(body) as Map<String, dynamic>;
+          final candidates = parsed['candidates'] as List<dynamic>?;
+          final content = (candidates?.first as Map<String, dynamic>?)?['content']
+              as Map<String, dynamic>?;
+          final parts = content?['parts'] as List<dynamic>?;
+          return (parts?.first as Map<String, dynamic>?)?['text'] as String?;
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
     } finally {
       client.close();
     }

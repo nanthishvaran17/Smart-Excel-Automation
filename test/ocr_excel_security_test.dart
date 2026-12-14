@@ -12,6 +12,7 @@ import 'package:smart_mark_scan/data/repositories/local_storage_repository.dart'
 import 'package:smart_mark_scan/data/services/ai_vision_ocr_service.dart';
 import 'package:smart_mark_scan/data/services/auth_security_service.dart';
 import 'package:smart_mark_scan/data/services/excel_service.dart';
+import 'package:smart_mark_scan/data/services/image_processing_service.dart';
 import 'package:smart_mark_scan/data/services/ocr_service.dart';
 import 'package:smart_mark_scan/data/services/table_detector_service.dart';
 import 'package:smart_mark_scan/domain/entities/scanning.dart';
@@ -630,6 +631,69 @@ void main() {
       expect(ocrResult.extractedKeyValues['Phone Number'], '9788911421');
       expect(ocrResult.extractedLines.length, 4);
     }, _DirectHttpOverrides());
+  });
+
+  test('Staff mark batch helpers extract only configured columns & fastMode skips heavy pass', () async {
+    const ocr = OcrRecognitionResult(
+      rawText: 'Name: Arun\nReg: 21CS101\nSection: A\nYear: III\nCollege: ABC\nMark: 94',
+      filteredValue: '94',
+      detectedKey: '21CS101',
+      detectedLabel: 'Arun',
+      extractedKeyValues: {
+        'Name': 'Arun',
+        'Reg': '21CS101',
+        'Section': 'A',
+        'Year': 'III',
+        'College': 'ABC',
+        'Mark': '94',
+      },
+      digitConfidences: [],
+      overallConfidence: 0.96,
+    );
+
+    final cols = TableDetectorService.extractConfiguredColumnsFromOcr(
+      ocr: ocr,
+      targetHeaders: const ['Reg No', 'Mark'],
+    );
+    expect(cols, {'A': '21CS101', 'B': '94'});
+
+    const fullRegister = DetectedTableGrid(
+      rowDividers: [0.1, 0.5, 0.9],
+      colDividers: [0.05, 0.25, 0.55, 0.75, 0.95],
+      detectedHeaders: ['Reg No', 'Name', 'Section', 'Mark'],
+      cells: [
+        ['21CS101', 'Arun', 'A', '94'],
+        ['21CS102', 'Meena', 'B', '88'],
+      ],
+      cellConfidences: [
+        [0.95, 0.95, 0.95, 0.95],
+        [0.95, 0.95, 0.95, 0.95],
+      ],
+    );
+
+    final filtered = TableDetectorService.filterGridColumnsForHeaders(
+      grid: fullRegister,
+      targetHeaders: const ['Reg No', 'Mark'],
+    );
+    expect(filtered.detectedHeaders, ['Reg No', 'Mark']);
+    expect(filtered.cells, [
+      ['21CS101', '94'],
+      ['21CS102', '88'],
+    ]);
+
+    final sampleBytes = ImageProcessingService.generateSampleDocumentImage(
+      recordKey: '21CS101',
+      title: 'Arun',
+      valueText: '94',
+    );
+    final imgSvc = ImageProcessingService(AuthSecurityService());
+    final fastProcessed = await imgSvc.processForOcr(
+      sourceBytes: sampleBytes,
+      selectedArea: const NormalizedRect(left: 0, top: 0, width: 1, height: 1),
+      fastMode: true,
+    );
+    expect(fastProcessed.ocrPaperBytes, isNull);
+    expect(fastProcessed.croppedRegionBytes, isNotEmpty);
   });
 }
 

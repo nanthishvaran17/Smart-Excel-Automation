@@ -4,7 +4,6 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:path/path.dart' as p;
 import 'package:smart_mark_scan/app.dart';
 import 'package:smart_mark_scan/data/datasources/local_database.dart';
@@ -48,8 +47,7 @@ void main() {
   });
 
   setUp(() {
-    GoogleFonts.config.allowRuntimeFetching = false;
-  });
+      });
 
   test('1. Cloud Sync stages AES-256 fallback & uploads via CloudBackupProvider',
       () async {
@@ -133,10 +131,15 @@ void main() {
     ];
 
     final pdfSvc = PdfReportService();
-    final pdfBytes = await pdfSvc.buildResultsPdf(
-      session: session,
-      results: results,
+    final pdfBytes = await pdfSvc.buildSheetPdf(
+      title: session.title,
+      sheetName: session.sheetName,
+      headers: const ['ID / Key', 'Item', 'Amount', 'Col'],
+      rows: results
+          .map((r) => [r.rowKey, '₹${r.rowLabel} தமிழ்', r.confirmedValue, r.targetColumn])
+          .toList(),
       accountEmail: 'user@gmail.com',
+      brand: const BrandReportConfig(organizationName: 'Smart Excel Pro'),
     );
     expect(pdfBytes.length, greaterThan(1000));
   });

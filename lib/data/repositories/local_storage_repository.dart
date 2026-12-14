@@ -64,8 +64,14 @@ class SqliteStorageRepository implements LocalStorageRepository {
         sheetName: r['sheet_name'] as String,
         targetColumn: r['target_column'] as String,
         keyColumnLetter: (r['key_column_letter'] as String?) ?? 'A',
-        valueType: ColumnValueType.values.byName(r['value_type'] as String),
-        mode: ScanMode.values.byName(r['mode'] as String),
+        valueType: ColumnValueType.values.firstWhere(
+          (v) => v.name == r['value_type'],
+          orElse: () => ColumnValueType.text,
+        ),
+        mode: ScanMode.values.firstWhere(
+          (m) => m.name == r['mode'],
+          orElse: () => ScanMode.table,
+        ),
         scannedCount: r['scanned_count'] as int,
         ownerId: r['owner_id'] as String,
         ownerName: r['owner_name'] as String,
@@ -100,6 +106,14 @@ class SqliteStorageRepository implements LocalStorageRepository {
   }
 
   @override
+  Future<void> deleteSession(String sessionId) async {
+    final db = await _dbHelper.database;
+    await db.delete('scan_results', where: 'session_id = ?', whereArgs: [sessionId]);
+    await db.delete('audit_entries', where: 'session_id = ?', whereArgs: [sessionId]);
+    await db.delete('scan_sessions', where: 'id = ?', whereArgs: [sessionId]);
+  }
+
+  @override
   Future<List<ScanResult>> getResultsForSession(String sessionId) async {
     final db = await _dbHelper.database;
     final rows = await db.query(
@@ -112,17 +126,22 @@ class SqliteStorageRepository implements LocalStorageRepository {
   }
 
   @override
-  Future<List<ScanResult>> searchResults(String query) async {
+  Future<List<ScanResult>> searchResults(String query, {int? limit}) async {
     final db = await _dbHelper.database;
     final q = '%${query.trim().toLowerCase()}%';
     final rows = q == '%%'
-        ? await db.query('scan_results', orderBy: 'scanned_at DESC')
+        ? await db.query(
+            'scan_results',
+            orderBy: 'scanned_at DESC',
+            limit: limit,
+          )
         : await db.query(
             'scan_results',
             where:
                 'LOWER(row_key) LIKE ? OR LOWER(row_label) LIKE ? OR LOWER(confirmed_value) LIKE ? OR LOWER(raw_ocr_text) LIKE ? OR LOWER(extra_column_values_json) LIKE ?',
             whereArgs: [q, q, q, q, q],
             orderBy: 'scanned_at DESC',
+            limit: limit,
           );
     return rows.map(_mapResult).toList();
   }
@@ -141,7 +160,10 @@ class SqliteStorageRepository implements LocalStorageRepository {
       barcodeValue: r['barcode_value'] as String?,
       rawOcrText: r['raw_ocr_text'] as String,
       confirmedValue: r['confirmed_value'] as String,
-      valueType: ColumnValueType.values.byName(r['value_type'] as String),
+      valueType: ColumnValueType.values.firstWhere(
+        (v) => v.name == r['value_type'],
+        orElse: () => ColumnValueType.text,
+      ),
       digitConfidences: digitsJson
           .map((e) => DigitConfidence.fromJson(e as Map<String, dynamic>))
           .toList(),
@@ -243,6 +265,12 @@ class SqliteStorageRepository implements LocalStorageRepository {
   }
 
   @override
+  Future<void> deleteTableTemplate(String id) async {
+    final db = await _dbHelper.database;
+    await db.delete('table_templates', where: 'id = ?', whereArgs: [id]);
+  }
+
+  @override
   Future<List<AuditEntry>> getAuditEntries() async {
     final db = await _dbHelper.database;
     final rows = await db.query('audit_entries', orderBy: 'timestamp DESC');
@@ -305,13 +333,15 @@ class SqliteStorageRepository implements LocalStorageRepository {
     required String rawOcr,
     required String correctedValue,
   }) async {
+    final normalizedRaw = rawOcr.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (normalizedRaw.isEmpty) return;
     final db = await _dbHelper.database;
     await db.insert(
       'ocr_corrections',
       {
-        'id': '${userId}_$rawOcr',
+        'id': '${userId}_$normalizedRaw',
         'user_id': userId,
-        'raw_ocr': rawOcr.trim(),
+        'raw_ocr': normalizedRaw,
         'corrected_value': correctedValue.trim(),
         'updated_at': DateTime.now().toIso8601String(),
       },
@@ -333,7 +363,10 @@ class SqliteStorageRepository implements LocalStorageRepository {
             id: r['id'] as String,
             payloadType: r['payload_type'] as String,
             referenceId: r['reference_id'] as String,
-            provider: CloudProviderType.values.byName(r['provider'] as String),
+            provider: CloudProviderType.values.firstWhere(
+              (p) => p.name == r['provider'],
+              orElse: () => CloudProviderType.googleDrive,
+            ),
             isCompleted: (r['is_completed'] as int) == 1,
             retryCount: r['retry_count'] as int,
             lastError: r['last_error'] as String?,
@@ -367,7 +400,25 @@ class SqliteStorageRepository implements LocalStorageRepository {
     final db = await _dbHelper.database;
     await db.update(
       'sync_queue',
-      {'is_completed': 1},
+      {'is_completed': 1, 'last_error': null},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  @override
+  Future<void> updateSyncItemFailure({
+    required String id,
+    required int retryCount,
+    required String lastError,
+  }) async {
+    final db = await _dbHelper.database;
+    await db.update(
+      'sync_queue',
+      {
+        'retry_count': retryCount,
+        'last_error': lastError,
+      },
       where: 'id = ?',
       whereArgs: [id],
     );

@@ -520,35 +520,45 @@ class GoogleSheetsService {
           jsonDecode(await metaRes.transform(utf8.decoder).join()) as Map<String, dynamic>;
       final rawSheets = (metaJson['sheets'] as List<dynamic>?) ?? const [];
       if (rawSheets.isEmpty) return null;
-      final firstTab = ((rawSheets.first as Map<String, dynamic>)['properties']
-              as Map<String, dynamic>)['title'] as String? ??
-          'Sheet1';
-
-      final valUri = _sheetsApiBaseUri.replace(
-        path:
-            '/v4/spreadsheets/$spreadsheetId/values/${Uri.encodeComponent(_quoteSheetName(firstTab))}',
-      );
-      final valReq = await client.getUrl(valUri);
-      valReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer $accessToken');
-      final valRes = await valReq.close().timeout(const Duration(seconds: 15));
-      if (valRes.statusCode < 200 || valRes.statusCode >= 300) {
-        await valRes.drain<void>();
-        return null;
-      }
-      final valJson =
-          jsonDecode(await valRes.transform(utf8.decoder).join()) as Map<String, dynamic>;
-      final rawRows = (valJson['values'] as List<dynamic>?) ?? const [];
-      final rows = rawRows
+      final tabNames = rawSheets
           .map(
-            (r) => (r as List<dynamic>)
-                .map((cell) => cell?.toString() ?? '')
-                .toList(),
+            (s) => ((s as Map<String, dynamic>)['properties']
+                    as Map<String, dynamic>)['title'] as String? ??
+                'Sheet1',
           )
           .toList();
 
-      final headers = rows.isNotEmpty ? rows.first : <String>['ID', 'Item', 'Value'];
-      final dataRows = rows.length > 1 ? rows.sublist(1) : const <List<String>>[];
-      return await _excelService.createNewWorkbook(
+      Future<List<List<String>>> fetchTabRows(String tab) async {
+        final valUri = _sheetsApiBaseUri.replace(
+          path:
+              '/v4/spreadsheets/$spreadsheetId/values/${Uri.encodeComponent(_quoteSheetName(tab))}',
+        );
+        final valReq = await client.getUrl(valUri);
+        valReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer $accessToken');
+        final valRes = await valReq.close().timeout(const Duration(seconds: 15));
+        if (valRes.statusCode < 200 || valRes.statusCode >= 300) {
+          await valRes.drain<void>();
+          return const [];
+        }
+        final valJson = jsonDecode(await valRes.transform(utf8.decoder).join())
+            as Map<String, dynamic>;
+        final rawRows = (valJson['values'] as List<dynamic>?) ?? const [];
+        return rawRows
+            .map(
+              (r) => (r as List<dynamic>)
+                  .map((cell) => cell?.toString() ?? '')
+                  .toList(),
+            )
+            .toList();
+      }
+
+      final firstTab = tabNames.first;
+      final firstRows = await fetchTabRows(firstTab);
+      final headers =
+          firstRows.isNotEmpty ? firstRows.first : <String>['ID', 'Item', 'Value'];
+      final dataRows =
+          firstRows.length > 1 ? firstRows.sublist(1) : const <List<String>>[];
+      final outPath = await _excelService.createNewWorkbook(
         title: title,
         sheetName: firstTab,
         headers: headers,
@@ -556,6 +566,33 @@ class GoogleSheetsService {
         exactFileName: p.basename(targetPath),
         overrideDirectory: Directory(p.dirname(p.dirname(targetPath))),
       );
+
+      for (var i = 1; i < tabNames.length; i++) {
+        final tab = tabNames[i];
+        final rows = await fetchTabRows(tab);
+        final tabHeaders = rows.isNotEmpty ? rows.first : const <String>[];
+        await _excelService.createNewSheetTab(
+          filePath: outPath,
+          newSheetName: tab,
+          headers: tabHeaders,
+        );
+        if (rows.length > 1) {
+          for (final r in rows.sublist(1)) {
+            final rowMap = <String, String>{
+              for (var c = 0; c < r.length; c++)
+                ExcelService.indexToColumnLetter(c): r[c],
+            };
+            if (rowMap.values.any((v) => v.trim().isNotEmpty)) {
+              await _excelService.appendColumnValuesRow(
+                filePath: outPath,
+                sheetName: tab,
+                columnValues: rowMap,
+              );
+            }
+          }
+        }
+      }
+      return outPath;
     } catch (_) {
       return null;
     } finally {
@@ -691,10 +728,17 @@ class GoogleSheetsService {
     var token = (overrideAccessToken ?? config.accessToken)?.trim();
 
     if (webhook != null && webhook.isNotEmpty) {
+      final parsedWebhook = Uri.tryParse(webhook);
+      final isLoopback = parsedWebhook != null &&
+          (parsedWebhook.host == '127.0.0.1' || parsedWebhook.host == 'localhost');
+      if (parsedWebhook == null ||
+          (parsedWebhook.scheme != 'https' && !isLoopback)) {
+        return false;
+      }
       final client = _httpClientFactory()
         ..connectionTimeout = const Duration(seconds: 10);
       try {
-        final req = await client.postUrl(Uri.parse(webhook));
+        final req = await client.postUrl(parsedWebhook);
         req.headers.contentType = ContentType.json;
         req.write(
           jsonEncode({
@@ -741,14 +785,23 @@ class GoogleSheetsService {
           resolvedZeroBasedRow = lookup.rowIndex;
         }
         if (resolvedZeroBasedRow == null) {
+          final keyIdx = ExcelService.columnLetterToIndex(keyColumnLetter);
+          final targetIdx = ExcelService.columnLetterToIndex(targetColumnLetter);
+          final labelIdx = (keyIdx == 1 || targetIdx == 1) ? 0 : 1;
+          final maxCol = [
+            if (rowKey.isNotEmpty) keyIdx,
+            if (rowLabel.isNotEmpty) labelIdx,
+            targetIdx,
+          ].fold<int>(0, (a, b) => a > b ? a : b);
+          final rowValues = List<String>.filled(maxCol + 1, '');
+          if (rowKey.isNotEmpty) rowValues[keyIdx] = rowKey;
+          if (rowLabel.isNotEmpty && rowValues[labelIdx].isEmpty) {
+            rowValues[labelIdx] = rowLabel;
+          }
+          rowValues[targetIdx] = value;
           return appendRowsToGoogleSheet(
             config: config,
-            rows: [
-              if (rowKey.isNotEmpty && targetColumnLetter != keyColumnLetter)
-                [rowKey, if (rowLabel.isNotEmpty) rowLabel, value]
-              else
-                [value],
-            ],
+            rows: [rowValues],
             overrideAccessToken: token,
             onRefreshToken: onRefreshToken,
           );

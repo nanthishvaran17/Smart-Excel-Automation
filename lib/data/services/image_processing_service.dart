@@ -57,12 +57,16 @@ class ImageProcessingService {
 
   /// Runs heavy image enhancement & region cropping in a background isolate
   /// so the camera preview stays at 60fps.
+  ///
+  /// When [fastMode] is `true`, skips expensive per-pixel paper whitening,
+  /// skew detection, and duplicate JPEG encodes for near-instant uploads/scans.
   Future<ProcessedScanImage> processForOcr({
     required Uint8List sourceBytes,
     required NormalizedRect selectedArea,
     bool autoFixLowLight = true,
     bool autoSharpen = true,
     bool autoDeskew = true,
+    bool fastMode = false,
   }) async {
     if (Platform.environment['FLUTTER_TEST'] == 'true') {
       return _processInIsolate(
@@ -71,6 +75,7 @@ class ImageProcessingService {
         autoFixLowLight: autoFixLowLight,
         autoSharpen: autoSharpen,
         autoDeskew: autoDeskew,
+        fastMode: fastMode,
       );
     }
     return Isolate.run(() {
@@ -80,6 +85,7 @@ class ImageProcessingService {
         autoFixLowLight: autoFixLowLight,
         autoSharpen: autoSharpen,
         autoDeskew: autoDeskew,
+        fastMode: fastMode,
       );
     });
   }
@@ -90,6 +96,7 @@ class ImageProcessingService {
     required bool autoFixLowLight,
     required bool autoSharpen,
     required bool autoDeskew,
+    required bool fastMode,
   }) {
     final decodedRaw = img.decodeImage(sourceBytes);
     if (decodedRaw == null) {
@@ -98,12 +105,65 @@ class ImageProcessingService {
     final uprightRaw = img.bakeOrientation(decodedRaw);
 
     // Downscale oversized photos early to prevent 32-bit RAM spikes and freezes
-    const maxDim = 1600;
+    final maxDim = fastMode ? 1280 : 1600;
     final decoded = (uprightRaw.width > maxDim || uprightRaw.height > maxDim)
         ? (uprightRaw.width >= uprightRaw.height
             ? img.copyResize(uprightRaw, width: maxDim)
             : img.copyResize(uprightRaw, height: maxDim))
         : uprightRaw;
+
+    if (fastMode) {
+      final working = autoFixLowLight
+          ? img.adjustColor(decoded, contrast: 1.06)
+          : decoded;
+      final cropped = (working.width < 4 || working.height < 4)
+          ? working
+          : () {
+              final cropX = (selectedArea.left * working.width)
+                  .round()
+                  .clamp(0, working.width - 2);
+              final cropY = (selectedArea.top * working.height)
+                  .round()
+                  .clamp(0, working.height - 2);
+              final cropW = (selectedArea.width * working.width)
+                  .round()
+                  .clamp(2, working.width - cropX);
+              final cropH = (selectedArea.height * working.height)
+                  .round()
+                  .clamp(2, working.height - cropY);
+              return img.copyCrop(
+                working,
+                x: cropX,
+                y: cropY,
+                width: cropW,
+                height: cropH,
+              );
+            }();
+      final fastFullJpg = Uint8List.fromList(img.encodeJpg(working, quality: 88));
+      final fastCropJpg = (selectedArea.left <= 0.02 &&
+              selectedArea.top <= 0.02 &&
+              selectedArea.width >= 0.96 &&
+              selectedArea.height >= 0.96)
+          ? fastFullJpg
+          : Uint8List.fromList(img.encodeJpg(cropped, quality: 90));
+      return ProcessedScanImage(
+        enhancedBytes: fastFullJpg,
+        croppedRegionBytes: fastCropJpg,
+        ocrPaperBytes: null,
+        detectedDocumentBounds: const NormalizedRect(
+          left: 0.04,
+          top: 0.06,
+          width: 0.92,
+          height: 0.88,
+        ),
+        quality: const ImageQualityReport(
+          sharpnessScore: 0.8,
+          brightnessScore: 0.6,
+          skewAngleDegrees: 0.0,
+          wasAutoEnhanced: true,
+        ),
+      );
+    }
 
     // 1. Estimate brightness & sharpness before enhancement
     final brightness = _estimateBrightness(decoded);
@@ -149,24 +209,29 @@ class ImageProcessingService {
     final docBounds = _detectDocumentBounds(working);
 
     // 6. Crop exact selected area for OCR and proof archive
-    final cropX =
-        (selectedArea.left * working.width).round().clamp(0, working.width - 2);
-    final cropY =
-        (selectedArea.top * working.height).round().clamp(0, working.height - 2);
-    final cropW = (selectedArea.width * working.width)
-        .round()
-        .clamp(2, working.width - cropX);
-    final cropH = (selectedArea.height * working.height)
-        .round()
-        .clamp(2, working.height - cropY);
-
-    final cropped = img.copyCrop(
-      working,
-      x: cropX,
-      y: cropY,
-      width: cropW,
-      height: cropH,
-    );
+    final cropped = (working.width < 4 || working.height < 4)
+        ? working
+        : () {
+            final cropX = (selectedArea.left * working.width)
+                .round()
+                .clamp(0, working.width - 2);
+            final cropY = (selectedArea.top * working.height)
+                .round()
+                .clamp(0, working.height - 2);
+            final cropW = (selectedArea.width * working.width)
+                .round()
+                .clamp(2, working.width - cropX);
+            final cropH = (selectedArea.height * working.height)
+                .round()
+                .clamp(2, working.height - cropY);
+            return img.copyCrop(
+              working,
+              x: cropX,
+              y: cropY,
+              width: cropW,
+              height: cropH,
+            );
+          }();
 
     final ocrNormalized = _normalizePaperForOcr(cropped);
 

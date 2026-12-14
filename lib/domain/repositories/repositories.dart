@@ -11,8 +11,9 @@ abstract class LocalStorageRepository {
   // Sessions & scanned results
   Future<List<ScanSession>> getSessions();
   Future<void> saveSession(ScanSession session);
+  Future<void> deleteSession(String sessionId);
   Future<List<ScanResult>> getResultsForSession(String sessionId);
-  Future<List<ScanResult>> searchResults(String query);
+  Future<List<ScanResult>> searchResults(String query, {int? limit});
   Future<void> saveScanResult(ScanResult result);
   Future<void> deleteScanResult(String resultId);
 
@@ -22,6 +23,7 @@ abstract class LocalStorageRepository {
   Future<void> deleteAreaTemplate(String id);
   Future<List<TableTemplate>> getTableTemplates();
   Future<void> saveTableTemplate(TableTemplate template);
+  Future<void> deleteTableTemplate(String id);
 
   // Audit history
   Future<List<AuditEntry>> getAuditEntries();
@@ -39,6 +41,11 @@ abstract class LocalStorageRepository {
   Future<List<SyncQueueItem>> getPendingSyncItems();
   Future<void> enqueueSyncItem(SyncQueueItem item);
   Future<void> markSyncItemCompleted(String id);
+  Future<void> updateSyncItemFailure({
+    required String id,
+    required int retryCount,
+    required String lastError,
+  });
 }
 
 abstract class AuthRepository {

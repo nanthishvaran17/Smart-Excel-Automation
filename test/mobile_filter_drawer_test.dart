@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:smart_mark_scan/app.dart';
 import 'package:smart_mark_scan/domain/entities/scanning.dart';
 import 'package:smart_mark_scan/domain/repositories/repositories.dart';
@@ -14,16 +13,18 @@ class _FakeStorageRepo implements LocalStorageRepository {
   _FakeStorageRepo(this.results);
 
   @override
-  Future<List<ScanResult>> searchResults(String query) async {
+  Future<List<ScanResult>> searchResults(String query, {int? limit}) async {
     final q = query.trim().toLowerCase();
-    if (q.isEmpty) return results;
-    return results
-        .where(
-          (r) =>
-              r.rowKey.toLowerCase().contains(q) ||
-              r.rowLabel.toLowerCase().contains(q),
-        )
-        .toList();
+    final list = q.isEmpty
+        ? results
+        : results
+            .where(
+              (r) =>
+                  r.rowKey.toLowerCase().contains(q) ||
+                  r.rowLabel.toLowerCase().contains(q),
+            )
+            .toList();
+    return limit != null ? list.take(limit).toList() : list;
   }
 
   @override
@@ -32,8 +33,7 @@ class _FakeStorageRepo implements LocalStorageRepository {
 
 void main() {
   setUp(() {
-    GoogleFonts.config.allowRuntimeFetching = false;
-  });
+      });
 
   group('Files filter & sort logic', () {
     final baseTime = DateTime(2026, 12, 12, 10, 0);

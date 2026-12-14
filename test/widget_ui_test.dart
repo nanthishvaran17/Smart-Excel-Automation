@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:smart_mark_scan/app.dart';
 import 'package:smart_mark_scan/core/theme/app_theme.dart';
 import 'package:smart_mark_scan/data/services/excel_service.dart';
@@ -23,8 +22,7 @@ import 'package:smart_mark_scan/presentation/widgets/scan_to_sheet_popup.dart';
 
 void main() {
   setUp(() {
-    GoogleFonts.config.allowRuntimeFetching = false;
-  });
+      });
 
   for (final size in const [
     Size(360, 640),

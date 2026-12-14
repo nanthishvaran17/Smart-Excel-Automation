@@ -5,12 +5,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
 import '../../core/widgets/top_pull_down_drawer.dart';
+import '../../domain/entities/document_packs.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
 import '../widgets/excel_power_sheets.dart';
 import '../widgets/excel_preview_sheet.dart';
 import '../widgets/google_drive_picker_sheet.dart';
-import 'setup_screen.dart';
 
 class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
@@ -37,7 +37,7 @@ class HomeScreen extends ConsumerWidget {
               style: Theme.of(context).textTheme.titleLarge,
             ),
             Text(
-              googleAcc != null ? googleAcc.email : 'Offline Mode',
+              googleAcc != null ? googleAcc.email : l10n.t('offline_mode'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -58,7 +58,7 @@ class HomeScreen extends ConsumerWidget {
                 color: googleAcc != null ? AppTheme.accent : scheme.primary,
               ),
               label: Text(
-                googleAcc != null ? 'Drive' : 'Connect',
+                googleAcc != null ? l10n.t('drive') : l10n.t('connect'),
                 style: const TextStyle(fontWeight: FontWeight.w700),
               ),
               onPressed: () async {
@@ -103,10 +103,10 @@ class HomeScreen extends ConsumerWidget {
                 children: [
                   Row(
                     children: [
-                      const Expanded(
+                      Expanded(
                         child: Text(
-                          'Scan → Excel',
-                          style: TextStyle(
+                          l10n.t('scan_to_excel'),
+                          style: const TextStyle(
                             color: Colors.white,
                             fontSize: 22,
                             fontWeight: FontWeight.w800,
@@ -115,37 +115,52 @@ class HomeScreen extends ConsumerWidget {
                         ),
                       ),
                       if (workspace.pendingSyncCount > 0)
-                        StatusPill(
-                          label: '${workspace.pendingSyncCount} Pending',
-                          color: const Color(0xFFFDE68A),
-                          icon: Icons.cloud_upload_outlined,
+                        GestureDetector(
+                          onTap: () async {
+                            final res = await ref
+                                .read(workspaceProvider.notifier)
+                                .processPendingSyncQueue();
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Synced ${res.pushed} queued items • ${res.pending} pending',
+                                ),
+                              ),
+                            );
+                          },
+                          child: StatusPill(
+                            label: '${workspace.pendingSyncCount} Pending',
+                            color: const Color(0xFFFDE68A),
+                            icon: Icons.cloud_upload_outlined,
+                          ),
                         ),
                     ],
                   ),
                   const SizedBox(height: 8),
-                  const Wrap(
+                  Wrap(
                     spacing: 6,
                     runSpacing: 6,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      _StepBadge(text: '1. Scan'),
-                      Icon(
+                      _StepBadge(text: l10n.t('step_1_scan')),
+                      const Icon(
                         Icons.arrow_forward_rounded,
                         size: 14,
                         color: Colors.white70,
                       ),
-                      _StepBadge(text: '2. Excel'),
-                      Icon(
+                      _StepBadge(text: l10n.t('step_2_excel')),
+                      const Icon(
                         Icons.arrow_forward_rounded,
                         size: 14,
                         color: Colors.white70,
                       ),
-                      _StepBadge(text: '3. Use / Share'),
+                      _StepBadge(text: l10n.t('step_3_share')),
                     ],
                   ),
                   const SizedBox(height: 10),
                   Text(
-                    'Snap any paper, bill, or table — convert straight into an Excel file.',
+                    l10n.t('start_scan_sub'),
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                           color: Colors.white.withValues(alpha: 0.90),
                         ),
@@ -216,7 +231,7 @@ class HomeScreen extends ConsumerWidget {
                       TextButton(
                         onPressed: () =>
                             _showSwitchExcelOptions(context, ref),
-                        child: const Text('Switch'),
+                        child: Text(l10n.t('switch_sheet')),
                       ),
                     ],
                   ),
@@ -231,8 +246,8 @@ class HomeScreen extends ConsumerWidget {
                               preview,
                             ),
                             icon: const Icon(Icons.visibility_outlined, size: 18),
-                            label: const Text(
-                              'Open & Use',
+                            label: Text(
+                              l10n.t('open_and_use'),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -247,8 +262,8 @@ class HomeScreen extends ConsumerWidget {
                               preview: preview,
                             ),
                             icon: const Icon(Icons.share_outlined, size: 18),
-                            label: const Text(
-                              'Share .xlsx',
+                            label: Text(
+                              l10n.t('share_xlsx'),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -263,7 +278,7 @@ class HomeScreen extends ConsumerWidget {
                         onPressed: () =>
                             _showQuickCreateSheetDialog(context, ref),
                         icon: const Icon(Icons.add_rounded, size: 18),
-                        label: const Text('Create New Excel'),
+                        label: Text(l10n.t('create_sample_excel')),
                       ),
                     ),
                 ],
@@ -271,21 +286,21 @@ class HomeScreen extends ConsumerWidget {
             ),
             const SizedBox(height: AppTheme.s16),
 
-            // Clean 2-Tile Shortcuts (Simple & Jargon-free)
+            // Clean 2-Tile Shortcuts
             IntrinsicHeight(
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _QuickModeTile(
                     icon: Icons.add_box_outlined,
-                    label: 'New Excel',
+                    label: l10n.t('new_excel'),
                     color: AppTheme.accent,
                     onTap: () => _showQuickCreateSheetDialog(context, ref),
                   ),
                   const SizedBox(width: 12),
                   _QuickModeTile(
                     icon: Icons.folder_copy_outlined,
-                    label: 'Saved Sheets (${workspace.sessions.length})',
+                    label: '${l10n.t('saved_sheets')} (${workspace.sessions.length})',
                     color: scheme.primary,
                     onTap: () {
                       HapticFeedback.selectionClick();
@@ -295,10 +310,169 @@ class HomeScreen extends ConsumerWidget {
                 ],
               ),
             ),
+            const SizedBox(height: AppTheme.s24),
+
+            // One-Tap Global Document Packs
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    l10n.t('document_packs'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                TextButton.icon(
+                  onPressed: () => _showImportPackDialog(context, ref),
+                  icon: const Icon(Icons.link_rounded, size: 16),
+                  label: Text(l10n.t('import_template_link')),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 118,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: DocumentPack.builtInPacks.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 10),
+                itemBuilder: (ctx, idx) {
+                  final pack = DocumentPack.builtInPacks[idx];
+                  return SizedBox(
+                    width: 210,
+                    child: SmartCard(
+                      padding: const EdgeInsets.all(12),
+                      onTap: () async {
+                        HapticFeedback.selectionClick();
+                        final created = await ref
+                            .read(workspaceProvider.notifier)
+                            .createWorkbookFromDocumentPack(pack);
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              'Ready: ${created.fileName} (${pack.headers.length} columns). Point camera to scan!',
+                            ),
+                            action: SnackBarAction(
+                              label: l10n.t('nav_scan'),
+                              onPressed: () =>
+                                  ref.read(navIndexProvider.notifier).setIndex(1),
+                            ),
+                          ),
+                        );
+                      },
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: scheme.primary.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  pack.category,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: scheme.primary,
+                                  ),
+                                ),
+                              ),
+                              const Spacer(),
+                              Icon(
+                                Icons.bolt_rounded,
+                                size: 16,
+                                color: scheme.secondary,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            pack.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13.5,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            pack.subtitle,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
           ],
         ),
       ),
     );
+  }
+
+  Future<void> _showImportPackDialog(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final linkCtrl = TextEditingController();
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Import Shareable Template'),
+          content: TextField(
+            controller: linkCtrl,
+            maxLines: 3,
+            decoration: const InputDecoration(
+              labelText: 'Paste smartexcel://pack?... link or JSON',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                final pack = DocumentPack.tryParseShareableLink(linkCtrl.text);
+                if (pack == null) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Invalid template link or JSON.'),
+                    ),
+                  );
+                  return;
+                }
+                Navigator.pop(ctx);
+                final preview = await ref
+                    .read(workspaceProvider.notifier)
+                    .createWorkbookFromDocumentPack(pack);
+                if (context.mounted) {
+                  await showExcelWorkbookPreviewSheet(context, preview);
+                }
+              },
+              child: const Text('Import & Create'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      linkCtrl.dispose();
+    }
   }
 
   Future<void> _showSwitchExcelOptions(
@@ -335,24 +509,39 @@ class HomeScreen extends ConsumerWidget {
             ),
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.folder_open_rounded),
-              title: const Text('Open Saved Sheets / History'),
-              subtitle: const Text('View all saved Excel files'),
+              leading: const Icon(Icons.upload_file_rounded),
+              title: const Text('Upload Excel / CSV File'),
+              subtitle: const Text('Pick a file from phone storage'),
               onTap: () {
                 Navigator.pop(ctx);
-                ref.read(navIndexProvider.notifier).setIndex(2);
+                pickAndUploadExcelWorkbook(
+                  context,
+                  ref,
+                  activateOnCurrentSession: true,
+                );
               },
             ),
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.tune_rounded),
-              title: const Text('Upload File or Connect Google Sheet'),
-              subtitle: const Text('Import local .xlsx or Drive sheet'),
+              leading: const Icon(Icons.add_to_drive_rounded),
+              title: const Text('Connect Google Drive Sheet'),
+              subtitle: const Text('Open or sync from Google Drive'),
+              onTap: () async {
+                Navigator.pop(ctx);
+                final outcome = await showGoogleDrivePickerSheet(context, ref);
+                if (outcome != null && context.mounted) {
+                  await showExcelWorkbookPreviewSheet(context, outcome.preview);
+                }
+              },
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.folder_open_rounded),
+              title: const Text('All Saved Sheets'),
+              subtitle: const Text('Browse all saved files'),
               onTap: () {
                 Navigator.pop(ctx);
-                Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const SetupScreen()),
-                );
+                ref.read(navIndexProvider.notifier).setIndex(2);
               },
             ),
           ],

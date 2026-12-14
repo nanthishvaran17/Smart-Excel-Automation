@@ -42,61 +42,6 @@ class SmartCard extends StatelessWidget {
   }
 }
 
-/// Swiggy-inspired animated circular progress ring for pending booklets.
-class ProgressRing extends StatelessWidget {
-  final double progress;
-  final String centerText;
-  final double size;
-  final Color? color;
-
-  const ProgressRing({
-    super.key,
-    required this.progress,
-    required this.centerText,
-    this.size = 56,
-    this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final activeColor = color ?? scheme.secondary;
-    return SizedBox(
-      width: size,
-      height: size,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          SizedBox(
-            width: size,
-            height: size,
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(begin: 0, end: progress.clamp(0.0, 1.0)),
-              duration: const Duration(milliseconds: 500),
-              curve: Curves.easeOutCubic,
-              builder: (context, val, _) {
-                return CircularProgressIndicator(
-                  value: val,
-                  strokeWidth: 5.5,
-                  strokeCap: StrokeCap.round,
-                  backgroundColor: scheme.surfaceContainerHighest,
-                  valueColor: AlwaysStoppedAnimation<Color>(activeColor),
-                );
-              },
-            ),
-          ),
-          Text(
-            centerText,
-            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 /// Compact pill badge for confidence, offline status, or verification tags.
 class StatusPill extends StatelessWidget {
   final String label;
