@@ -179,7 +179,7 @@ void main() {
   });
 
   testWidgets(
-    'FilesScreen opens Top Pull-Down Filter Drawer and applies filter options',
+    'FilesScreen opens Bottom Filter Sheet from bottom for Entries & Workbooks and applies filter options',
     (tester) async {
       tester.view.physicalSize = const Size(360, 640);
       tester.view.devicePixelRatio = 1.0;
@@ -238,6 +238,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('files_filter_button')));
       await tester.pumpAndSettle();
 
+      expect(find.byType(BottomSheet), findsOneWidget);
       expect(find.text('Filter & Sort'), findsOneWidget);
       expect(find.text('OCR Confidence Status'), findsOneWidget);
       expect(find.text('Sort Entries By'), findsOneWidget);
@@ -253,6 +254,17 @@ void main() {
       expect(find.text('Filter & Sort (1)'), findsNothing);
       expect(find.text('INV-102 • Ink'), findsOneWidget);
       expect(find.text('INV-101 • Paper'), findsNothing);
+
+      // Verify Workbooks/Sheets filter also opens from bottom
+      await tester.tap(find.text('Workbooks'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('files_filter_button')));
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsOneWidget);
+      expect(find.text('Filter & Sort Sheets'), findsOneWidget);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+
       expect(tester.takeException(), isNull);
     },
   );

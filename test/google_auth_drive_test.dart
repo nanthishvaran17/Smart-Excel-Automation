@@ -61,6 +61,10 @@ void main() {
 
   test('GoogleAuthService restores cached Google Account session silently',
       () async {
+    final emptySecurity = AuthSecurityService();
+    final coldAuthSvc = GoogleAuthService(emptySecurity);
+    expect(await coldAuthSvc.tryAutoSilentSignIn(), isNull);
+
     final security = AuthSecurityService();
     await security.saveCloudAccessToken('googleDrive', 'ya29.cached-token');
     await security.saveGoogleAccountMetaJson(

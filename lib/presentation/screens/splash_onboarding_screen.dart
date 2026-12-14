@@ -7,7 +7,6 @@ import '../../core/theme/app_theme.dart';
 import '../l10n/app_localizations.dart';
 import '../navigation/main_shell.dart';
 import '../providers/app_providers.dart';
-import 'login_screen.dart';
 
 class SplashOnboardingScreen extends ConsumerStatefulWidget {
   const SplashOnboardingScreen({super.key});
@@ -63,9 +62,13 @@ class _SplashOnboardingScreenState
     super.dispose();
   }
 
-  void _finishOnboarding() {
+  Future<void> _finishOnboarding() async {
+    await ref.read(authProvider.notifier).loginOffline(name: 'User');
+    if (!mounted) return;
+    await ref.read(workspaceProvider.notifier).loadAll();
+    if (!mounted) return;
     Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => const LoginScreen()),
+      MaterialPageRoute(builder: (_) => const MainShell()),
     );
   }
 

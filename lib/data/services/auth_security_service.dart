@@ -73,6 +73,10 @@ class BiometricAuthOutcome {
 /// biometric lock (`local_auth`), and role-based authentication.
 class AuthSecurityService implements AuthRepository {
   static const _pinHashKey = 'sms_pin_hash_v1';
+  static const _pinFailedAttemptsKey = 'sms_pin_failed_attempts_v1';
+  static const _pinLockoutUntilKey = 'sms_pin_lockout_until_v1';
+  static const int maxFailedPinAttempts = 5;
+  static const int pinLockoutSeconds = 30;
   static const _aesKeyStorageKey = 'sms_aes256_key_v1';
   static const _currentUserKey = 'sms_current_user_v1';
   static const _googleExcelConfigKey = 'sms_google_excel_config_v1';
@@ -82,6 +86,7 @@ class AuthSecurityService implements AuthRepository {
   static const _cloudOAuthTokenPrefix = 'sms_cloud_oauth_token_v1_';
   static const _googleAccountMetaKey = 'sms_google_account_meta_v1';
   static const _googleWebClientIdKey = 'sms_google_web_client_id_v1';
+  static const _excelFormattingKey = 'sms_excel_formatting_v1';
 
   final FlutterSecureStorage _secureStorage;
   final LocalAuthentication _localAuth;
@@ -183,9 +188,60 @@ class AuthSecurityService implements AuthRepository {
     return utf8.decode(decrypted);
   }
 
-  String _hashPin(String pin) {
+  String _hashLegacyPin(String pin) {
     final digest = sha256.convert(utf8.encode('smart_mark_scan::$pin'));
     return digest.toString();
+  }
+
+  String _deriveSaltedPinHash(String pin, Uint8List saltBytes) {
+    final hmac = Hmac(sha256, saltBytes);
+    var current = Uint8List.fromList(utf8.encode('smart_mark_scan::$pin'));
+    for (var i = 0; i < 4096; i++) {
+      current = Uint8List.fromList(hmac.convert(current).bytes);
+    }
+    final saltB64 = base64Encode(saltBytes);
+    final hashB64 = base64Encode(current);
+    return 'v2\$$saltB64\$$hashB64';
+  }
+
+  bool _constantTimeEquals(String a, String b) {
+    if (a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+    }
+    return diff == 0;
+  }
+
+  /// Validates that a new PIN is 4–6 numeric digits and avoids trivial patterns.
+  /// Returns null when valid, or a user-friendly error message when weak/invalid.
+  static String? validateNewPin(String rawPin) {
+    final pin = rawPin.trim();
+    if (!RegExp(r'^\d{4,6}$').hasMatch(pin)) {
+      return 'Enter a 4 to 6 digit numeric PIN.';
+    }
+    final allSame = pin.split('').toSet().length == 1;
+    if (allSame) {
+      return 'Avoid repeated digits like $pin. Choose a stronger PIN.';
+    }
+    const commonWeak = {
+      '1234',
+      '4321',
+      '0123',
+      '3210',
+      '12345',
+      '54321',
+      '123456',
+      '654321',
+      '012345',
+      '1122',
+      '1212',
+      '2580',
+    };
+    if (commonWeak.contains(pin)) {
+      return 'PIN $pin is too easy to guess. Choose another combination.';
+    }
+    return null;
   }
 
   @override
@@ -196,17 +252,100 @@ class AuthSecurityService implements AuthRepository {
 
   @override
   Future<void> savePin(String pin) async {
-    await _writeSecret(_pinHashKey, _hashPin(pin.trim()));
+    final clean = pin.trim();
+    final validationError = validateNewPin(clean);
+    if (validationError != null) {
+      throw ArgumentError(validationError);
+    }
+    final random = Random.secure();
+    final salt = Uint8List.fromList(
+      List<int>.generate(16, (_) => random.nextInt(256)),
+    );
+    await _writeSecret(_pinHashKey, _deriveSaltedPinHash(clean, salt));
+    await resetPinAttempts();
+  }
+
+  Future<int> getPinLockoutRemainingSeconds() async {
+    final rawUntil = await _readSecret(_pinLockoutUntilKey);
+    if (rawUntil == null || rawUntil.isEmpty) return 0;
+    final untilMs = int.tryParse(rawUntil);
+    if (untilMs == null) return 0;
+    final remainingMs = untilMs - DateTime.now().millisecondsSinceEpoch;
+    if (remainingMs <= 0) {
+      await _deleteSecret(_pinLockoutUntilKey);
+      return 0;
+    }
+    return (remainingMs / 1000).ceil();
+  }
+
+  Future<int> getFailedPinAttempts() async {
+    final raw = await _readSecret(_pinFailedAttemptsKey);
+    return int.tryParse(raw ?? '') ?? 0;
+  }
+
+  Future<void> resetPinAttempts() async {
+    await _deleteSecret(_pinFailedAttemptsKey);
+    await _deleteSecret(_pinLockoutUntilKey);
+  }
+
+  Future<int> recordFailedPinAttempt() async {
+    final next = (await getFailedPinAttempts()) + 1;
+    if (next >= maxFailedPinAttempts) {
+      final until = DateTime.now()
+          .add(const Duration(seconds: pinLockoutSeconds))
+          .millisecondsSinceEpoch;
+      await _writeSecret(_pinLockoutUntilKey, '$until');
+      await _writeSecret(_pinFailedAttemptsKey, '0');
+      return 0;
+    }
+    await _writeSecret(_pinFailedAttemptsKey, '$next');
+    return maxFailedPinAttempts - next;
   }
 
   @override
   Future<bool> verifyPin(String pin) async {
+    if (await getPinLockoutRemainingSeconds() > 0) {
+      return false;
+    }
+    final clean = pin.trim();
+    if (clean.isEmpty) return false;
     final stored = await _readSecret(_pinHashKey);
     if (stored == null || stored.isEmpty) {
-      // Default demo PIN 1234 until staff sets a custom PIN.
-      return pin.trim() == '1234';
+      return false;
     }
-    return stored == _hashPin(pin.trim());
+    if (stored.startsWith('v2\$')) {
+      final parts = stored.split('\$');
+      if (parts.length != 3) return false;
+      final saltBytes = base64Decode(parts[1]);
+      final expected = _deriveSaltedPinHash(clean, saltBytes);
+      return _constantTimeEquals(stored, expected);
+    }
+    return _constantTimeEquals(stored, _hashLegacyPin(clean));
+  }
+
+  /// Detailed PIN verification with brute-force attempt tracking & lockout.
+  Future<({bool ok, int remainingAttempts, int lockoutSeconds})>
+      verifyPinWithLockout(String pin) async {
+    final lockedFor = await getPinLockoutRemainingSeconds();
+    if (lockedFor > 0) {
+      return (ok: false, remainingAttempts: 0, lockoutSeconds: lockedFor);
+    }
+    final hasPin = await hasPinConfigured();
+    if (!hasPin) {
+      return (ok: false, remainingAttempts: maxFailedPinAttempts, lockoutSeconds: 0);
+    }
+    final ok = await verifyPin(pin);
+    if (ok) {
+      await resetPinAttempts();
+      return (ok: true, remainingAttempts: maxFailedPinAttempts, lockoutSeconds: 0);
+    }
+    final remaining = await recordFailedPinAttempt();
+    final newLockout = remaining == 0 ? await getPinLockoutRemainingSeconds() : 0;
+    return (
+      ok: false,
+      remainingAttempts: remaining,
+      lockoutSeconds: newLockout,
+    );
   }
 
   /// Inspects Android / mobile biometric hardware & enrolled biometrics.
@@ -293,7 +432,7 @@ class AuthSecurityService implements AuthRepository {
     } on MissingPluginException {
       return const BiometricAuthOutcome(
         status: BiometricAuthStatus.unavailable,
-        message: 'Biometric unavailable in this environment — enter PIN (default 1234).',
+        message: 'Biometric unavailable on this device — enter your PIN.',
       );
     } catch (e) {
       final lower = e.toString().toLowerCase();
@@ -438,5 +577,13 @@ class AuthSecurityService implements AuthRepository {
 
   Future<String?> readGoogleWebClientId() async {
     return _readSecret(_googleWebClientIdKey);
+  }
+
+  Future<void> saveExcelFormattingJson(String json) async {
+    await _writeSecret(_excelFormattingKey, json);
+  }
+
+  Future<String?> readExcelFormattingJson() async {
+    return _readSecret(_excelFormattingKey);
   }
 }

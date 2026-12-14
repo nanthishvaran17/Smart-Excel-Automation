@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -165,6 +166,7 @@ class AppSettingsState {
   final bool encryptProofImages;
   final bool autoSyncOnWifi;
   final bool largeFontAccessibility;
+  final ExcelFormattingOptions excelFormatting;
 
   const AppSettingsState({
     this.autoVoiceConfirm = false,
@@ -175,6 +177,7 @@ class AppSettingsState {
     this.encryptProofImages = true,
     this.autoSyncOnWifi = true,
     this.largeFontAccessibility = false,
+    this.excelFormatting = const ExcelFormattingOptions(),
   });
 
   AppSettingsState copyWith({
@@ -186,6 +189,7 @@ class AppSettingsState {
     bool? encryptProofImages,
     bool? autoSyncOnWifi,
     bool? largeFontAccessibility,
+    ExcelFormattingOptions? excelFormatting,
   }) {
     return AppSettingsState(
       autoVoiceConfirm: autoVoiceConfirm ?? this.autoVoiceConfirm,
@@ -198,6 +202,7 @@ class AppSettingsState {
       autoSyncOnWifi: autoSyncOnWifi ?? this.autoSyncOnWifi,
       largeFontAccessibility:
           largeFontAccessibility ?? this.largeFontAccessibility,
+      excelFormatting: excelFormatting ?? this.excelFormatting,
     );
   }
 }
@@ -229,6 +234,9 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
 
   void setLargeFontAccessibility(bool v) =>
       state = state.copyWith(largeFontAccessibility: v);
+
+  void setExcelFormatting(ExcelFormattingOptions opts) =>
+      state = state.copyWith(excelFormatting: opts);
 }
 
 final appSettingsProvider =
@@ -339,9 +347,11 @@ class AuthNotifier extends Notifier<AuthState> {
 
   Future<BiometricAuthOutcome> unlockWithBiometric(String reason) async {
     state = state.copyWith(isPromptingBiometric: true);
-    final outcome = await ref
-        .read(authSecurityServiceProvider)
-        .authenticateBiometricDetailed(reason);
+    final sec = ref.read(authSecurityServiceProvider);
+    final outcome = await sec.authenticateBiometricDetailed(reason);
+    if (outcome.isSuccess) {
+      await sec.resetPinAttempts();
+    }
     state = state.copyWith(
       isPromptingBiometric: false,
       isAppLocked: outcome.isSuccess ? false : state.isAppLocked,
@@ -349,12 +359,15 @@ class AuthNotifier extends Notifier<AuthState> {
     return outcome;
   }
 
-  Future<bool> unlockWithPin(String pin) async {
-    final ok = await ref.read(authSecurityServiceProvider).verifyPin(pin);
-    if (ok) {
+  Future<({bool ok, int remainingAttempts, int lockoutSeconds})> unlockWithPin(
+    String pin,
+  ) async {
+    final result =
+        await ref.read(authSecurityServiceProvider).verifyPinWithLockout(pin);
+    if (result.ok) {
       state = state.copyWith(isAppLocked: false);
     }
-    return ok;
+    return result;
   }
 
   void lockAppIfEnabled() {
@@ -508,6 +521,17 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
           )
         : (sessions.isNotEmpty ? sessions.first : null);
     final excelSvc = ref.read(excelServiceProvider);
+    try {
+      final rawFmt =
+          await ref.read(authSecurityServiceProvider).readExcelFormattingJson();
+      if (rawFmt != null && rawFmt.isNotEmpty) {
+        final opts = ExcelFormattingOptions.fromJson(
+          jsonDecode(rawFmt) as Map<String, dynamic>,
+        );
+        excelSvc.defaultFormatting = opts;
+        ref.read(appSettingsProvider.notifier).setExcelFormatting(opts);
+      }
+    } catch (_) {}
 
     String starterExcelPath;
     try {
@@ -789,6 +813,17 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     String? preferredSheet,
   }) async {
     final excelSvc = ref.read(excelServiceProvider);
+    try {
+      final rawFmt =
+          await ref.read(authSecurityServiceProvider).readExcelFormattingJson();
+      if (rawFmt != null && rawFmt.isNotEmpty) {
+        final opts = ExcelFormattingOptions.fromJson(
+          jsonDecode(rawFmt) as Map<String, dynamic>,
+        );
+        excelSvc.defaultFormatting = opts;
+        ref.read(appSettingsProvider.notifier).setExcelFormatting(opts);
+      }
+    } catch (_) {}
     final preview = await excelSvc.inspectWorkbook(
       filePath,
       preferredSheet: preferredSheet,
@@ -818,6 +853,17 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     bool activateOnCurrentSession = false,
   }) async {
     final excelSvc = ref.read(excelServiceProvider);
+    try {
+      final rawFmt =
+          await ref.read(authSecurityServiceProvider).readExcelFormattingJson();
+      if (rawFmt != null && rawFmt.isNotEmpty) {
+        final opts = ExcelFormattingOptions.fromJson(
+          jsonDecode(rawFmt) as Map<String, dynamic>,
+        );
+        excelSvc.defaultFormatting = opts;
+        ref.read(appSettingsProvider.notifier).setExcelFormatting(opts);
+      }
+    } catch (_) {}
     final persistedPath = await excelSvc.persistUploadedWorkbook(
       sourcePath: sourcePath,
       bytes: bytes,
@@ -1035,6 +1081,17 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
   }) async {
     final storage = ref.read(storageRepositoryProvider);
     final excelSvc = ref.read(excelServiceProvider);
+    try {
+      final rawFmt =
+          await ref.read(authSecurityServiceProvider).readExcelFormattingJson();
+      if (rawFmt != null && rawFmt.isNotEmpty) {
+        final opts = ExcelFormattingOptions.fromJson(
+          jsonDecode(rawFmt) as Map<String, dynamic>,
+        );
+        excelSvc.defaultFormatting = opts;
+        ref.read(appSettingsProvider.notifier).setExcelFormatting(opts);
+      }
+    } catch (_) {}
     final imgSvc = ref.read(imageProcessingServiceProvider);
     final syncRepo = ref.read(syncBackupRepositoryProvider);
     final session = state.activeSession;
@@ -1317,6 +1374,17 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     }
 
     final excelSvc = ref.read(excelServiceProvider);
+    try {
+      final rawFmt =
+          await ref.read(authSecurityServiceProvider).readExcelFormattingJson();
+      if (rawFmt != null && rawFmt.isNotEmpty) {
+        final opts = ExcelFormattingOptions.fromJson(
+          jsonDecode(rawFmt) as Map<String, dynamic>,
+        );
+        excelSvc.defaultFormatting = opts;
+        ref.read(appSettingsProvider.notifier).setExcelFormatting(opts);
+      }
+    } catch (_) {}
     final storage = ref.read(storageRepositoryProvider);
     final targetSheet = overrideSheetName?.trim().isNotEmpty == true
         ? overrideSheetName!.trim()
@@ -1743,6 +1811,17 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     required String newTitle,
   }) async {
     final excelSvc = ref.read(excelServiceProvider);
+    try {
+      final rawFmt =
+          await ref.read(authSecurityServiceProvider).readExcelFormattingJson();
+      if (rawFmt != null && rawFmt.isNotEmpty) {
+        final opts = ExcelFormattingOptions.fromJson(
+          jsonDecode(rawFmt) as Map<String, dynamic>,
+        );
+        excelSvc.defaultFormatting = opts;
+        ref.read(appSettingsProvider.notifier).setExcelFormatting(opts);
+      }
+    } catch (_) {}
     final newPath = await excelSvc.createWorkbookFromSelectedColumns(
       sourceFilePath: sourceFilePath,
       sourceSheetName: sourceSheetName,
@@ -2129,6 +2208,17 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       );
     }
     final excelSvc = ref.read(excelServiceProvider);
+    try {
+      final rawFmt =
+          await ref.read(authSecurityServiceProvider).readExcelFormattingJson();
+      if (rawFmt != null && rawFmt.isNotEmpty) {
+        final opts = ExcelFormattingOptions.fromJson(
+          jsonDecode(rawFmt) as Map<String, dynamic>,
+        );
+        excelSvc.defaultFormatting = opts;
+        ref.read(appSettingsProvider.notifier).setExcelFormatting(opts);
+      }
+    } catch (_) {}
     final written = await excelSvc.writeTableRows(
       filePath: active.filePath,
       sheetName: active.activeSheet,
@@ -2161,6 +2251,30 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
           entry.filePath,
           preferredSheet: entry.sheetName,
         );
+    state = state.copyWith(excelPreview: updated);
+    return updated;
+  }
+
+  /// Updates Excel font family, header color / Normal White style, persists
+  /// the preference, and optionally re-styles the active `.xlsx` workbook.
+  Future<ExcelWorkbookPreview?> updateExcelFormatting(
+    ExcelFormattingOptions opts, {
+    bool applyToActiveWorkbook = true,
+  }) async {
+    final excelSvc = ref.read(excelServiceProvider);
+    excelSvc.defaultFormatting = opts;
+    ref.read(appSettingsProvider.notifier).setExcelFormatting(opts);
+    await ref
+        .read(authSecurityServiceProvider)
+        .saveExcelFormattingJson(jsonEncode(opts.toJson()));
+
+    final active = state.excelPreview;
+    if (!applyToActiveWorkbook || active == null) return active;
+    final updated = await excelSvc.reformatWorkbook(
+      filePath: active.filePath,
+      sheetName: active.activeSheet,
+      formatting: opts,
+    );
     state = state.copyWith(excelPreview: updated);
     return updated;
   }

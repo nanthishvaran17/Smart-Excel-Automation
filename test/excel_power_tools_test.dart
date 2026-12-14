@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:excel/excel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +11,7 @@ import 'package:smart_mark_scan/data/services/excel_service.dart';
 import 'package:smart_mark_scan/data/services/ocr_service.dart';
 import 'package:smart_mark_scan/domain/services/validation_engine.dart';
 import 'package:smart_mark_scan/presentation/screens/setup_screen.dart';
+import 'package:smart_mark_scan/presentation/widgets/excel_power_sheets.dart';
 import 'package:smart_mark_scan/presentation/widgets/excel_preview_sheet.dart';
 
 void main() {
@@ -444,13 +446,24 @@ Grand Total 422.00
     await tester.tap(find.text('Open Sheet'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Formulas'), findsOneWidget);
-    expect(find.text('Clean'), findsOneWidget);
-    expect(find.text('Pivot'), findsOneWidget);
-    expect(find.text('Voice Row'), findsOneWidget);
-    expect(find.text('Paste Text'), findsOneWidget);
-    expect(find.text('+ Column'), findsOneWidget);
+    // Uncluttered sheet view hides dense tool chips until user opens Tools & Style
+    expect(find.text('Tools & Style'), findsOneWidget);
+    expect(find.text('Add Row'), findsOneWidget);
+    expect(find.text('Formulas'), findsNothing);
     expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('Tools & Style'));
+    await tester.pumpAndSettle();
+    expect(find.text('Excel Tools & Style'), findsOneWidget);
+    expect(find.text('Excel Font & Header Style'), findsOneWidget);
+    expect(find.text('Auto Formulas & Totals'), findsOneWidget);
+    expect(find.text('Magic Clean'), findsOneWidget);
+    expect(find.text('Pivot Insights Summary'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Close Tools drawer, then Done on ExcelPreviewSheet
+    await tester.tap(find.byIcon(Icons.close_rounded).last);
+    await tester.pumpAndSettle();
 
     await tester.ensureVisible(find.text('Done'));
     await tester.pumpAndSettle();
@@ -548,5 +561,105 @@ Rice ₹320
     expect(parsed[1], ['Coffee', '2', '180']);
     expect(parsed[2], ['Sugar', '3', '120']);
     expect(parsed[3], ['Rice', '320']);
+  });
+
+  test('#12 ExcelFormattingOptions applies Times New Roman, chosen Header Color, and Normal White plain style',
+      () async {
+    final tmp = await Directory.systemTemp.createTemp('sms_fmt_');
+    addTearDown(() => tmp.delete(recursive: true));
+
+    final excelSvc = ExcelService(
+      documentsDirectoryProvider: () async => tmp,
+      defaultFormatting: const ExcelFormattingOptions(
+        fontFamily: 'Times New Roman',
+        headerBgHex: '#059669',
+        headerTextHex: '#FFFFFF',
+        plainWhite: false,
+      ),
+    );
+
+    final path = await excelSvc.createNewWorkbook(
+      title: 'Styled',
+      sheetName: 'Report',
+      headers: ['ID', 'Name', 'Amount'],
+      initialRows: [
+        ['1', 'Arun', '500'],
+        ['2', 'Bala', '700'],
+      ],
+    );
+
+    final book1 = Excel.decodeBytes(await File(path).readAsBytes());
+    final hdrCell1 = book1['Report']
+        .cell(CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: 0));
+    expect(hdrCell1.cellStyle?.fontFamily, 'Times New Roman');
+    expect(
+      hdrCell1.cellStyle?.backgroundColor.colorHex.toUpperCase(),
+      contains('059669'),
+    );
+
+    // Reformat to Normal White (plain clean white headers & rows with Times New Roman)
+    await excelSvc.reformatWorkbook(
+      filePath: path,
+      sheetName: 'Report',
+      formatting: const ExcelFormattingOptions.normalWhite(
+        fontFamily: 'Times New Roman',
+        headerFontSize: 14,
+        dataFontSize: 14,
+      ),
+    );
+    final book2 = Excel.decodeBytes(await File(path).readAsBytes());
+    final sheet2 = book2['Report'];
+    final hdrCell2 =
+        sheet2.cell(CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: 0));
+    final oddRowCell2 =
+        sheet2.cell(CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: 2));
+    expect(hdrCell2.cellStyle?.isBold, isTrue);
+    expect(hdrCell2.cellStyle?.fontFamily, 'Times New Roman');
+    expect(hdrCell2.cellStyle?.fontSize, 14);
+    expect(hdrCell2.cellStyle?.wrap, TextWrapping.WrapText);
+    expect(sheet2.getColumnWidth(0) >= 14.0, isTrue);
+    expect(sheet2.getRowHeight(0) >= 30.0, isTrue);
+    expect(
+      hdrCell2.cellStyle?.backgroundColor.colorHex.toUpperCase(),
+      contains('FFFFFF'),
+    );
+    expect(
+      oddRowCell2.cellStyle?.backgroundColor.colorHex.toUpperCase(),
+      contains('FFFFFF'),
+    );
+  });
+
+  testWidgets('ExcelFormatSheet renders Times New Roman & Normal White / Header Color picker cleanly at 360x640',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: SmartMarkScanApp(
+          homeOverride: Scaffold(
+            body: Consumer(
+              builder: (context, ref, _) => Center(
+                child: FilledButton(
+                  onPressed: () => showExcelFormattingSheet(context, ref),
+                  child: const Text('Pick Excel Style'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Pick Excel Style'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Excel Format & Header Style'), findsOneWidget);
+    expect(find.text('Times New Roman'), findsOneWidget);
+    expect(find.text('Normal White'), findsWidgets);
+    expect(find.text('Emerald Green'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

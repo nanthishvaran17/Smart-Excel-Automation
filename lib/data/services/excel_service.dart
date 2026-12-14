@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:csv/csv.dart';
@@ -60,15 +61,157 @@ class ExcelUndoEntry {
   });
 }
 
+class ExcelHeaderColorPreset {
+  final String name;
+  final String bgHex;
+  final String textHex;
+  final bool isPlainWhite;
+
+  const ExcelHeaderColorPreset({
+    required this.name,
+    required this.bgHex,
+    required this.textHex,
+    this.isPlainWhite = false,
+  });
+
+  static const List<ExcelHeaderColorPreset> presets = [
+    ExcelHeaderColorPreset(
+      name: 'Normal White',
+      bgHex: '#FFFFFF',
+      textHex: '#0F172A',
+      isPlainWhite: true,
+    ),
+    ExcelHeaderColorPreset(
+      name: 'Royal Blue',
+      bgHex: '#1D4ED8',
+      textHex: '#FFFFFF',
+    ),
+    ExcelHeaderColorPreset(
+      name: 'Emerald Green',
+      bgHex: '#059669',
+      textHex: '#FFFFFF',
+    ),
+    ExcelHeaderColorPreset(
+      name: 'Charcoal',
+      bgHex: '#1E293B',
+      textHex: '#FFFFFF',
+    ),
+    ExcelHeaderColorPreset(
+      name: 'Maroon Red',
+      bgHex: '#991B1B',
+      textHex: '#FFFFFF',
+    ),
+    ExcelHeaderColorPreset(
+      name: 'Deep Purple',
+      bgHex: '#6D28D9',
+      textHex: '#FFFFFF',
+    ),
+    ExcelHeaderColorPreset(
+      name: 'Ocean Teal',
+      bgHex: '#0F766E',
+      textHex: '#FFFFFF',
+    ),
+    ExcelHeaderColorPreset(
+      name: 'Soft Gray',
+      bgHex: '#E2E8F0',
+      textHex: '#0F172A',
+    ),
+  ];
+}
+
+/// User-customizable Excel font, header color & plain-white styling options.
+class ExcelFormattingOptions {
+  static const List<String> fontPresets = [
+    'Times New Roman',
+    'Calibri',
+    'Arial',
+    'Cambria',
+    'Georgia',
+    'Verdana',
+  ];
+
+  final String fontFamily;
+  final String headerBgHex;
+  final String headerTextHex;
+  final bool plainWhite;
+  final bool zebraStripes;
+  final int headerFontSize;
+  final int dataFontSize;
+
+  const ExcelFormattingOptions({
+    this.fontFamily = 'Times New Roman',
+    this.headerBgHex = '#1D4ED8',
+    this.headerTextHex = '#FFFFFF',
+    this.plainWhite = false,
+    this.zebraStripes = true,
+    this.headerFontSize = 11,
+    this.dataFontSize = 11,
+  });
+
+  const ExcelFormattingOptions.normalWhite({
+    this.fontFamily = 'Times New Roman',
+    this.headerFontSize = 11,
+    this.dataFontSize = 11,
+  })  : headerBgHex = '#FFFFFF',
+        headerTextHex = '#0F172A',
+        plainWhite = true,
+        zebraStripes = false;
+
+  ExcelFormattingOptions copyWith({
+    String? fontFamily,
+    String? headerBgHex,
+    String? headerTextHex,
+    bool? plainWhite,
+    bool? zebraStripes,
+    int? headerFontSize,
+    int? dataFontSize,
+  }) {
+    return ExcelFormattingOptions(
+      fontFamily: fontFamily ?? this.fontFamily,
+      headerBgHex: headerBgHex ?? this.headerBgHex,
+      headerTextHex: headerTextHex ?? this.headerTextHex,
+      plainWhite: plainWhite ?? this.plainWhite,
+      zebraStripes: zebraStripes ?? this.zebraStripes,
+      headerFontSize: headerFontSize ?? this.headerFontSize,
+      dataFontSize: dataFontSize ?? this.dataFontSize,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'fontFamily': fontFamily,
+        'headerBgHex': headerBgHex,
+        'headerTextHex': headerTextHex,
+        'plainWhite': plainWhite,
+        'zebraStripes': zebraStripes,
+        'headerFontSize': headerFontSize,
+        'dataFontSize': dataFontSize,
+      };
+
+  factory ExcelFormattingOptions.fromJson(Map<String, dynamic> json) {
+    return ExcelFormattingOptions(
+      fontFamily: (json['fontFamily'] as String?) ?? 'Times New Roman',
+      headerBgHex: (json['headerBgHex'] as String?) ?? '#1D4ED8',
+      headerTextHex: (json['headerTextHex'] as String?) ?? '#FFFFFF',
+      plainWhite: (json['plainWhite'] as bool?) ?? false,
+      zebraStripes: (json['zebraStripes'] as bool?) ?? true,
+      headerFontSize: (json['headerFontSize'] as int?) ?? 11,
+      dataFontSize: (json['dataFontSize'] as int?) ?? 11,
+    );
+  }
+}
+
 /// Manages `.xlsx` & `.csv` workbooks: create new sheets/tabs, auto-detect
 /// headers, append scanned rows, update by key column, undo/redo, and export.
 class ExcelService {
   final Future<Directory> Function() _documentsDirectoryProvider;
   final List<ExcelUndoEntry> _undoStack = [];
   final List<ExcelUndoEntry> _redoStack = [];
+  ExcelFormattingOptions defaultFormatting;
 
-  ExcelService({Future<Directory> Function()? documentsDirectoryProvider})
-      : _documentsDirectoryProvider =
+  ExcelService({
+    Future<Directory> Function()? documentsDirectoryProvider,
+    this.defaultFormatting = const ExcelFormattingOptions(),
+  }) : _documentsDirectoryProvider =
             documentsDirectoryProvider ?? getApplicationDocumentsDirectory;
 
   bool get canUndo => _undoStack.isNotEmpty;
@@ -1323,13 +1466,63 @@ class ExcelService {
 
   bool _matchesStarterHeaders(List<String> row) {
     final nonEmpty = row.map((c) => c.trim()).where((c) => c.isNotEmpty).toList();
-    if (nonEmpty.length != defaultStarterHeaders.length) return false;
-    for (var i = 0; i < defaultStarterHeaders.length; i++) {
-      if (nonEmpty[i].toLowerCase() != defaultStarterHeaders[i].toLowerCase()) {
-        return false;
+    if (nonEmpty.length == defaultStarterHeaders.length) {
+      var match = true;
+      for (var i = 0; i < defaultStarterHeaders.length; i++) {
+        if (nonEmpty[i].toLowerCase() != defaultStarterHeaders[i].toLowerCase()) {
+          match = false;
+          break;
+        }
       }
+      if (match) return true;
     }
-    return true;
+    const shortStarter = ['id / key', 'name / item', 'value / amount'];
+    if (nonEmpty.length == shortStarter.length) {
+      var match = true;
+      for (var i = 0; i < shortStarter.length; i++) {
+        if (nonEmpty[i].toLowerCase() != shortStarter[i]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) return true;
+    }
+    return false;
+  }
+
+  /// Re-applies [formatting] (font, header color, or plain white) to [filePath]
+  /// and saves as the active [defaultFormatting] for all future sheets.
+  Future<ExcelWorkbookPreview> reformatWorkbook({
+    required String filePath,
+    required String sheetName,
+    required ExcelFormattingOptions formatting,
+  }) async {
+    defaultFormatting = formatting;
+    final file = File(filePath);
+    if (!await file.exists()) {
+      throw FileSystemException('Workbook file not found', filePath);
+    }
+    final workbook = Excel.decodeBytes(await file.readAsBytes());
+    final resolvedSheet = workbook.tables.containsKey(sheetName)
+        ? sheetName
+        : (workbook.tables.keys.isNotEmpty
+            ? workbook.tables.keys.first
+            : sheetName);
+    final rowsAsText = workbook[resolvedSheet]
+        .rows
+        .map((r) => r.map((c) => _cellToString(c?.value)).toList())
+        .toList();
+    final headerIdx = rowsAsText.isEmpty ? 0 : _detectHeaderRowIndex(rowsAsText);
+    final outBytes = _saveStyledWorkbook(
+      workbook,
+      targetSheetName: resolvedSheet,
+      targetHeaderRowIdx: headerIdx,
+      formatting: formatting,
+    );
+    if (outBytes != null) {
+      await file.writeAsBytes(outBytes, flush: true);
+    }
+    return inspectWorkbook(filePath, preferredSheet: resolvedSheet);
   }
 
   /// Rebuilds into a fresh [Excel] instance so `excel: ^4.0.6` writes clean
@@ -1339,17 +1532,20 @@ class ExcelService {
     Excel source, {
     required String targetSheetName,
     int targetHeaderRowIdx = 0,
+    ExcelFormattingOptions? formatting,
   }) =>
       _saveStyledWorkbook(
         source,
         targetSheetName: targetSheetName,
         targetHeaderRowIdx: targetHeaderRowIdx,
+        formatting: formatting,
       );
 
   List<int>? _saveStyledWorkbook(
     Excel source, {
     required String targetSheetName,
     required int targetHeaderRowIdx,
+    ExcelFormattingOptions? formatting,
   }) {
     final fresh = Excel.createExcel();
     final sheetNames = source.tables.keys.toList();
@@ -1380,15 +1576,24 @@ class ExcelService {
         final hIdx = name == targetSheetName
             ? targetHeaderRowIdx
             : (rowsAsText.isEmpty ? 0 : _detectHeaderRowIndex(rowsAsText));
-        _applyProfessionalSheetStyle(dstSheet, headerRowIdx: hIdx);
+        _applyProfessionalSheetStyle(
+          dstSheet,
+          headerRowIdx: hIdx,
+          formatting: formatting,
+        );
       }
     }
     return fresh.save();
   }
 
-  /// Applies bold colored headers, thin cell borders, balanced alignment,
-  /// subtle zebra striping, row heights, and fitted column widths across active cells.
-  void _applyProfessionalSheetStyle(Sheet sheet, {int headerRowIdx = 0}) {
+  /// Applies user-selected font family (`Times New Roman`, `Calibri`, etc.),
+  /// header color or Normal White style, thin borders, and fitted widths.
+  void _applyProfessionalSheetStyle(
+    Sheet sheet, {
+    int headerRowIdx = 0,
+    ExcelFormattingOptions? formatting,
+  }) {
+    final fmt = formatting ?? defaultFormatting;
     final maxRow = sheet.maxRows;
     if (maxRow <= 0) return;
 
@@ -1402,28 +1607,60 @@ class ExcelService {
         final txt = _cellToString(row[c]?.value).trim();
         if (txt.isEmpty) continue;
         if (c + 1 > activeColCount) activeColCount = c + 1;
+        final longestLine = txt
+            .split('\n')
+            .fold<int>(0, (best, line) => math.max(best, line.length));
+        final effectiveLen = r == headerRowIdx ? longestLine + 2 : longestLine;
         final prev = colMaxChars[c] ?? 0;
-        if (txt.length > prev) colMaxChars[c] = txt.length;
+        if (effectiveLen > prev) colMaxChars[c] = effectiveLen;
       }
     }
     if (activeColCount == 0) return;
 
+    final maxFontScale = (math.max(fmt.headerFontSize, fmt.dataFontSize) / 11.0)
+        .clamp(1.0, 1.35);
+    final fittedColWidths = List<double>.generate(activeColCount, (c) {
+      final maxChars = colMaxChars[c] ?? 10;
+      return ((maxChars * maxFontScale) + 6).clamp(14.0, 44.0).toDouble();
+    });
+
+    int estimateLines(String text, double colWidth) {
+      final t = text.trim();
+      if (t.isEmpty) return 1;
+      final usable = math.max(8, (colWidth / maxFontScale).floor() - 3);
+      var lines = 0;
+      for (final part in t.split('\n')) {
+        lines += math.max(1, (part.length / usable).ceil());
+      }
+      return math.max(1, lines);
+    }
+
+    final borderHex = fmt.plainWhite ? '#94A3B8' : '#CBD5E1';
+    final headerBottomHex = fmt.plainWhite ? '#334155' : fmt.headerBgHex;
+    final resolvedHeaderBg = fmt.plainWhite ? '#FFFFFF' : fmt.headerBgHex;
+    final resolvedHeaderFg = fmt.plainWhite ? '#0F172A' : fmt.headerTextHex;
+    final resolvedOddBg = (fmt.plainWhite || !fmt.zebraStripes)
+        ? '#FFFFFF'
+        : '#F8FAFC';
+
     final thinBorder = Border(
       borderStyle: BorderStyle.Thin,
-      borderColorHex: ExcelColor.fromHexString('#CBD5E1'),
+      borderColorHex: ExcelColor.fromHexString(borderHex),
     );
     final headerBottomBorder = Border(
       borderStyle: BorderStyle.Medium,
-      borderColorHex: ExcelColor.fromHexString('#1E3A8A'),
+      borderColorHex: ExcelColor.fromHexString(headerBottomHex),
     );
 
     final headerStyle = CellStyle(
       bold: true,
-      fontSize: 11,
-      fontColorHex: ExcelColor.fromHexString('#FFFFFF'),
-      backgroundColorHex: ExcelColor.fromHexString('#1D4ED8'),
+      fontFamily: fmt.fontFamily,
+      fontSize: fmt.headerFontSize,
+      fontColorHex: ExcelColor.fromHexString(resolvedHeaderFg),
+      backgroundColorHex: ExcelColor.fromHexString(resolvedHeaderBg),
       horizontalAlign: HorizontalAlign.Center,
       verticalAlign: VerticalAlign.Center,
+      textWrapping: TextWrapping.WrapText,
       leftBorder: thinBorder,
       rightBorder: thinBorder,
       topBorder: thinBorder,
@@ -1435,11 +1672,13 @@ class ExcelService {
       required HorizontalAlign align,
     }) {
       return CellStyle(
-        fontSize: 10,
+        fontFamily: fmt.fontFamily,
+        fontSize: fmt.dataFontSize,
         fontColorHex: ExcelColor.fromHexString('#0F172A'),
         backgroundColorHex: ExcelColor.fromHexString(bgHex),
         horizontalAlign: align,
         verticalAlign: VerticalAlign.Center,
+        textWrapping: TextWrapping.WrapText,
         leftBorder: thinBorder,
         rightBorder: thinBorder,
         topBorder: thinBorder,
@@ -1449,8 +1688,8 @@ class ExcelService {
 
     final evenLeft = makeDataStyle(bgHex: '#FFFFFF', align: HorizontalAlign.Left);
     final evenRight = makeDataStyle(bgHex: '#FFFFFF', align: HorizontalAlign.Right);
-    final oddLeft = makeDataStyle(bgHex: '#F8FAFC', align: HorizontalAlign.Left);
-    final oddRight = makeDataStyle(bgHex: '#F8FAFC', align: HorizontalAlign.Right);
+    final oddLeft = makeDataStyle(bgHex: resolvedOddBg, align: HorizontalAlign.Left);
+    final oddRight = makeDataStyle(bgHex: resolvedOddBg, align: HorizontalAlign.Right);
 
     var dataVisualIdx = 0;
     for (var r = headerRowIdx; r < maxRow; r++) {
@@ -1464,8 +1703,20 @@ class ExcelService {
           rowValues.any((v) => _cellToString(v).trim().isNotEmpty);
       if (r != headerRowIdx && !hasContent) continue;
 
+      var maxLinesInRow = 1;
+      for (var c = 0; c < activeColCount; c++) {
+        final txt = _cellToString(rowValues[c]);
+        maxLinesInRow = math.max(
+          maxLinesInRow,
+          estimateLines(txt, fittedColWidths[c]),
+        );
+      }
+
       if (r == headerRowIdx) {
-        sheet.setRowHeight(r, 26);
+        final headerHeight =
+            (maxLinesInRow * (fmt.headerFontSize * 1.55) + 12)
+                .clamp(28.0, 80.0);
+        sheet.setRowHeight(r, headerHeight);
         for (var c = 0; c < activeColCount; c++) {
           sheet.updateCell(
             CellIndex.indexByColumnRow(columnIndex: c, rowIndex: r),
@@ -1474,7 +1725,10 @@ class ExcelService {
           );
         }
       } else {
-        sheet.setRowHeight(r, 21);
+        final dataHeight =
+            (maxLinesInRow * (fmt.dataFontSize * 1.50) + 10)
+                .clamp(22.0, 140.0);
+        sheet.setRowHeight(r, dataHeight);
         final isEven = dataVisualIdx % 2 == 0;
         dataVisualIdx++;
         for (var c = 0; c < activeColCount; c++) {
@@ -1493,9 +1747,7 @@ class ExcelService {
     }
 
     for (var c = 0; c < activeColCount; c++) {
-      final maxChars = colMaxChars[c] ?? 10;
-      final width = (maxChars + 5).clamp(14, 42).toDouble();
-      sheet.setColumnWidth(c, width);
+      sheet.setColumnWidth(c, fittedColWidths[c]);
     }
   }
 }

@@ -158,7 +158,8 @@ class TableDetectorService {
     }
 
     List<String> headers = const [];
-    if (cells.length > 1 && _looksLikeTableHeaderRow(cells.first)) {
+    if (cells.length > 1 &&
+        _looksLikeTableHeaderRow(cells.first, dataRows: cells.sublist(1))) {
       headers = cells.removeAt(0);
       confidences.removeAt(0);
     }
@@ -369,8 +370,14 @@ class TableDetectorService {
     return divs;
   }
 
-  static bool _looksLikeTableHeaderRow(List<String> row) {
-    final joined = row.join(' ').toLowerCase();
+  static bool _looksLikeTableHeaderRow(
+    List<String> row, {
+    List<List<String>> dataRows = const [],
+  }) {
+    final nonEmpty = row.map((c) => c.trim()).where((c) => c.isNotEmpty).toList();
+    if (nonEmpty.isEmpty) return false;
+
+    final joined = nonEmpty.join(' ').toLowerCase();
     final hasHeaderKeyword = joined.contains('id') ||
         joined.contains('no') ||
         joined.contains('name') ||
@@ -393,14 +400,69 @@ class TableDetectorService {
         joined.contains('student') ||
         joined.contains('class') ||
         joined.contains('s.no') ||
-        joined.contains('sl.no');
-    final hasCodeValue = row.any(
-      (c) => RegExp(r'\d{2,4}[A-Z]{1,5}\d{2,5}', caseSensitive: false)
-          .hasMatch(c.trim()),
+        joined.contains('sl.no') ||
+        joined.contains('product') ||
+        joined.contains('brand') ||
+        joined.contains('stock') ||
+        joined.contains('category') ||
+        joined.contains('customer') ||
+        joined.contains('phone') ||
+        joined.contains('email') ||
+        joined.contains('city') ||
+        joined.contains('status') ||
+        joined.contains('unit') ||
+        joined.contains('rate') ||
+        joined.contains('tax') ||
+        joined.contains('gst') ||
+        joined.contains('subject') ||
+        joined.contains('month') ||
+        joined.contains('salary') ||
+        joined.contains('balance') ||
+        joined.contains('particular') ||
+        joined.contains('title');
+    final hasCodeValue = nonEmpty.any(
+      (c) =>
+          RegExp(r'\d{2,4}[A-Z]{1,5}\d{2,5}', caseSensitive: false)
+              .hasMatch(c) ||
+          RegExp(r'^[A-Z]{2,5}[-_/]\d{2,}', caseSensitive: false).hasMatch(c),
     );
-    final hasMostlyNumbers = row.where((c) => double.tryParse(c.trim()) != null).length >=
-        math.max(1, row.length ~/ 2);
-    return hasHeaderKeyword && !hasCodeValue && !hasMostlyNumbers;
+    final hasDateValue = nonEmpty.any(
+      (c) => RegExp(r'^\d{1,4}[/\-.]\d{1,2}[/\-.]\d{2,4}$').hasMatch(c),
+    );
+    final numCount = nonEmpty
+        .where(
+          (c) =>
+              double.tryParse(c.replaceAll(RegExp(r'[,₹$%]'), '').trim()) !=
+              null,
+        )
+        .length;
+    final hasMostlyNumbers = numCount >= math.max(1, nonEmpty.length ~/ 2);
+    if (hasHeaderKeyword && !hasCodeValue && !hasDateValue && !hasMostlyNumbers) {
+      return true;
+    }
+
+    // Structural fallback: if row 0 is short label-like words (zero numbers/codes/dates)
+    // while rows below contain numeric, date, or ID-code data, treat row 0 as headers.
+    if (dataRows.isNotEmpty &&
+        nonEmpty.length >= 2 &&
+        numCount == 0 &&
+        !hasCodeValue &&
+        !hasDateValue &&
+        nonEmpty.every((c) => c.length <= 28)) {
+      final dataHasStructuredValues = dataRows.any(
+        (r) => r.any((cell) {
+          final t = cell.trim();
+          if (t.isEmpty) return false;
+          final cleaned = t.replaceAll(RegExp(r'[,₹$%]'), '').trim();
+          return double.tryParse(cleaned) != null ||
+              RegExp(r'^\d{1,4}[/\-.]\d{1,2}[/\-.]\d{2,4}$').hasMatch(t) ||
+              RegExp(r'^[A-Z]{1,5}[-_/]?\d{2,}', caseSensitive: false)
+                  .hasMatch(t);
+        }),
+      );
+      if (dataHasStructuredValues) return true;
+    }
+    return false;
   }
 
   static List<double> _extractLinePeaks(
@@ -608,6 +670,32 @@ class TableDetectorService {
         ...existing.cellConfidences,
         ...nextPage.cellConfidences,
       ],
+    );
+  }
+
+  /// Converts parsed receipt/invoice line items into a structured [DetectedTableGrid]
+  /// with real receipt headers (`Bill / ID`, `Item`, `Qty`, `Rate`, `Amount`, `Date`).
+  static DetectedTableGrid buildGridFromReceipt(ReceiptParseResult receipt) {
+    final rows = receipt.toLineItemRows();
+    const headers = ['Bill / ID', 'Item', 'Qty', 'Rate', 'Amount', 'Date'];
+    final colCount = headers.length;
+    final rDivs = List<double>.generate(
+      rows.length + 1,
+      (idx) => double.parse((0.05 + (0.90 * idx / rows.length)).toStringAsFixed(3)),
+    );
+    final cDivs = List<double>.generate(
+      colCount + 1,
+      (idx) => double.parse((0.03 + (0.94 * idx / colCount)).toStringAsFixed(3)),
+    );
+    return DetectedTableGrid(
+      rowDividers: rDivs,
+      colDividers: cDivs,
+      detectedHeaders: headers,
+      cells: rows,
+      cellConfidences: List<List<double>>.generate(
+        rows.length,
+        (_) => List<double>.filled(colCount, 0.90),
+      ),
     );
   }
 

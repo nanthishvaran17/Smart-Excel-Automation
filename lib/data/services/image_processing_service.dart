@@ -104,28 +104,28 @@ class ImageProcessingService {
 
     var working = decoded;
 
-    // 2. Deskew small tilt angles (-12..+12 deg)
-    if (autoDeskew && skew.abs() > 0.6 && skew.abs() <= 15.0) {
+    // 2. Deskew clear tilt angles (1.5..10 deg); avoid micro-rotations on crisp frames
+    if (autoDeskew && skew.abs() >= 1.5 && skew.abs() <= 10.0) {
       working = img.copyRotate(working, angle: -skew);
     }
 
-    // 3. Auto-fix low light & shadow unevenness
+    // 3. Auto-fix low light gently without clipping crisp black text
     var enhanced = false;
-    if (autoFixLowLight && brightness < 0.45) {
+    if (autoFixLowLight && brightness < 0.40) {
       working = img.adjustColor(
         working,
-        brightness: 1.22,
-        contrast: 1.25,
-        gamma: 0.82,
+        brightness: 1.20,
+        contrast: 1.18,
+        gamma: 0.85,
       );
       enhanced = true;
     } else {
-      working = img.adjustColor(working, contrast: 1.12);
+      working = img.adjustColor(working, contrast: 1.06);
       enhanced = true;
     }
 
-    // 4. Sharpen mildly blurry captures (3x3 unsharp kernel)
-    if (autoSharpen && sharpness < 0.55) {
+    // 4. Sharpen only genuinely blurry captures so sharp photos avoid ring artifacts
+    if (autoSharpen && sharpness < 0.22) {
       working = img.convolution(
         working,
         filter: [

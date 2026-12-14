@@ -345,10 +345,10 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         if (isSample) {
           finalGrid = TableDetectorService.defaultSampleGrid();
         } else {
-          final primaryBytes =
-              fromUploadedImage ? rawBytes : processed.enhancedBytes;
-          final secondaryBytes =
-              fromUploadedImage ? processed.enhancedBytes : rawBytes;
+          // Send crisp un-altered frame first so camera edge text is never cropped out;
+          // fall back to contrast-enhanced frame if needed.
+          final primaryBytes = rawBytes;
+          final secondaryBytes = processed.enhancedBytes;
           final ocrSvc = ref.read(ocrServiceProvider);
 
           List<OcrPositionedElement> tableElements = const [];
@@ -493,8 +493,9 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         ...?ws.excelPreview?.keyToRowIndex.keys,
       };
 
-      final primaryOcrBytes =
-          fromUploadedImage ? rawBytes : processed.croppedRegionBytes;
+      final primaryOcrBytes = (mode == ScanMode.singleValue && !fromUploadedImage)
+          ? processed.croppedRegionBytes
+          : rawBytes;
       final proofBytes =
           fromUploadedImage ? rawBytes : processed.croppedRegionBytes;
 
@@ -507,9 +508,12 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               knownKeys: knownKeys,
             );
         if (ocr.filteredValue.isEmpty && ocr.rawText.isEmpty) {
+          final fallbackBytes = primaryOcrBytes == rawBytes
+              ? processed.enhancedBytes
+              : rawBytes;
           final fullPageOcr =
               await ref.read(ocrServiceProvider).recognizeFromBytes(
-                    imageBytes: processed.enhancedBytes,
+                    imageBytes: fallbackBytes,
                     valueType: session.valueType,
                     ocrCorrections: corrections,
                     knownKeys: knownKeys,
@@ -653,11 +657,42 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         return;
       }
 
+      DetectedTableGrid? detectedGrid;
+      if (!isSample && !autoSaveMode && session.mode != ScanMode.singleValue) {
+        if (ocr.receiptData != null && ocr.receiptData!.items.isNotEmpty) {
+          detectedGrid = TableDetectorService.buildGridFromReceipt(
+            ocr.receiptData!,
+          );
+        } else if (ocr.extractedKeyValues.length < 2) {
+          try {
+            final tableElements = await ref
+                .read(ocrServiceProvider)
+                .recognizeTableElementsFromBytes(primaryOcrBytes);
+            if (tableElements.isNotEmpty) {
+              final candidateGrid = await ref
+                  .read(tableDetectorServiceProvider)
+                  .detectTableGridWithOcr(
+                    primaryOcrBytes,
+                    ocrElements: tableElements,
+                  );
+              if (candidateGrid.colCount >= 2 &&
+                  TableDetectorService.isCoherentTableGrid(candidateGrid)) {
+                detectedGrid = candidateGrid;
+              }
+            }
+          } catch (_) {
+            detectedGrid = null;
+          }
+        }
+      }
+
+      if (!mounted) return;
       _isOverlayOpen = true;
       try {
         await showScanToSheetPopup(
           context,
           ocrResult: ocr,
+          tableGrid: detectedGrid,
           proofBytes: proofBytes,
         );
       } finally {
@@ -968,10 +1003,48 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                 Text(
-                  'Scanner Tools',
+                  'Scanner Options',
                   style: Theme.of(ctx).textTheme.titleLarge,
                 ),
                 const SizedBox(height: AppTheme.s8),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.grid_on_rounded),
+                  title: const Text('Scan Mode'),
+                  subtitle: Text(
+                    ref.read(workspaceProvider).activeSession?.mode.label ??
+                        'Table',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    final session = ref.read(workspaceProvider).activeSession;
+                    final selectedMode = await showMobilePickerSheet<ScanMode>(
+                      context: context,
+                      title: 'Select Scan Mode',
+                      headerIcon: Icons.tune_rounded,
+                      selectedValue: session?.mode ?? ScanMode.table,
+                      options: ScanMode.values
+                          .map(
+                            (m) => MobilePickerOption<ScanMode>(
+                              value: m,
+                              label: m.label,
+                              icon: switch (m) {
+                                ScanMode.table => Icons.grid_on_rounded,
+                                ScanMode.document => Icons.article_outlined,
+                                ScanMode.singleValue => Icons.pin_rounded,
+                              },
+                            ),
+                          )
+                          .toList(),
+                    );
+                    if (selectedMode != null && mounted) {
+                      await ref
+                          .read(workspaceProvider.notifier)
+                          .updateActiveMode(selectedMode);
+                    }
+                  },
+                ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   secondary: const Icon(Icons.layers_outlined),
@@ -1081,7 +1154,6 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final ws = ref.watch(workspaceProvider);
-    final session = ws.activeSession;
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -1200,36 +1272,6 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                               child: Stack(
                                 children: [
                                   Positioned(
-                                    left: 8,
-                                    top: 6,
-                                    right: 34,
-                                    child: Align(
-                                      alignment: Alignment.centerLeft,
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                          vertical: 3,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: Colors.black.withValues(alpha: 0.72),
-                                          borderRadius: BorderRadius.circular(8),
-                                        ),
-                                        child: Text(
-                                          ws.excelPreview != null
-                                              ? '${ExcelService.cleanDisplayTitle(ws.excelPreview!.fileName)} • ${ws.excelPreview!.activeSheet}'
-                                              : 'Sheet1',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  Positioned(
                                     right: 0,
                                     bottom: 0,
                                     child: GestureDetector(
@@ -1277,7 +1319,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               ),
             ),
 
-            // 3. Clean Top Bar (Mode Picker, Count, Flash, More Tools)
+            // 3. Clean Minimal Camera Top Bar (Sheet badge, Auto pill, Flash, Options)
             Positioned(
               left: 12,
               right: 12,
@@ -1285,163 +1327,99 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               child: Row(
                 children: [
                   Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(20),
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const SetupScreen(),
+                            ),
+                          );
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 7,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.62),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.table_chart_outlined,
+                                size: 15,
+                                color: AppTheme.accent,
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  ws.excelPreview != null
+                                      ? ExcelService.cleanDisplayTitle(
+                                          ws.excelPreview!.fileName,
+                                        )
+                                      : 'Quick Sheet',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: _toggleAutoCapture,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _autoCapture
+                            ? AppTheme.accent
+                            : Colors.black.withValues(alpha: 0.58),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
                       child: Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          InkWell(
-                            borderRadius: BorderRadius.circular(20),
-                            onTap: () async {
-                              final selectedMode =
-                                  await showMobilePickerSheet<ScanMode>(
-                                context: context,
-                                title: 'Select Scan Mode',
-                                headerIcon: Icons.tune_rounded,
-                                selectedValue: session?.mode ?? ScanMode.table,
-                                options: ScanMode.values
-                                    .map(
-                                      (m) => MobilePickerOption<ScanMode>(
-                                        value: m,
-                                        label: m.label,
-                                        icon: switch (m) {
-                                          ScanMode.table =>
-                                            Icons.grid_on_rounded,
-                                          ScanMode.document =>
-                                            Icons.article_outlined,
-                                          ScanMode.singleValue =>
-                                            Icons.pin_rounded,
-                                        },
-                                      ),
-                                    )
-                                    .toList(),
-                              );
-                              if (selectedMode != null && mounted) {
-                                await ref
-                                    .read(workspaceProvider.notifier)
-                                    .updateActiveMode(selectedMode);
-                              }
-                            },
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 7,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.65),
-                                borderRadius: BorderRadius.circular(20),
-                                border: Border.all(
-                                  color:
-                                      AppTheme.accent.withValues(alpha: 0.7),
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    switch (session?.mode ?? ScanMode.table) {
-                                      ScanMode.table => Icons.grid_on_rounded,
-                                      ScanMode.document => Icons.article_outlined,
-                                      ScanMode.singleValue => Icons.pin_rounded,
-                                    },
-                                    size: 15,
-                                    color: AppTheme.accent,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    session?.mode.label ?? 'Table',
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 2),
-                                  const Icon(
-                                    Icons.keyboard_arrow_down_rounded,
-                                    size: 16,
-                                    color: Colors.white70,
-                                  ),
-                                ],
-                              ),
+                          Icon(
+                            _autoCapture
+                                ? Icons.timer_rounded
+                                : Icons.timer_off_outlined,
+                            size: 15,
+                            color: Colors.white,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            l10n.t('auto_capture'),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          InkWell(
-                            borderRadius: BorderRadius.circular(20),
-                            onTap: () {
-                              Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) => const SetupScreen(),
-                                ),
-                              );
-                            },
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 7,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.55),
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(
-                                    Icons.table_chart_outlined,
-                                    size: 14,
-                                    color: Colors.white70,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  ConstrainedBox(
-                                    constraints: const BoxConstraints(maxWidth: 110),
-                                    child: Text(
-                                      ws.excelPreview != null
-                                          ? ExcelService.cleanDisplayTitle(
-                                              ws.excelPreview!.fileName,
-                                            )
-                                          : 'Choose Sheet',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          if ((session?.scannedCount ?? 0) > 0)
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 7,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.55),
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child: Text(
-                                '${session!.scannedCount} saved',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
                         ],
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 6),
                   IconButton.filledTonal(
                     style: IconButton.styleFrom(
-                      backgroundColor: Colors.black.withValues(alpha: 0.55),
+                      backgroundColor: Colors.black.withValues(alpha: 0.58),
                       foregroundColor: _flashOn ? Colors.amber : Colors.white,
                     ),
                     tooltip: l10n.t('flash'),
@@ -1455,10 +1433,10 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                   const SizedBox(width: 6),
                   IconButton.filledTonal(
                     style: IconButton.styleFrom(
-                      backgroundColor: Colors.black.withValues(alpha: 0.55),
+                      backgroundColor: Colors.black.withValues(alpha: 0.58),
                       foregroundColor: Colors.white,
                     ),
-                    tooltip: 'Scanner Tools',
+                    tooltip: 'Scanner Options',
                     onPressed: _openScannerToolsSheet,
                     icon: const Icon(Icons.more_horiz_rounded),
                   ),
@@ -1533,7 +1511,80 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                 ),
               ),
 
-            // 4. Balanced Bottom Camera Dock
+            if (_isProcessing)
+              Positioned(
+                left: 24,
+                right: 24,
+                bottom: 102,
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.78),
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppTheme.accent,
+                          ),
+                        ),
+                        SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            'Reading & converting scan...',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              )
+            else if (!_autoCapture)
+              Positioned(
+                left: 24,
+                right: 24,
+                bottom: 100,
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.50),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: const Text(
+                      'Align document inside frame & tap Capture',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
+            // 4. Clean 3-Button Camera Dock (Gallery • Scan • Test Sample)
             Positioned(
               left: 16,
               right: 16,
@@ -1556,21 +1607,8 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                         onTap: _isProcessing ? null : _pickFromGallery,
                       ),
                     ),
-                    Expanded(
-                      child: _DockActionTile(
-                        icon: Icons.science_outlined,
-                        label: l10n.t('demo_sample'),
-                        color: Colors.amberAccent,
-                        onTap: _isProcessing
-                            ? null
-                            : () => _captureAndProcess(
-                                  overrideBytes: _buildSampleBytes(),
-                                  isSample: true,
-                                ),
-                      ),
-                    ),
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
                       child: GestureDetector(
                         onTap: _isProcessing ? null : () => _captureAndProcess(),
                         child: Container(
@@ -1600,21 +1638,15 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                     ),
                     Expanded(
                       child: _DockActionTile(
-                        icon: _autoCapture
-                            ? Icons.timer_rounded
-                            : Icons.timer_off_outlined,
-                        label: l10n.t('auto_capture'),
-                        color: _autoCapture ? AppTheme.accent : Colors.white70,
-                        isActive: _autoCapture,
-                        onTap: _toggleAutoCapture,
-                      ),
-                    ),
-                    Expanded(
-                      child: _DockActionTile(
-                        icon: Icons.document_scanner_outlined,
-                        label: 'Doc',
-                        onTap:
-                            _isProcessing ? null : _launchMlKitDocumentScanner,
+                        icon: Icons.science_outlined,
+                        label: l10n.t('demo_sample'),
+                        color: Colors.amberAccent,
+                        onTap: _isProcessing
+                            ? null
+                            : () => _captureAndProcess(
+                                  overrideBytes: _buildSampleBytes(),
+                                  isSample: true,
+                                ),
                       ),
                     ),
                   ],
@@ -1661,14 +1693,12 @@ class _DockActionTile extends StatelessWidget {
   final IconData icon;
   final String label;
   final Color color;
-  final bool isActive;
   final VoidCallback? onTap;
 
   const _DockActionTile({
     required this.icon,
     required this.label,
     this.color = Colors.white,
-    this.isActive = false,
     required this.onTap,
   });
 
@@ -1679,13 +1709,6 @@ class _DockActionTile extends StatelessWidget {
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-        decoration: isActive
-            ? BoxDecoration(
-                color: color.withValues(alpha: 0.18),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: color.withValues(alpha: 0.55)),
-              )
-            : null,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [

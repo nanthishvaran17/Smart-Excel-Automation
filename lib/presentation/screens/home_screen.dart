@@ -1,11 +1,13 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
-import '../../data/services/google_auth_service.dart';
-import '../../domain/entities/scanning.dart';
+import '../../core/widgets/top_pull_down_drawer.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
 import '../widgets/excel_power_sheets.dart';
@@ -77,7 +79,7 @@ class HomeScreen extends ConsumerWidget {
         child: ListView(
           padding: const EdgeInsets.all(AppTheme.s16),
           children: [
-            // Hero Quick Scan CTA (single clean title + single primary CTA)
+            // Hero Quick Scan CTA (1. Scan -> 2. Excel -> 3. Use / Share)
             Container(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
@@ -98,7 +100,7 @@ class HomeScreen extends ConsumerWidget {
                   ),
                 ],
               ),
-              padding: const EdgeInsets.all(AppTheme.s24),
+              padding: const EdgeInsets.all(20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -106,7 +108,7 @@ class HomeScreen extends ConsumerWidget {
                     children: [
                       const Expanded(
                         child: Text(
-                          'Scan to Sheet',
+                          'Scan → Excel',
                           style: TextStyle(
                             color: Colors.white,
                             fontSize: 22,
@@ -123,11 +125,32 @@ class HomeScreen extends ConsumerWidget {
                         ),
                     ],
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 8),
+                  const Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      _StepBadge(text: '1. Scan'),
+                      Icon(
+                        Icons.arrow_forward_rounded,
+                        size: 14,
+                        color: Colors.white70,
+                      ),
+                      _StepBadge(text: '2. Excel'),
+                      Icon(
+                        Icons.arrow_forward_rounded,
+                        size: 14,
+                        color: Colors.white70,
+                      ),
+                      _StepBadge(text: '3. Use / Share'),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
                   Text(
-                    l10n.t('start_scan_sub'),
+                    'Snap any paper, bill, or table — convert straight into an Excel file.',
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: Colors.white.withValues(alpha: 0.88),
+                          color: Colors.white.withValues(alpha: 0.90),
                         ),
                   ),
                   const SizedBox(height: AppTheme.s16),
@@ -137,6 +160,7 @@ class HomeScreen extends ConsumerWidget {
                       style: FilledButton.styleFrom(
                         backgroundColor: AppTheme.accent,
                         foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
                       ),
                       onPressed: () {
                         HapticFeedback.mediumImpact();
@@ -151,225 +175,143 @@ class HomeScreen extends ConsumerWidget {
             ),
             const SizedBox(height: AppTheme.s16),
 
-            // Active Excel & Google Sheet Conversion Card
+            // Active Excel File Card (Use or Share in 1 tap)
             SmartCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
-                      Expanded(
-                        child: InkWell(
+                      Container(
+                        padding: const EdgeInsets.all(9),
+                        decoration: BoxDecoration(
+                          color: AppTheme.accent.withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(10),
-                          onTap: preview == null
-                              ? null
-                              : () => showExcelWorkbookPreviewSheet(
-                                    context,
-                                    preview,
-                                  ),
-                          child: Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(8),
-                                decoration: BoxDecoration(
-                                  color: scheme.primary.withValues(alpha: 0.1),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Icon(
-                                  Icons.table_chart_rounded,
-                                  color: scheme.primary,
-                                  size: 20,
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      preview?.fileName ?? 'No Sheet Selected',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style:
-                                          Theme.of(context).textTheme.titleMedium,
-                                    ),
-                                    if (preview != null)
-                                      Text(
-                                        '${preview.activeSheet} • ${preview.totalDataRows} rows • Tap to open',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style:
-                                            Theme.of(context).textTheme.bodySmall,
-                                      ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
+                        ),
+                        child: const Icon(
+                          Icons.table_chart_rounded,
+                          color: AppTheme.accent,
+                          size: 20,
                         ),
                       ),
-                      if (preview != null)
-                        IconButton(
-                          tooltip: 'Open & Edit Excel',
-                          onPressed: () =>
-                              showExcelWorkbookPreviewSheet(context, preview),
-                          icon: const Icon(Icons.edit_note_rounded),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              preview?.fileName ?? 'No Excel File Yet',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            Text(
+                              preview != null
+                                  ? '${preview.activeSheet} • ${preview.totalDataRows} rows ready'
+                                  : 'Tap New Excel or Scan to create one',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
                         ),
+                      ),
+                      TextButton(
+                        onPressed: () =>
+                            _showSwitchExcelOptions(context, ref),
+                        child: const Text('Switch'),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => const SetupScreen(),
-                              ),
-                            );
-                          },
-                          icon: const Icon(Icons.swap_horiz_rounded, size: 18),
-                          label: const Text(
-                            'Change',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                  if (preview != null)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            onPressed: () => showExcelWorkbookPreviewSheet(
+                              context,
+                              preview,
+                            ),
+                            icon: const Icon(Icons.visibility_outlined, size: 18),
+                            label: const Text(
+                              'Open & Use',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () =>
-                              _showQuickCreateSheetDialog(context, ref),
-                          icon: const Icon(Icons.add_rounded, size: 18),
-                          label: const Text(
-                            'New Excel',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              final f = File(preview.filePath);
+                              if (!await f.exists()) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                        'Scan or add one entry first to share.',
+                                      ),
+                                    ),
+                                  );
+                                }
+                                return;
+                              }
+                              await SharePlus.instance.share(
+                                ShareParams(
+                                  files: [XFile(preview.filePath)],
+                                  text:
+                                      '${preview.fileName} (${preview.activeSheet})',
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.share_outlined, size: 18),
+                            label: const Text(
+                              'Share .xlsx',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                  if (preview != null) ...[
-                    const SizedBox(height: 8),
+                      ],
+                    )
+                  else
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton.tonalIcon(
-                        onPressed: () async {
-                          try {
-                            await ref
-                                .read(workspaceProvider.notifier)
-                                .syncActiveWorkbookToGoogleDrive(
-                                  convertToGoogleSheet: true,
-                                );
-                            if (!context.mounted) return;
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                backgroundColor: AppTheme.accent,
-                                content: Text(
-                                  'Converted Excel to Google Sheet in Drive!',
-                                ),
-                              ),
-                            );
-                          } on GoogleAuthException catch (e) {
-                            if (!context.mounted) return;
-                            if (e.requiresScopeAuthorization) {
-                              await showGoogleDrivePickerSheet(context, ref);
-                            } else {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  backgroundColor: AppTheme.danger,
-                                  content: Text(e.message),
-                                ),
-                              );
-                            }
-                          } catch (e) {
-                            if (!context.mounted) return;
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                backgroundColor: AppTheme.danger,
-                                content: Text('$e'),
-                              ),
-                            );
-                          }
-                        },
-                        icon: const Icon(Icons.add_to_drive_rounded, size: 18),
-                        label: const Text('Convert to Google Sheet (Drive)'),
+                        onPressed: () =>
+                            _showQuickCreateSheetDialog(context, ref),
+                        icon: const Icon(Icons.add_rounded, size: 18),
+                        label: const Text('Create New Excel'),
                       ),
                     ),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(height: AppTheme.s24),
-
-            // Quick Scan Modes (Table, Form/Text, Quick Cell)
-            Text(
-              l10n.t('quick_actions'),
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: AppTheme.s8),
-            IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _QuickModeTile(
-                    icon: Icons.grid_on_rounded,
-                    label: l10n.t('mode_table'),
-                    color: AppTheme.accent,
-                    onTap: () => _openMode(ref, ScanMode.table),
-                  ),
-                  const SizedBox(width: AppTheme.s8),
-                  _QuickModeTile(
-                    icon: Icons.article_outlined,
-                    label: l10n.t('mode_document'),
-                    color: AppTheme.primary,
-                    onTap: () => _openMode(ref, ScanMode.document),
-                  ),
-                  const SizedBox(width: AppTheme.s8),
-                  _QuickModeTile(
-                    icon: Icons.pin_rounded,
-                    label: l10n.t('mode_single'),
-                    color: const Color(0xFF7C3AED),
-                    onTap: () => _openMode(ref, ScanMode.singleValue),
-                  ),
                 ],
               ),
             ),
             const SizedBox(height: AppTheme.s16),
 
-            // Single clean link to Sheets tab (avoids duplicating the full list on Home)
-            SmartCard(
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppTheme.s16,
-                vertical: 12,
-              ),
-              onTap: () {
-                HapticFeedback.selectionClick();
-                ref.read(navIndexProvider.notifier).setIndex(2);
-              },
+            // Clean 2-Tile Shortcuts (Simple & Jargon-free)
+            IntrinsicHeight(
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Icon(Icons.folder_copy_outlined, color: scheme.primary),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'All Scanned Sheets (${workspace.sessions.length})',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        Text(
-                          'View Excel files, entries & Drive sync',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
-                    ),
+                  _QuickModeTile(
+                    icon: Icons.add_box_outlined,
+                    label: 'New Excel',
+                    color: AppTheme.accent,
+                    onTap: () => _showQuickCreateSheetDialog(context, ref),
                   ),
-                  const Icon(Icons.chevron_right_rounded),
+                  const SizedBox(width: 12),
+                  _QuickModeTile(
+                    icon: Icons.folder_copy_outlined,
+                    label: 'Saved Sheets (${workspace.sessions.length})',
+                    color: scheme.primary,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      ref.read(navIndexProvider.notifier).setIndex(2);
+                    },
+                  ),
                 ],
               ),
             ),
@@ -379,10 +321,64 @@ class HomeScreen extends ConsumerWidget {
     );
   }
 
-  Future<void> _openMode(WidgetRef ref, ScanMode mode) async {
-    HapticFeedback.selectionClick();
-    await ref.read(workspaceProvider.notifier).updateActiveMode(mode);
-    ref.read(navIndexProvider.notifier).setIndex(1);
+  Future<void> _showSwitchExcelOptions(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    await showMobileBottomSheet<void>(
+      context: context,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Choose Excel File',
+              style: Theme.of(ctx).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 8),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.add_rounded, color: AppTheme.accent),
+              title: const Text('Create New Blank Excel'),
+              subtitle: const Text('Start a fresh file or pick a template'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _showQuickCreateSheetDialog(context, ref);
+              },
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.folder_open_rounded),
+              title: const Text('Open Saved Sheets / History'),
+              subtitle: const Text('View all saved Excel files'),
+              onTap: () {
+                Navigator.pop(ctx);
+                ref.read(navIndexProvider.notifier).setIndex(2);
+              },
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.tune_rounded),
+              title: const Text('Upload File or Connect Google Sheet'),
+              subtitle: const Text('Import local .xlsx or Drive sheet'),
+              onTap: () {
+                Navigator.pop(ctx);
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const SetupScreen()),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _showQuickCreateSheetDialog(
@@ -399,6 +395,31 @@ class HomeScreen extends ConsumerWidget {
         ),
       );
     }
+  }
+}
+
+class _StepBadge extends StatelessWidget {
+  final String text;
+
+  const _StepBadge({required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Text(
+        text,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
   }
 }
 

@@ -183,17 +183,21 @@ class GoogleAuthService {
     return null;
   }
 
-  /// Attempts automatic silent sign-in on startup if the staff previously
-  /// signed in with their Google Account. Safe no-op offline or in unit tests.
+  /// Attempts automatic silent sign-in on startup ONLY if the user previously
+  /// signed in with their Google Account. Never triggers an unprompted sign-in
+  /// popup when offline or logged out.
   Future<GoogleAccountSession?> tryAutoSilentSignIn() async {
     try {
+      final cached = await _restoreCachedSession();
+      if (cached == null) return null;
+
       await _ensureInitialized().timeout(const Duration(seconds: 3));
       final attempt = GoogleSignIn.instance.attemptLightweightAuthentication();
       final account = attempt != null
           ? await attempt.timeout(const Duration(seconds: 3))
           : null;
       if (account == null) {
-        return await _restoreCachedSession();
+        return cached;
       }
 
       _currentAccount = account;

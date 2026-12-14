@@ -9,6 +9,7 @@ import '../../data/services/auth_security_service.dart';
 import '../../domain/entities/reports.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
+import '../widgets/excel_power_sheets.dart';
 import '../widgets/google_drive_picker_sheet.dart';
 import '../widgets/sheet_access_dialog.dart';
 import 'login_screen.dart';
@@ -277,81 +278,116 @@ class ProfileSettingsScreen extends ConsumerWidget {
 
           // 4. Security & Data (clean 1-by-1 rows)
           _SettingsSectionHeader(title: l10n.t('security_section')),
-          SmartCard(
-            padding: EdgeInsets.zero,
-            child: Column(
-              children: [
-                FutureBuilder<BiometricCapability>(
-                  future: ref
-                      .read(authSecurityServiceProvider)
-                      .getBiometricCapability(),
-                  builder: (context, snap) {
-                    return SwitchListTile(
-                      secondary: Icon(
-                        Icons.fingerprint_rounded,
-                        color: scheme.secondary,
-                      ),
-                      title: Text(l10n.t('app_lock')),
-                      subtitle: Text(
-                        snap.data?.displayLabel ?? 'Fingerprint or PIN on open',
-                      ),
-                      value: auth.biometricLockEnabled,
-                      onChanged: (enabled) async {
-                        if (enabled) {
-                          final outcome = await ref
-                              .read(authProvider.notifier)
-                              .unlockWithBiometric(
-                                'Confirm fingerprint to enable App Lock',
+          StatefulBuilder(
+            builder: (secCtx, setSecurityState) => SmartCard(
+              padding: EdgeInsets.zero,
+              child: Column(
+                children: [
+                  FutureBuilder<BiometricCapability>(
+                    future: ref
+                        .read(authSecurityServiceProvider)
+                        .getBiometricCapability(),
+                    builder: (context, snap) {
+                      return SwitchListTile(
+                        secondary: Icon(
+                          Icons.fingerprint_rounded,
+                          color: scheme.secondary,
+                        ),
+                        title: Text(l10n.t('app_lock')),
+                        subtitle: Text(
+                          snap.data?.displayLabel ?? 'Fingerprint or PIN on open',
+                        ),
+                        value: auth.biometricLockEnabled,
+                        onChanged: (enabled) async {
+                          final sec = ref.read(authSecurityServiceProvider);
+                          if (enabled) {
+                            final hasCustomPin = await sec.hasPinConfigured();
+                            if (!hasCustomPin) {
+                              if (!context.mounted) return;
+                              final pinCreated =
+                                  await _showPinDialog(context, ref);
+                              if (!pinCreated) return;
+                              setSecurityState(() {});
+                            }
+                            if (!context.mounted) return;
+                            final outcome = await ref
+                                .read(authProvider.notifier)
+                                .unlockWithBiometric(
+                                  'Confirm fingerprint to enable App Lock',
+                                );
+                            if (!context.mounted) return;
+                            if (!outcome.isSuccess &&
+                                outcome.status !=
+                                    BiometricAuthStatus.unavailable) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text(outcome.message)),
                               );
-                          if (!context.mounted) return;
-                          if (!outcome.isSuccess &&
-                              outcome.status !=
-                                  BiometricAuthStatus.unavailable) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text(outcome.message)),
+                              return;
+                            }
+                          } else {
+                            final verified =
+                                await _verifyIdentityBeforeUnlockDisable(
+                              context,
+                              ref,
                             );
-                            return;
+                            if (!verified) return;
                           }
-                        }
-                        await ref
-                            .read(authProvider.notifier)
-                            .setBiometricLockEnabled(enabled);
-                      },
-                    );
-                  },
-                ),
-                const Divider(),
-                ListTile(
-                  leading: const Icon(Icons.lock_outline_rounded),
-                  title: Text(l10n.t('change_pin')),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => _showPinDialog(context, ref),
-                ),
-                const Divider(),
-                ListTile(
-                  leading: const Icon(Icons.bookmarks_outlined),
-                  title: Text(l10n.t('saved_templates_title')),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '${ws.areaTemplates.length + ws.tableTemplates.length}',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                      const Icon(Icons.chevron_right_rounded),
-                    ],
+                          await ref
+                              .read(authProvider.notifier)
+                              .setBiometricLockEnabled(enabled);
+                        },
+                      );
+                    },
                   ),
-                  onTap: () => _showTemplatesSheet(context, ref),
-                ),
-                const Divider(),
-                ListTile(
-                  leading: const Icon(Icons.tune_rounded),
-                  title: Text(l10n.t('advanced')),
-                  subtitle: Text(l10n.t('advanced_sub')),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => _showAdvancedSheet(context, ref),
-                ),
-              ],
+                  const Divider(),
+                  FutureBuilder<bool>(
+                    future: ref
+                        .read(authSecurityServiceProvider)
+                        .hasPinConfigured(),
+                    builder: (context, pinSnap) {
+                      final hasPin = pinSnap.data ?? false;
+                      return ListTile(
+                        leading: const Icon(Icons.lock_outline_rounded),
+                        title: Text(l10n.t('change_pin')),
+                        subtitle: Text(
+                          hasPin
+                              ? 'Custom 4–6 digit PIN active'
+                              : 'Not set yet — tap to create PIN',
+                        ),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () async {
+                          final changed = await _showPinDialog(context, ref);
+                          if (changed) setSecurityState(() {});
+                        },
+                      );
+                    },
+                  ),
+                  const Divider(),
+                  ListTile(
+                    leading: const Icon(Icons.bookmarks_outlined),
+                    title: Text(l10n.t('saved_templates_title')),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '${ws.areaTemplates.length + ws.tableTemplates.length}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        const Icon(Icons.chevron_right_rounded),
+                      ],
+                    ),
+                    onTap: () => _showTemplatesSheet(context, ref),
+                  ),
+                  const Divider(),
+                  ListTile(
+                    leading: const Icon(Icons.tune_rounded),
+                    title: Text(l10n.t('advanced')),
+                    subtitle: Text(l10n.t('advanced_sub')),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => _showAdvancedSheet(context, ref),
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: AppTheme.s24),
@@ -436,6 +472,23 @@ class ProfileSettingsScreen extends ConsumerWidget {
                   onChanged: (v) => sheetRef
                       .read(appSettingsProvider.notifier)
                       .setEncryptProofImages(v),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.palette_outlined),
+                  title: const Text('Excel Font & Header Style'),
+                  subtitle: Text(
+                    '${settings.excelFormatting.fontFamily} • ${settings.excelFormatting.plainWhite ? 'Normal White' : 'Colored Header'}',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    showExcelFormattingSheet(
+                      context,
+                      ref,
+                      preview: ws.excelPreview,
+                    );
+                  },
                 ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
@@ -539,41 +592,70 @@ class ProfileSettingsScreen extends ConsumerWidget {
     );
   }
 
-  Future<void> _showPinDialog(BuildContext context, WidgetRef ref) async {
-    final ctrl = TextEditingController();
-    final pin = await showMobileBottomSheet<String>(
+  Future<bool> _verifyIdentityBeforeUnlockDisable(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final sec = ref.read(authSecurityServiceProvider);
+    final outcome = await ref
+        .read(authProvider.notifier)
+        .unlockWithBiometric('Confirm identity to turn off App Lock');
+    if (outcome.isSuccess) return true;
+    if (!context.mounted) return false;
+    final hasPin = await sec.hasPinConfigured();
+    if (!hasPin) return true;
+    if (!context.mounted) return false;
+
+    final pinCtrl = TextEditingController();
+    var obscure = true;
+    String? err;
+    final ok = await showMobileBottomSheet<bool>(
       context: context,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppTheme.s16,
-          AppTheme.s8,
-          AppTheme.s16,
-          AppTheme.s24,
-        ),
-        child: SingleChildScrollView(
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s8,
+            AppTheme.s16,
+            MediaQuery.viewInsetsOf(ctx).bottom + AppTheme.s24,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Set New PIN',
+                'Confirm Current PIN',
                 style: Theme.of(ctx).textTheme.titleLarge,
               ),
+              const SizedBox(height: 6),
+              const Text('Enter your current PIN to turn off App Lock.'),
               const SizedBox(height: 12),
               TextField(
-                controller: ctrl,
+                controller: pinCtrl,
                 autofocus: true,
                 keyboardType: TextInputType.number,
-                obscureText: true,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                obscureText: obscure,
                 maxLength: 6,
-                decoration: const InputDecoration(labelText: '4-6 digit PIN'),
+                decoration: InputDecoration(
+                  labelText: 'Current PIN',
+                  errorText: err,
+                  suffixIcon: IconButton(
+                    onPressed: () => setSheetState(() => obscure = !obscure),
+                    icon: Icon(
+                      obscure
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
+                  ),
+                ),
               ),
               const SizedBox(height: 12),
               Row(
                 children: [
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: () => Navigator.pop(ctx),
+                      onPressed: () => Navigator.pop(ctx, false),
                       child: const Text('Cancel'),
                     ),
                   ),
@@ -581,8 +663,23 @@ class ProfileSettingsScreen extends ConsumerWidget {
                   Expanded(
                     flex: 2,
                     child: FilledButton(
-                      onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-                      child: const Text('Save PIN'),
+                      onPressed: () async {
+                        final res = await sec.verifyPinWithLockout(pinCtrl.text);
+                        if (!ctx.mounted) return;
+                        if (res.ok) {
+                          Navigator.pop(ctx, true);
+                        } else if (res.lockoutSeconds > 0) {
+                          setSheetState(
+                            () => err = 'Locked for ${res.lockoutSeconds}s.',
+                          );
+                        } else {
+                          setSheetState(
+                            () => err =
+                                'Incorrect PIN (${res.remainingAttempts} left).',
+                          );
+                        }
+                      },
+                      child: const Text('Turn Off Lock'),
                     ),
                   ),
                 ],
@@ -592,14 +689,175 @@ class ProfileSettingsScreen extends ConsumerWidget {
         ),
       ),
     );
-    if (pin != null && pin.length >= 4) {
-      await ref.read(authSecurityServiceProvider).savePin(pin);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('PIN updated securely.')),
-        );
-      }
+    pinCtrl.dispose();
+    return ok ?? false;
+  }
+
+  Future<bool> _showPinDialog(BuildContext context, WidgetRef ref) async {
+    final sec = ref.read(authSecurityServiceProvider);
+    final hasExisting = await sec.hasPinConfigured();
+    if (!context.mounted) return false;
+
+    final currentCtrl = TextEditingController();
+    final newCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
+    var obscure = true;
+    String? errorMsg;
+
+    final saved = await showMobileBottomSheet<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s8,
+            AppTheme.s16,
+            MediaQuery.viewInsetsOf(ctx).bottom + AppTheme.s24,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        hasExisting ? 'Change App PIN' : 'Create App PIN',
+                        style: Theme.of(ctx).textTheme.titleLarge,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: obscure ? 'Show PIN' : 'Hide PIN',
+                      onPressed: () => setSheetState(() => obscure = !obscure),
+                      icon: Icon(
+                        obscure
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Use 4 to 6 digits (avoid simple patterns like 1234 or 0000).',
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                if (hasExisting) ...[
+                  TextField(
+                    controller: currentCtrl,
+                    autofocus: true,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    obscureText: obscure,
+                    maxLength: 6,
+                    decoration: const InputDecoration(
+                      labelText: 'Current PIN',
+                      prefixIcon: Icon(Icons.lock_clock_outlined),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                TextField(
+                  controller: newCtrl,
+                  autofocus: !hasExisting,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  obscureText: obscure,
+                  maxLength: 6,
+                  decoration: const InputDecoration(
+                    labelText: 'New 4–6 Digit PIN',
+                    prefixIcon: Icon(Icons.pin_outlined),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: confirmCtrl,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  obscureText: obscure,
+                  maxLength: 6,
+                  decoration: const InputDecoration(
+                    labelText: 'Confirm New PIN',
+                    prefixIcon: Icon(Icons.verified_user_outlined),
+                  ),
+                ),
+                if (errorMsg != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    errorMsg!,
+                    style: const TextStyle(
+                      color: AppTheme.danger,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('Cancel'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      flex: 2,
+                      child: FilledButton(
+                        onPressed: () async {
+                          if (hasExisting) {
+                            final curRes =
+                                await sec.verifyPinWithLockout(currentCtrl.text);
+                            if (!curRes.ok) {
+                              setSheetState(() {
+                                errorMsg = curRes.lockoutSeconds > 0
+                                    ? 'Too many wrong attempts. Wait ${curRes.lockoutSeconds}s.'
+                                    : 'Current PIN is incorrect (${curRes.remainingAttempts} attempts left).';
+                              });
+                              return;
+                            }
+                          }
+                          final nextPin = newCtrl.text.trim();
+                          final validation =
+                              AuthSecurityService.validateNewPin(nextPin);
+                          if (validation != null) {
+                            setSheetState(() => errorMsg = validation);
+                            return;
+                          }
+                          if (nextPin != confirmCtrl.text.trim()) {
+                            setSheetState(
+                              () => errorMsg = 'PINs do not match. Re-enter both.',
+                            );
+                            return;
+                          }
+                          await sec.savePin(nextPin);
+                          if (ctx.mounted) Navigator.pop(ctx, true);
+                        },
+                        child: const Text('Save PIN'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    currentCtrl.dispose();
+    newCtrl.dispose();
+    confirmCtrl.dispose();
+
+    if (saved == true && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('PIN updated and salted securely.')),
+      );
+      return true;
     }
+    return false;
   }
 
   void _showAuditSheet(BuildContext context, WidgetRef ref) {

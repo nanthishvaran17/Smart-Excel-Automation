@@ -289,7 +289,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
       ..sort();
 
     var draft = _entriesFilter;
-    final applied = await showTopPullDownDrawer<EntriesFilterState>(
+    final applied = await showMobileBottomSheet<EntriesFilterState>(
       context: context,
       builder: (drawerCtx) {
         final l10n = AppLocalizations.of(drawerCtx);
@@ -298,9 +298,13 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
           builder: (ctx, setDrawerState) {
             final matchCount = applyEntriesFilter(allResults, draft).length;
 
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
+            return ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(ctx).height * 0.78,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
                     AppTheme.s16,
@@ -492,7 +496,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                     AppTheme.s16,
                     12,
                     AppTheme.s16,
-                    4,
+                    AppTheme.s16,
                   ),
                   child: Row(
                     children: [
@@ -522,6 +526,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                   ),
                 ),
               ],
+              ),
             );
           },
         );
@@ -536,7 +541,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
   Future<void> _openSessionsFilterDrawer() async {
     final sessions = ref.read(workspaceProvider).sessions;
     var draft = _sessionsFilter;
-    final applied = await showTopPullDownDrawer<SessionsFilterState>(
+    final applied = await showMobileBottomSheet<SessionsFilterState>(
       context: context,
       builder: (drawerCtx) {
         final l10n = AppLocalizations.of(drawerCtx);
@@ -546,9 +551,13 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
             final matchCount =
                 applySessionsFilter(sessions, draft, _query).length;
 
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
+            return ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(ctx).height * 0.78,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
                     AppTheme.s16,
@@ -686,7 +695,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                     AppTheme.s16,
                     12,
                     AppTheme.s16,
-                    4,
+                    AppTheme.s16,
                   ),
                   child: Row(
                     children: [
@@ -716,6 +725,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                   ),
                 ),
               ],
+              ),
             );
           },
         );
@@ -963,7 +973,7 @@ class _ScannedEntriesList extends ConsumerWidget {
                         : 'No Entries Match Filters',
                     subtitle: rawResults.isEmpty
                         ? 'Scan any table, bill, form, or text to convert it into your sheet.'
-                        : 'Adjust or clear your active filters in the pull-down drawer.',
+                        : 'Adjust or clear your active filters from the filter sheet.',
                     action: (filter.activeCount > 0 || query.isNotEmpty)
                         ? FilledButton.tonalIcon(
                             onPressed: onResetFilters,
@@ -1674,7 +1684,7 @@ class _SheetsAndDriveTab extends ConsumerWidget {
             EmptyStateView(
               icon: Icons.folder_off_outlined,
               title: 'No Matching Sheets',
-              subtitle: 'Clear your search or pull-down filter.',
+              subtitle: 'Clear your search or filter options.',
               action: (filter.activeCount > 0 || query.isNotEmpty)
                   ? FilledButton.tonalIcon(
                       onPressed: onResetFilters,

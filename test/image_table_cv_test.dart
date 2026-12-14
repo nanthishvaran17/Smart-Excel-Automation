@@ -94,4 +94,45 @@ void main() {
     final types = TableDetectorService.inferColumnTypes(grid);
     expect(types, [ColumnValueType.idCode, ColumnValueType.text, ColumnValueType.number]);
   });
+
+  test('TableDetectorService detects arbitrary non-keyword image headers and receipt grids', () {
+    const customHeaderElements = [
+      // Header row without hardcoded keywords
+      OcrPositionedElement(text: 'Branch', left: 0.05, top: 0.10, right: 0.20, bottom: 0.15),
+      OcrPositionedElement(text: 'Manager', left: 0.35, top: 0.10, right: 0.52, bottom: 0.15),
+      OcrPositionedElement(text: 'Target', left: 0.72, top: 0.10, right: 0.90, bottom: 0.15),
+      // Data rows
+      OcrPositionedElement(text: 'Chennai', left: 0.05, top: 0.25, right: 0.22, bottom: 0.30),
+      OcrPositionedElement(text: 'Arun', left: 0.35, top: 0.25, right: 0.48, bottom: 0.30),
+      OcrPositionedElement(text: '25000', left: 0.72, top: 0.25, right: 0.88, bottom: 0.30),
+    ];
+
+    final grid = TableDetectorService.buildGridFromOcrElements(
+      rowDividers: const [],
+      colDividers: const [],
+      hasDetectedRowLines: false,
+      hasDetectedColLines: false,
+      ocrElements: customHeaderElements,
+    );
+
+    expect(grid.detectedHeaders, ['Branch', 'Manager', 'Target']);
+    expect(grid.cells, [
+      ['Chennai', 'Arun', '25000'],
+    ]);
+    expect(TableDetectorService.isCoherentTableGrid(grid), isTrue);
+
+    const receipt = ReceiptParseResult(
+      vendorName: 'Fresh Mart',
+      invoiceNumber: 'BILL-88',
+      date: '14-12-2026',
+      items: [
+        ReceiptLineItem(itemName: 'Rice 5kg', qty: '2', rate: '320', amount: '640'),
+        ReceiptLineItem(itemName: 'Oil 1L', qty: '1', rate: '180', amount: '180'),
+      ],
+    );
+    final receiptGrid = TableDetectorService.buildGridFromReceipt(receipt);
+    expect(receiptGrid.detectedHeaders, ['Bill / ID', 'Item', 'Qty', 'Rate', 'Amount', 'Date']);
+    expect(receiptGrid.cells.length, 2);
+    expect(receiptGrid.cells.first[1], 'Rice 5kg');
+  });
 }

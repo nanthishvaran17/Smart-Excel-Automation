@@ -94,7 +94,7 @@ void main() {
     expect(mapping.detectedColumnToExcel[2]?.valueType, ColumnValueType.number);
   });
 
-  test('AuthSecurityService AES-256 encrypts & decrypts bytes and verifies PIN', () async {
+  test('AuthSecurityService AES-256 encrypts & decrypts bytes and enforces salted PIN + lockout', () async {
     final auth = AuthSecurityService();
     final testKey = enc.Key.fromUtf8('0123456789ABCDEF0123456789ABCDEF');
     final plain = Uint8List.fromList([10, 20, 30, 40, 50, 60]);
@@ -105,9 +105,35 @@ void main() {
     final decrypted = await auth.decryptBytes(cipher, overrideKey: testKey);
     expect(decrypted, plain);
 
+    // Reject weak/trivial PINs
+    expect(AuthSecurityService.validateNewPin('1234'), isNotNull);
+    expect(AuthSecurityService.validateNewPin('0000'), isNotNull);
+    expect(AuthSecurityService.validateNewPin('12'), isNotNull);
+    expect(AuthSecurityService.validateNewPin('4829'), isNull);
+    expect(() => auth.savePin('1234'), throwsArgumentError);
+
+    // No default 1234 bypass when unconfigured
+    expect(await auth.verifyPin('1234'), isFalse);
+
     await auth.savePin('4829');
+    expect(await auth.hasPinConfigured(), isTrue);
     expect(await auth.verifyPin('4829'), isTrue);
     expect(await auth.verifyPin('0000'), isFalse);
+
+    // 5 failed attempts trigger temporary lockout
+    for (var i = 0; i < 4; i++) {
+      final r = await auth.verifyPinWithLockout('9999');
+      expect(r.ok, isFalse);
+      expect(r.remainingAttempts, 4 - i);
+      expect(r.lockoutSeconds, 0);
+    }
+    final locked = await auth.verifyPinWithLockout('9999');
+    expect(locked.ok, isFalse);
+    expect(locked.lockoutSeconds, greaterThan(0));
+    // Even correct PIN is rejected during active lockout
+    expect(await auth.verifyPin('4829'), isFalse);
+    await auth.resetPinAttempts();
+    expect(await auth.verifyPin('4829'), isTrue);
 
     expect(await auth.isBiometricLockEnabled(), isFalse);
     await auth.setBiometricLockEnabled(true);

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,7 +22,10 @@ class BiometricLockOverlay extends ConsumerStatefulWidget {
 class _BiometricLockOverlayState extends ConsumerState<BiometricLockOverlay> {
   final _pinController = TextEditingController();
   bool _showPinInput = false;
+  bool _obscurePin = true;
   bool _busy = false;
+  int _lockoutRemaining = 0;
+  Timer? _lockoutTimer;
   String? _statusMessage;
 
   @override
@@ -28,21 +33,61 @@ class _BiometricLockOverlayState extends ConsumerState<BiometricLockOverlay> {
     super.initState();
     // Prompt mobile biometrics smoothly right after frame settles.
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncLockoutState();
       _tryBiometric();
     });
   }
 
   @override
   void dispose() {
+    _lockoutTimer?.cancel();
     _pinController.dispose();
     super.dispose();
+  }
+
+  Future<void> _syncLockoutState() async {
+    final rem = await ref
+        .read(authSecurityServiceProvider)
+        .getPinLockoutRemainingSeconds();
+    if (!mounted || rem <= 0) return;
+    _startLockoutCountdown(rem);
+  }
+
+  void _startLockoutCountdown(int seconds) {
+    _lockoutTimer?.cancel();
+    setState(() {
+      _lockoutRemaining = seconds;
+      _statusMessage =
+          'Too many wrong PIN attempts. Try again in ${seconds}s or use Fingerprint.';
+    });
+    _lockoutTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_lockoutRemaining <= 1) {
+        timer.cancel();
+        setState(() {
+          _lockoutRemaining = 0;
+          _statusMessage = null;
+        });
+      } else {
+        setState(() {
+          _lockoutRemaining -= 1;
+          _statusMessage =
+              'Too many wrong PIN attempts. Try again in ${_lockoutRemaining}s or use Fingerprint.';
+        });
+      }
+    });
   }
 
   Future<void> _tryBiometric() async {
     if (_busy) return;
     setState(() {
       _busy = true;
-      _statusMessage = null;
+      if (_lockoutRemaining <= 0) {
+        _statusMessage = null;
+      }
     });
     HapticFeedback.lightImpact();
 
@@ -61,22 +106,35 @@ class _BiometricLockOverlayState extends ConsumerState<BiometricLockOverlay> {
   }
 
   Future<void> _tryPin() async {
-    if (_busy) return;
+    if (_busy || _lockoutRemaining > 0) return;
+    final entered = _pinController.text.trim();
+    if (entered.length < 4) {
+      setState(() {
+        _statusMessage = 'Enter your 4 to 6 digit PIN.';
+      });
+      return;
+    }
     setState(() {
       _busy = true;
       _statusMessage = null;
     });
-    final ok = await ref
-        .read(authProvider.notifier)
-        .unlockWithPin(_pinController.text);
+    final res = await ref.read(authProvider.notifier).unlockWithPin(entered);
     if (!mounted) return;
+    _pinController.clear();
     setState(() {
       _busy = false;
-      if (!ok) {
-        HapticFeedback.heavyImpact();
-        _statusMessage = 'Incorrect PIN. Default demo PIN is 1234.';
-      }
     });
+    if (!res.ok) {
+      HapticFeedback.heavyImpact();
+      if (res.lockoutSeconds > 0) {
+        _startLockoutCountdown(res.lockoutSeconds);
+      } else {
+        setState(() {
+          _statusMessage =
+              'Incorrect PIN. ${res.remainingAttempts} ${res.remainingAttempts == 1 ? 'attempt' : 'attempts'} left.';
+        });
+      }
+    }
   }
 
   @override
@@ -186,23 +244,42 @@ class _BiometricLockOverlayState extends ConsumerState<BiometricLockOverlay> {
                       const SizedBox(height: AppTheme.s8),
                       TextField(
                         controller: _pinController,
+                        enabled: !_busy && _lockoutRemaining == 0,
                         keyboardType: TextInputType.number,
-                        obscureText: true,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                        ],
+                        obscureText: _obscurePin,
                         maxLength: 6,
                         textAlign: TextAlign.center,
                         onSubmitted: (_) => _tryPin(),
                         decoration: InputDecoration(
                           labelText: l10n.t('enter_pin'),
                           prefixIcon: const Icon(Icons.pin_outlined),
+                          suffixIcon: IconButton(
+                            onPressed: () => setState(
+                              () => _obscurePin = !_obscurePin,
+                            ),
+                            icon: Icon(
+                              _obscurePin
+                                  ? Icons.visibility_outlined
+                                  : Icons.visibility_off_outlined,
+                            ),
+                          ),
                         ),
                       ),
                       const SizedBox(height: AppTheme.s8),
                       SizedBox(
                         width: double.infinity,
                         child: OutlinedButton.icon(
-                          onPressed: _busy ? null : _tryPin,
+                          onPressed:
+                              (_busy || _lockoutRemaining > 0) ? null : _tryPin,
                           icon: const Icon(Icons.lock_open_rounded),
-                          label: Text(l10n.t('unlock_with_pin')),
+                          label: Text(
+                            _lockoutRemaining > 0
+                                ? 'Locked (${_lockoutRemaining}s)'
+                                : l10n.t('unlock_with_pin'),
+                          ),
                         ),
                       ),
                     ],

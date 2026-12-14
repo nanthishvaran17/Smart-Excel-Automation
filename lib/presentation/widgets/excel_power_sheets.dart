@@ -1865,6 +1865,71 @@ Future<ExcelWorkbookPreview?> showCreateNewSheetBottomSheet(
                   .toList(),
             ),
             const SizedBox(height: 12),
+            Consumer(
+              builder: (_, sRef, __) {
+                final fmt = sRef.watch(
+                  appSettingsProvider.select((s) => s.excelFormatting),
+                );
+                final colorLabel = fmt.plainWhite
+                    ? 'Normal White'
+                    : ExcelHeaderColorPreset.presets
+                        .firstWhere(
+                          (p) =>
+                              p.bgHex.toUpperCase() ==
+                              fmt.headerBgHex.toUpperCase(),
+                          orElse: () => const ExcelHeaderColorPreset(
+                            name: 'Custom',
+                            bgHex: '#1D4ED8',
+                            textHex: '#FFFFFF',
+                          ),
+                        )
+                        .name;
+                return SmartCard(
+                  onTap: () => showExcelFormattingSheet(ctx, sRef),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 22,
+                        height: 22,
+                        decoration: BoxDecoration(
+                          color: _parseHexColor(
+                            fmt.plainWhite ? '#FFFFFF' : fmt.headerBgHex,
+                            AppTheme.primary,
+                          ),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: Theme.of(ctx).colorScheme.outlineVariant,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Format: ${fmt.fontFamily} • $colorLabel',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                      ),
+                      const Text(
+                        'Change',
+                        style: TextStyle(
+                          color: AppTheme.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+            const SizedBox(height: 12),
             TextField(
               controller: titleCtrl,
               decoration: const InputDecoration(labelText: 'Sheet Name'),
@@ -1924,4 +1989,429 @@ Future<ExcelWorkbookPreview?> showCreateNewSheetBottomSheet(
     tabCtrl.dispose();
     headersCtrl.dispose();
   }
+}
+
+Color parseExcelHexColor(String hex, Color fallback) {
+  final clean = hex.replaceFirst('#', '').trim();
+  if (clean.length == 6) {
+    final val = int.tryParse('FF$clean', radix: 16);
+    if (val != null) return Color(val);
+  }
+  return fallback;
+}
+
+Color _parseHexColor(String hex, Color fallback) =>
+    parseExcelHexColor(hex, fallback);
+
+// -----------------------------------------------------------------------------
+// Excel Font & Header Color / Normal White Formatting Picker Sheet
+// -----------------------------------------------------------------------------
+
+Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
+  BuildContext context,
+  WidgetRef ref, {
+  ExcelWorkbookPreview? preview,
+}) {
+  var draft = ref.read(appSettingsProvider).excelFormatting;
+  var busy = false;
+
+  return showMobileBottomSheet<ExcelWorkbookPreview?>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setS) {
+        final scheme = Theme.of(ctx).colorScheme;
+        final previewHeaderBg = draft.plainWhite
+            ? Colors.white
+            : _parseHexColor(draft.headerBgHex, AppTheme.primary);
+        final previewHeaderFg = draft.plainWhite
+            ? const Color(0xFF0F172A)
+            : _parseHexColor(draft.headerTextHex, Colors.white);
+        final previewOddRowBg =
+            (draft.plainWhite || !draft.zebraStripes)
+                ? Colors.white
+                : const Color(0xFFF8FAFC);
+        final isSerif = draft.fontFamily.toLowerCase().contains('times') ||
+            draft.fontFamily.toLowerCase().contains('georgia') ||
+            draft.fontFamily.toLowerCase().contains('cambria');
+
+        return ConstrainedBox(
+          constraints:
+              BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.86),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(
+              AppTheme.s16,
+              AppTheme.s8,
+              AppTheme.s16,
+              AppTheme.s24,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.palette_outlined, color: AppTheme.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Excel Format & Header Style',
+                        style: Theme.of(ctx).textTheme.titleLarge,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: busy ? null : () => Navigator.pop(ctx),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                // Live Mini Preview Table
+                Container(
+                  decoration: BoxDecoration(
+                    border: Border.all(color: const Color(0xFF94A3B8)),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Table(
+                    border: const TableBorder.symmetric(
+                      inside: BorderSide(
+                        color: Color(0xFFCBD5E1),
+                        width: 0.8,
+                      ),
+                    ),
+                    children: [
+                      TableRow(
+                        decoration: BoxDecoration(color: previewHeaderBg),
+                        children: [
+                          for (final h in const ['ID', 'Item', 'Amount'])
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 8,
+                              ),
+                              child: Text(
+                                h,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontFamily: isSerif ? 'serif' : null,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: draft.headerFontSize + 1.0,
+                                  color: previewHeaderFg,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      for (var r = 0; r < 2; r++)
+                        TableRow(
+                          decoration: BoxDecoration(
+                            color: r.isOdd ? previewOddRowBg : Colors.white,
+                          ),
+                          children: [
+                            for (final cell in (r == 0
+                                ? const ['001', 'Notebook', '120']
+                                : const ['002', 'Pen Box', '85']))
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 7,
+                                ),
+                                child: Text(
+                                  cell,
+                                  style: TextStyle(
+                                    fontFamily: isSerif ? 'serif' : null,
+                                    fontSize: draft.dataFontSize + 1.0,
+                                    color: const Color(0xFF0F172A),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Sheet Look',
+                  style: Theme.of(ctx).textTheme.titleSmall,
+                ),
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: scheme.outlineVariant),
+                  ),
+                  child: Row(
+                    children: [
+                      for (final isWhiteOpt in const [false, true]) ...[
+                        if (isWhiteOpt) const SizedBox(width: 4),
+                        Expanded(
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: busy
+                                ? null
+                                : () => setS(() {
+                                      draft = isWhiteOpt
+                                          ? ExcelFormattingOptions.normalWhite(
+                                              fontFamily: draft.fontFamily,
+                                              headerFontSize:
+                                                  draft.headerFontSize,
+                                              dataFontSize: draft.dataFontSize,
+                                            )
+                                          : draft.copyWith(
+                                              plainWhite: false,
+                                              headerBgHex:
+                                                  draft.headerBgHex == '#FFFFFF'
+                                                      ? '#1D4ED8'
+                                                      : draft.headerBgHex,
+                                              headerTextHex:
+                                                  draft.headerBgHex == '#FFFFFF'
+                                                      ? '#FFFFFF'
+                                                      : draft.headerTextHex,
+                                            );
+                                    }),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 160),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 9,
+                              ),
+                              decoration: BoxDecoration(
+                                color: draft.plainWhite == isWhiteOpt
+                                    ? scheme.primaryContainer
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                    isWhiteOpt
+                                        ? Icons.article_outlined
+                                        : Icons.color_lens_outlined,
+                                    size: 16,
+                                    color: draft.plainWhite == isWhiteOpt
+                                        ? scheme.onPrimaryContainer
+                                        : scheme.onSurfaceVariant,
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Flexible(
+                                    child: Text(
+                                      isWhiteOpt
+                                          ? 'Normal White'
+                                          : 'Colored Header',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight:
+                                            draft.plainWhite == isWhiteOpt
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
+                                        color: draft.plainWhite == isWhiteOpt
+                                            ? scheme.onPrimaryContainer
+                                            : scheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Font Family',
+                  style: Theme.of(ctx).textTheme.titleSmall,
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: ExcelFormattingOptions.fontPresets
+                      .map(
+                        (f) => ChoiceChip(
+                          label: Text(
+                            f,
+                            style: TextStyle(
+                              fontFamily: (f == 'Times New Roman' ||
+                                      f == 'Cambria' ||
+                                      f == 'Georgia')
+                                  ? 'serif'
+                                  : null,
+                            ),
+                          ),
+                          selected: draft.fontFamily == f,
+                          onSelected: busy
+                              ? null
+                              : (_) => setS(
+                                    () => draft = draft.copyWith(fontFamily: f),
+                                  ),
+                        ),
+                      )
+                      .toList(),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Header Color (Choose or Normal White)',
+                  style: Theme.of(ctx).textTheme.titleSmall,
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: ExcelHeaderColorPreset.presets.map((preset) {
+                    final selected = (preset.isPlainWhite && draft.plainWhite) ||
+                        (!preset.isPlainWhite &&
+                            !draft.plainWhite &&
+                            draft.headerBgHex.toUpperCase() ==
+                                preset.bgHex.toUpperCase());
+                    final bg = _parseHexColor(preset.bgHex, Colors.white);
+                    final fg = _parseHexColor(preset.textHex, Colors.black);
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: busy
+                          ? null
+                          : () => setS(() {
+                                if (preset.isPlainWhite) {
+                                  draft = ExcelFormattingOptions.normalWhite(
+                                    fontFamily: draft.fontFamily,
+                                    headerFontSize: draft.headerFontSize,
+                                    dataFontSize: draft.dataFontSize,
+                                  );
+                                } else {
+                                  draft = draft.copyWith(
+                                    plainWhite: false,
+                                    headerBgHex: preset.bgHex,
+                                    headerTextHex: preset.textHex,
+                                  );
+                                }
+                              }),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: bg,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: selected
+                                ? scheme.primary
+                                : scheme.outlineVariant,
+                            width: selected ? 2.2 : 1,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (selected) ...[
+                              Icon(Icons.check_rounded, size: 15, color: fg),
+                              const SizedBox(width: 4),
+                            ],
+                            Text(
+                              preset.name,
+                              style: TextStyle(
+                                color: fg,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 10),
+                if (!draft.plainWhite)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Subtle Zebra Row Shading'),
+                    value: draft.zebraStripes,
+                    onChanged: busy
+                        ? null
+                        : (v) => setS(
+                              () => draft = draft.copyWith(zebraStripes: v),
+                            ),
+                  ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      'Font Size:',
+                      style: Theme.of(ctx).textTheme.titleSmall,
+                    ),
+                    const SizedBox(width: 2),
+                    for (final sz in const [10, 11, 12, 14])
+                      ChoiceChip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text('$sz'),
+                        selected: draft.dataFontSize == sz,
+                        onSelected: busy
+                            ? null
+                            : (_) => setS(
+                                  () => draft = draft.copyWith(
+                                    dataFontSize: sz,
+                                    headerFontSize: sz,
+                                  ),
+                                ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            setS(() => busy = true);
+                            try {
+                              final updated = await ref
+                                  .read(workspaceProvider.notifier)
+                                  .updateExcelFormatting(
+                                    draft,
+                                    applyToActiveWorkbook: preview != null,
+                                  );
+                              if (ctx.mounted) {
+                                Navigator.pop(ctx, updated);
+                              }
+                            } catch (e) {
+                              setS(() => busy = false);
+                              if (ctx.mounted) {
+                                ScaffoldMessenger.of(ctx).showSnackBar(
+                                  SnackBar(
+                                    backgroundColor: AppTheme.danger,
+                                    content: Text('$e'),
+                                  ),
+                                );
+                              }
+                            }
+                          },
+                    icon: const Icon(Icons.check_circle_outline_rounded),
+                    label: Text(
+                      busy
+                          ? 'Applying...'
+                          : (preview != null
+                              ? 'Apply Style to Sheet & Save Default'
+                              : 'Save Default Excel Style'),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
 }

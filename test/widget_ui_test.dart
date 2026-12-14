@@ -161,7 +161,7 @@ void main() {
     expect(find.text('Local .xlsx'), findsNothing);
   });
 
-  testWidgets('ScanToSheetPopup shows sheet, tab, column selection, and New Sheet option',
+  testWidgets('ScanToSheetPopup shows clean view first and opens Sheet/Tab options on demand',
       (tester) async {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1.0;
@@ -180,11 +180,22 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Convert Scan to Sheet'), findsOneWidget);
+    // Clean default view hides extra sheet/tab/column clutter until opened
+    expect(find.text('Ready for Excel'), findsOneWidget);
+    expect(find.text('Change'), findsOneWidget);
+    expect(find.text('Customize'), findsOneWidget);
+    expect(find.text('+ New Sheet'), findsNothing);
+    expect(find.text('Select Tab'), findsNothing);
+    expect(find.text('Convert & Open Excel'), findsOneWidget);
+    expect(find.text('Convert & Share'), findsOneWidget);
+    expect(find.text('Save & Next'), findsOneWidget);
+
+    // Tapping Change reveals Sheet & Tab options on demand
+    await tester.tap(find.text('Change'));
+    await tester.pumpAndSettle();
     expect(find.text('+ New Sheet'), findsOneWidget);
     expect(find.text('Select Tab'), findsOneWidget);
     expect(find.text('New Tab'), findsOneWidget);
-    expect(find.text('Convert & Save Rows'), findsOneWidget);
 
     await tester.pumpWidget(
       const ProviderScope(
@@ -204,8 +215,13 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    // Single-value scan starts clean and expands Target Column on tap
+    expect(find.text('Convert & Open Excel'), findsOneWidget);
+    expect(find.text('Convert & Share'), findsOneWidget);
+    expect(find.text('Select Target Column'), findsNothing);
+    await tester.tap(find.textContaining('Change column or add ID'));
+    await tester.pumpAndSettle();
     expect(find.text('Select Target Column'), findsOneWidget);
-    expect(find.text('Convert & Save to Sheet'), findsOneWidget);
   });
 
   testWidgets('ScanToSheetPopup lets user pick only Reg & Mark from 6 detected fields and table columns',
@@ -243,20 +259,24 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Choose Fields to Save (6/6)'), findsOneWidget);
-    // Deselect Name, Section, Year, College (columns compact dynamically after each tap)
-    for (final chipPrefix in ['Name: Arun', 'Section: A', 'Year: III', 'College: ABC']) {
-      final chip = find.textContaining(chipPrefix).first;
+    expect(find.text('Detected Fields (6/6)'), findsOneWidget);
+    // Clean default field chips have no '→ Col' noise until Customize is opened
+    expect(find.text('Reg: 21CS101'), findsOneWidget);
+
+    for (final chipText in ['Name: Arun', 'Section: A', 'Year: III', 'College: ABC']) {
+      final chip = find.text(chipText).first;
       await tester.ensureVisible(chip);
       await tester.tap(chip);
       await tester.pumpAndSettle();
     }
 
-    expect(find.text('Choose Fields to Save (2/6)'), findsOneWidget);
+    expect(find.text('Detected Fields (2/6)'), findsOneWidget);
+    await tester.tap(find.text('Customize'));
+    await tester.pumpAndSettle();
     expect(find.text('Reg: 21CS101 → Col A'), findsOneWidget);
     expect(find.text('Mark: 94 → Col B'), findsOneWidget);
 
-    // 2. Table scan with 6 columns -> pick only Reg and Mark
+    // 2. Table scan with 6 columns -> open Customize & pick only Reg and Mark
     const studentTable = DetectedTableGrid(
       rowDividers: [0.1, 0.5, 0.9],
       colDividers: [0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95],
@@ -283,6 +303,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.text('Choose Columns (6/6)'), findsNothing);
+    await tester.tap(find.text('Customize'));
+    await tester.pumpAndSettle();
     expect(find.text('Choose Columns (6/6)'), findsOneWidget);
     for (final colName in ['Name →', 'Section →', 'Year →', 'College →']) {
       final chip = find.textContaining(colName).first;
@@ -400,10 +423,14 @@ void main() {
     expect(find.text('Expenses.xlsx'), findsOneWidget);
     expect(find.text('INV-101'), findsOneWidget);
     expect(find.text('Add Row'), findsOneWidget);
-    expect(find.text('Pick Cols → New Excel'), findsOneWidget);
-    expect(find.text('Convert to Google Sheet (Drive)'), findsOneWidget);
-    expect(find.text('Share .xlsx'), findsOneWidget);
+    expect(find.text('Tools & Style'), findsOneWidget);
+    expect(find.text('Google Sheet'), findsOneWidget);
+    // Clutter stays hidden until Tools & Style is opened
+    expect(find.text('Pick Cols → New Excel'), findsNothing);
 
+    await tester.tap(find.text('Tools & Style'));
+    await tester.pumpAndSettle();
+    expect(find.text('Excel Tools & Style'), findsOneWidget);
     await tester.tap(find.text('Pick Cols → New Excel'));
     await tester.pumpAndSettle();
     expect(find.text('Create New Excel (Pick Columns)'), findsOneWidget);
