@@ -121,7 +121,27 @@ class ExcelHeaderColorPreset {
   ];
 }
 
-/// User-customizable Excel font, header color & plain-white styling options.
+/// Border layout modes applied to both live Sheet view and exported `.xlsx` files.
+enum ExcelBorderMode {
+  allBorders('All Borders'),
+  thickAllBorders('Bold Grid'),
+  outerAndHeader('Outer Box'),
+  headerOnly('Header Only'),
+  none('No Borders');
+
+  final String label;
+  const ExcelBorderMode(this.label);
+
+  static ExcelBorderMode fromName(String? raw) {
+    if (raw == null) return ExcelBorderMode.allBorders;
+    for (final v in values) {
+      if (v.name == raw) return v;
+    }
+    return ExcelBorderMode.allBorders;
+  }
+}
+
+/// User-customizable Excel font, dual colors, border style & plain-white styling options.
 class ExcelFormattingOptions {
   static const List<String> fontPresets = [
     'Times New Roman',
@@ -137,6 +157,9 @@ class ExcelFormattingOptions {
   final String fontFamily;
   final String headerBgHex;
   final String headerTextHex;
+  final String stripeBgHex;
+  final String borderColorHex;
+  final ExcelBorderMode borderMode;
   final bool plainWhite;
   final bool zebraStripes;
   final int headerFontSize;
@@ -146,6 +169,9 @@ class ExcelFormattingOptions {
     this.fontFamily = 'Times New Roman',
     this.headerBgHex = '#1D4ED8',
     this.headerTextHex = '#FFFFFF',
+    this.stripeBgHex = '#F8FAFC',
+    this.borderColorHex = '#94A3B8',
+    this.borderMode = ExcelBorderMode.allBorders,
     this.plainWhite = false,
     this.zebraStripes = true,
     this.headerFontSize = 11,
@@ -156,15 +182,47 @@ class ExcelFormattingOptions {
     this.fontFamily = 'Times New Roman',
     this.headerFontSize = 11,
     this.dataFontSize = 11,
+    this.borderMode = ExcelBorderMode.allBorders,
+    this.borderColorHex = '#94A3B8',
   })  : headerBgHex = '#FFFFFF',
         headerTextHex = '#0F172A',
+        stripeBgHex = '#FFFFFF',
         plainWhite = true,
         zebraStripes = false;
+
+  /// Normalizes `#RRGGBB`, `RRGGBB`, or `#RGB` hex input into uppercase `#RRGGBB`, or `null` if invalid.
+  static String? normalizeHexColor(String raw) {
+    var cleaned = raw.trim().toUpperCase();
+    if (cleaned.startsWith('#')) cleaned = cleaned.substring(1);
+    if (cleaned.length == 8 && cleaned.startsWith('FF')) {
+      cleaned = cleaned.substring(2);
+    }
+    if (RegExp(r'^[0-9A-F]{3}$').hasMatch(cleaned)) {
+      cleaned = cleaned.split('').map((c) => '$c$c').join();
+    }
+    if (!RegExp(r'^[0-9A-F]{6}$').hasMatch(cleaned)) return null;
+    return '#$cleaned';
+  }
+
+  /// Picks crisp white or dark slate text automatically for any custom background hex.
+  static String contrastTextHexFor(String bgHex) {
+    final norm = normalizeHexColor(bgHex);
+    if (norm == null) return '#FFFFFF';
+    final hex = norm.substring(1);
+    final r = int.parse(hex.substring(0, 2), radix: 16);
+    final g = int.parse(hex.substring(2, 4), radix: 16);
+    final b = int.parse(hex.substring(4, 6), radix: 16);
+    final luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    return luma < 148 ? '#FFFFFF' : '#0F172A';
+  }
 
   ExcelFormattingOptions copyWith({
     String? fontFamily,
     String? headerBgHex,
     String? headerTextHex,
+    String? stripeBgHex,
+    String? borderColorHex,
+    ExcelBorderMode? borderMode,
     bool? plainWhite,
     bool? zebraStripes,
     int? headerFontSize,
@@ -174,6 +232,9 @@ class ExcelFormattingOptions {
       fontFamily: fontFamily ?? this.fontFamily,
       headerBgHex: headerBgHex ?? this.headerBgHex,
       headerTextHex: headerTextHex ?? this.headerTextHex,
+      stripeBgHex: stripeBgHex ?? this.stripeBgHex,
+      borderColorHex: borderColorHex ?? this.borderColorHex,
+      borderMode: borderMode ?? this.borderMode,
       plainWhite: plainWhite ?? this.plainWhite,
       zebraStripes: zebraStripes ?? this.zebraStripes,
       headerFontSize: headerFontSize ?? this.headerFontSize,
@@ -185,6 +246,9 @@ class ExcelFormattingOptions {
         'fontFamily': fontFamily,
         'headerBgHex': headerBgHex,
         'headerTextHex': headerTextHex,
+        'stripeBgHex': stripeBgHex,
+        'borderColorHex': borderColorHex,
+        'borderMode': borderMode.name,
         'plainWhite': plainWhite,
         'zebraStripes': zebraStripes,
         'headerFontSize': headerFontSize,
@@ -196,6 +260,9 @@ class ExcelFormattingOptions {
       fontFamily: (json['fontFamily'] as String?) ?? 'Times New Roman',
       headerBgHex: (json['headerBgHex'] as String?) ?? '#1D4ED8',
       headerTextHex: (json['headerTextHex'] as String?) ?? '#FFFFFF',
+      stripeBgHex: (json['stripeBgHex'] as String?) ?? '#F8FAFC',
+      borderColorHex: (json['borderColorHex'] as String?) ?? '#94A3B8',
+      borderMode: ExcelBorderMode.fromName(json['borderMode'] as String?),
       plainWhite: (json['plainWhite'] as bool?) ?? false,
       zebraStripes: (json['zebraStripes'] as bool?) ?? true,
       headerFontSize: (json['headerFontSize'] as int?) ?? 11,
@@ -659,8 +726,19 @@ class ExcelService {
       rawHeaders.length,
       (prev, row) => row.length > prev ? row.length : prev,
     );
+    var effectiveColCount = maxColCount;
+    while (effectiveColCount > 0) {
+      final c = effectiveColCount - 1;
+      final hasHeader = c < rawHeaders.length && rawHeaders[c].trim().isNotEmpty;
+      final hasData = headerRowIdx + 1 < allRows.length &&
+          allRows.skip(headerRowIdx + 1).any(
+                (row) => c < row.length && row[c].trim().isNotEmpty,
+              );
+      if (hasHeader || hasData) break;
+      effectiveColCount--;
+    }
     final headers = List<String>.generate(
-      maxColCount,
+      effectiveColCount,
       (i) => i < rawHeaders.length ? rawHeaders[i].trim() : '',
     );
 
@@ -681,7 +759,11 @@ class ExcelService {
       if (!hasAnyValue) continue;
       totalDataRows++;
       if (sampleRows.length < 10000) {
-        sampleRows.add(strRow);
+        sampleRows.add(
+          strRow.length > effectiveColCount
+              ? strRow.sublist(0, effectiveColCount)
+              : strRow,
+        );
         sampleRowSheetIndices.add(r);
       }
       if (keyColIdx < strRow.length) {
@@ -1825,61 +1907,101 @@ class ExcelService {
       return math.max(1, lines);
     }
 
-    final borderHex = fmt.plainWhite ? '#94A3B8' : '#CBD5E1';
+    final resolvedBorderHex =
+        ExcelFormattingOptions.normalizeHexColor(fmt.borderColorHex) ??
+            '#94A3B8';
     final headerBottomHex = fmt.plainWhite ? '#334155' : fmt.headerBgHex;
     final resolvedHeaderBg = fmt.plainWhite ? '#FFFFFF' : fmt.headerBgHex;
     final resolvedHeaderFg = fmt.plainWhite ? '#0F172A' : fmt.headerTextHex;
     final resolvedOddBg = (fmt.plainWhite || !fmt.zebraStripes)
         ? '#FFFFFF'
-        : '#F8FAFC';
+        : (ExcelFormattingOptions.normalizeHexColor(fmt.stripeBgHex) ??
+            '#F8FAFC');
 
-    final thinBorder = Border(
-      borderStyle: BorderStyle.Thin,
-      borderColorHex: ExcelColor.fromHexString(borderHex),
+    final noBorder = Border(borderStyle: BorderStyle.None);
+    final gridStrokeStyle = fmt.borderMode == ExcelBorderMode.thickAllBorders
+        ? BorderStyle.Medium
+        : BorderStyle.Thin;
+    final gridBorder = Border(
+      borderStyle: gridStrokeStyle,
+      borderColorHex: ExcelColor.fromHexString(resolvedBorderHex),
     );
-    final headerBottomBorder = Border(
+    final outerBorder = Border(
       borderStyle: BorderStyle.Medium,
-      borderColorHex: ExcelColor.fromHexString(headerBottomHex),
+      borderColorHex: ExcelColor.fromHexString(resolvedBorderHex),
     );
+    final headerBottomBorder = fmt.borderMode == ExcelBorderMode.none
+        ? noBorder
+        : Border(
+            borderStyle: BorderStyle.Medium,
+            borderColorHex: ExcelColor.fromHexString(
+              fmt.borderMode == ExcelBorderMode.thickAllBorders ||
+                      fmt.borderMode == ExcelBorderMode.outerAndHeader
+                  ? resolvedBorderHex
+                  : headerBottomHex,
+            ),
+          );
 
-    final headerStyle = CellStyle(
-      bold: true,
-      fontFamily: fmt.fontFamily,
-      fontSize: fmt.headerFontSize,
-      fontColorHex: ExcelColor.fromHexString(resolvedHeaderFg),
-      backgroundColorHex: ExcelColor.fromHexString(resolvedHeaderBg),
-      horizontalAlign: HorizontalAlign.Center,
-      verticalAlign: VerticalAlign.Center,
-      textWrapping: TextWrapping.WrapText,
-      leftBorder: thinBorder,
-      rightBorder: thinBorder,
-      topBorder: thinBorder,
-      bottomBorder: headerBottomBorder,
-    );
+    // Find last non-empty data row so outerAndHeader applies a clean bottom edge.
+    var lastPopulatedRowIdx = headerRowIdx;
+    for (var r = headerRowIdx + 1; r < maxRow; r++) {
+      if (r < sheet.rows.length &&
+          sheet.rows[r].any((c) => _cellToString(c?.value).trim().isNotEmpty)) {
+        lastPopulatedRowIdx = r;
+      }
+    }
 
-    CellStyle makeDataStyle({
+    CellStyle buildCellStyle({
+      required bool isHeader,
       required String bgHex,
       required HorizontalAlign align,
+      required bool isFirstCol,
+      required bool isLastCol,
+      required bool isLastDataRow,
     }) {
+      late Border leftB, rightB, topB, bottomB;
+      switch (fmt.borderMode) {
+        case ExcelBorderMode.allBorders:
+        case ExcelBorderMode.thickAllBorders:
+          leftB = gridBorder;
+          rightB = gridBorder;
+          topB = gridBorder;
+          bottomB = isHeader ? headerBottomBorder : gridBorder;
+        case ExcelBorderMode.outerAndHeader:
+          leftB = isFirstCol ? outerBorder : noBorder;
+          rightB = isLastCol ? outerBorder : noBorder;
+          topB = isHeader ? outerBorder : noBorder;
+          bottomB = isHeader
+              ? headerBottomBorder
+              : (isLastDataRow ? outerBorder : noBorder);
+        case ExcelBorderMode.headerOnly:
+          leftB = noBorder;
+          rightB = noBorder;
+          topB = noBorder;
+          bottomB = isHeader ? headerBottomBorder : noBorder;
+        case ExcelBorderMode.none:
+          leftB = noBorder;
+          rightB = noBorder;
+          topB = noBorder;
+          bottomB = noBorder;
+      }
       return CellStyle(
+        bold: isHeader,
         fontFamily: fmt.fontFamily,
-        fontSize: fmt.dataFontSize,
-        fontColorHex: ExcelColor.fromHexString('#0F172A'),
+        fontSize: isHeader ? fmt.headerFontSize : fmt.dataFontSize,
+        fontColorHex: ExcelColor.fromHexString(
+          isHeader ? resolvedHeaderFg : '#0F172A',
+        ),
         backgroundColorHex: ExcelColor.fromHexString(bgHex),
         horizontalAlign: align,
         verticalAlign: VerticalAlign.Center,
         textWrapping: TextWrapping.WrapText,
-        leftBorder: thinBorder,
-        rightBorder: thinBorder,
-        topBorder: thinBorder,
-        bottomBorder: thinBorder,
+        leftBorder: leftB,
+        rightBorder: rightB,
+        topBorder: topB,
+        bottomBorder: bottomB,
       );
     }
-
-    final evenLeft = makeDataStyle(bgHex: '#FFFFFF', align: HorizontalAlign.Left);
-    final evenRight = makeDataStyle(bgHex: '#FFFFFF', align: HorizontalAlign.Right);
-    final oddLeft = makeDataStyle(bgHex: resolvedOddBg, align: HorizontalAlign.Left);
-    final oddRight = makeDataStyle(bgHex: resolvedOddBg, align: HorizontalAlign.Right);
 
     var dataVisualIdx = 0;
     for (var r = headerRowIdx; r < maxRow; r++) {
@@ -1911,7 +2033,14 @@ class ExcelService {
           sheet.updateCell(
             CellIndex.indexByColumnRow(columnIndex: c, rowIndex: r),
             rowValues[c] ?? TextCellValue(''),
-            cellStyle: headerStyle,
+            cellStyle: buildCellStyle(
+              isHeader: true,
+              bgHex: resolvedHeaderBg,
+              align: HorizontalAlign.Center,
+              isFirstCol: c == 0,
+              isLastCol: c == activeColCount - 1,
+              isLastDataRow: lastPopulatedRowIdx == headerRowIdx,
+            ),
           );
         }
       } else {
@@ -1921,16 +2050,22 @@ class ExcelService {
         sheet.setRowHeight(r, dataHeight);
         final isEven = dataVisualIdx % 2 == 0;
         dataVisualIdx++;
+        final rowBg = isEven ? '#FFFFFF' : resolvedOddBg;
+        final isLastRow = r == lastPopulatedRowIdx;
         for (var c = 0; c < activeColCount; c++) {
           final val = rowValues[c];
           final isNum = val is IntCellValue || val is DoubleCellValue;
-          final style = isEven
-              ? (isNum ? evenRight : evenLeft)
-              : (isNum ? oddRight : oddLeft);
           sheet.updateCell(
             CellIndex.indexByColumnRow(columnIndex: c, rowIndex: r),
             val ?? TextCellValue(''),
-            cellStyle: style,
+            cellStyle: buildCellStyle(
+              isHeader: false,
+              bgHex: rowBg,
+              align: isNum ? HorizontalAlign.Right : HorizontalAlign.Left,
+              isFirstCol: c == 0,
+              isLastCol: c == activeColCount - 1,
+              isLastDataRow: isLastRow,
+            ),
           );
         }
       }

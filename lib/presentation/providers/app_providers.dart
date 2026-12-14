@@ -200,13 +200,40 @@ class ColorPaletteNotifier extends Notifier<AppColorPalette> {
 
   void setPalette(AppColorPalette palette) {
     state = palette;
-    _persistPreferencesPatch(ref, {'palette': palette.name});
+    ref.read(customThemeColorsProvider.notifier).clearCustomColors();
+    _persistPreferencesPatch(ref, {
+      'palette': palette.name,
+      'customPrimaryHex': null,
+      'customAccentHex': null,
+    });
   }
 }
 
 final colorPaletteProvider =
     NotifierProvider<ColorPaletteNotifier, AppColorPalette>(
   ColorPaletteNotifier.new,
+);
+
+class CustomThemeColorsNotifier extends Notifier<CustomThemeColors?> {
+  @override
+  CustomThemeColors? build() => null;
+
+  void hydrate(CustomThemeColors? colors) => state = colors;
+
+  void clearCustomColors() => state = null;
+
+  void setCustomColors({required Color primary, required Color accent}) {
+    state = CustomThemeColors(primary: primary, accent: accent);
+    _persistPreferencesPatch(ref, {
+      'customPrimaryHex': AppTheme.toHexString(primary),
+      'customAccentHex': AppTheme.toHexString(accent),
+    });
+  }
+}
+
+final customThemeColorsProvider =
+    NotifierProvider<CustomThemeColorsNotifier, CustomThemeColors?>(
+  CustomThemeColorsNotifier.new,
 );
 
 class BrandReportNotifier extends Notifier<BrandReportConfig> {
@@ -428,6 +455,17 @@ class AuthNotifier extends Notifier<AuthState> {
                   orElse: () => AppColorPalette.royalBlue,
                 ),
               );
+        }
+        final customP = m['customPrimaryHex'] as String?;
+        final customA = m['customAccentHex'] as String?;
+        if (customP != null && customA != null) {
+          final cP = AppTheme.tryParseHexColor(customP);
+          final cA = AppTheme.tryParseHexColor(customA);
+          if (cP != null && cA != null) {
+            ref
+                .read(customThemeColorsProvider.notifier)
+                .hydrate(CustomThemeColors(primary: cP, accent: cA));
+          }
         }
         final cur = ref.read(appSettingsProvider);
         ref.read(appSettingsProvider.notifier).hydrate(
@@ -2420,6 +2458,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     String fillValue = '',
     String findText = '',
     String replaceText = '',
+    bool caseSensitive = true,
   }) async {
     final active = _requireEditablePreview();
     final res = await ref
@@ -2432,6 +2471,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
           fillValue: fillValue,
           findText: findText,
           replaceText: replaceText,
+          caseSensitive: caseSensitive,
         );
     state = state.copyWith(excelPreview: res.preview);
     return res;

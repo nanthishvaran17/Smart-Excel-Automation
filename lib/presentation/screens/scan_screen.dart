@@ -999,7 +999,22 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                 bestCandidate.colCount >= 2 &&
                 !isPureFormKv &&
                 TableDetectorService.isCoherentTableGrid(bestCandidate)) {
-              detectedGrid = bestCandidate;
+              detectedGrid = TableDetectorService.predictSemanticHeadersAndRelations(
+                bestCandidate,
+              );
+            } else if (!isPureFormKv) {
+              final hasDelimitedTableLines = ocr.extractedLines
+                      .where((l) => l.contains('\t') || l.contains('|'))
+                      .length >=
+                  2;
+              if (hasDelimitedTableLines) {
+                final structured =
+                    TableDetectorService.buildStructuredGridFromOcrResult(ocr);
+                if (structured.colCount >= 2 &&
+                    TableDetectorService.isCoherentTableGrid(structured)) {
+                  detectedGrid = structured;
+                }
+              }
             }
           } catch (_) {
             detectedGrid = null;

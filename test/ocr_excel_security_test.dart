@@ -513,6 +513,93 @@ void main() {
     expect(TableDetectorService.isLikelyGarbledOrSparseOcr(sparseTamilScan), isTrue);
   });
 
+  test('Tilted pages, title banners, and wrapped bordered tables preserve every column & value into Excel', () async {
+    // 1. Tilted ~6 degree paper elements (right column shifts +0.06 Y relative to left column)
+    const tilted = [
+      OcrPositionedElement(text: 'ID', left: 0.08, top: 0.18, right: 0.14, bottom: 0.205),
+      OcrPositionedElement(text: 'Item', left: 0.35, top: 0.20, right: 0.45, bottom: 0.225),
+      OcrPositionedElement(text: 'Amount', left: 0.78, top: 0.24, right: 0.90, bottom: 0.265),
+      OcrPositionedElement(text: 'INV-101', left: 0.08, top: 0.28, right: 0.20, bottom: 0.305),
+      OcrPositionedElement(text: 'Paper', left: 0.35, top: 0.30, right: 0.46, bottom: 0.325),
+      OcrPositionedElement(text: '850', left: 0.78, top: 0.34, right: 0.85, bottom: 0.365),
+      OcrPositionedElement(text: 'INV-102', left: 0.08, top: 0.38, right: 0.20, bottom: 0.405),
+      OcrPositionedElement(text: 'Ink', left: 0.35, top: 0.40, right: 0.42, bottom: 0.425),
+      OcrPositionedElement(text: '320', left: 0.78, top: 0.44, right: 0.85, bottom: 0.465),
+    ];
+
+    final spatial = OcrService.reconstructSpatialText(tilted);
+    expect(spatial.split('\n'), [
+      'ID\tItem\tAmount',
+      'INV-101\tPaper\t850',
+      'INV-102\tInk\t320',
+    ]);
+
+    final tiltedGrid = TableDetectorService.buildGridFromOcrElements(
+      rowDividers: const [0.1, 0.5, 0.9],
+      colDividers: const [0.05, 0.5, 0.95],
+      hasDetectedRowLines: false,
+      hasDetectedColLines: false,
+      ocrElements: tilted,
+    );
+    expect(tiltedGrid.detectedHeaders, ['ID', 'Item', 'Amount']);
+    expect(tiltedGrid.cells, [
+      ['INV-101', 'Paper', '850'],
+      ['INV-102', 'Ink', '320'],
+    ]);
+
+    // 2. Title banner row above real column headers promotes row 1 cleanly without losing data
+    const bannerPlusTable = [
+      OcrPositionedElement(text: 'DAILY', left: 0.32, top: 0.08, right: 0.42, bottom: 0.10),
+      OcrPositionedElement(text: 'SALES', left: 0.43, top: 0.08, right: 0.54, bottom: 0.10),
+      OcrPositionedElement(text: 'S.No', left: 0.06, top: 0.18, right: 0.12, bottom: 0.20),
+      OcrPositionedElement(text: 'Item', left: 0.28, top: 0.18, right: 0.40, bottom: 0.20),
+      OcrPositionedElement(text: 'Qty', left: 0.58, top: 0.18, right: 0.66, bottom: 0.20),
+      OcrPositionedElement(text: 'Amount', left: 0.78, top: 0.18, right: 0.90, bottom: 0.20),
+      OcrPositionedElement(text: '1', left: 0.06, top: 0.26, right: 0.09, bottom: 0.28),
+      OcrPositionedElement(text: 'Notebook', left: 0.28, top: 0.26, right: 0.44, bottom: 0.28),
+      OcrPositionedElement(text: '4', left: 0.58, top: 0.26, right: 0.62, bottom: 0.28),
+      OcrPositionedElement(text: '240', left: 0.78, top: 0.26, right: 0.85, bottom: 0.28),
+    ];
+    final bannerGrid = TableDetectorService.buildGridFromOcrElements(
+      rowDividers: const [0.05, 0.14, 0.23, 0.33],
+      colDividers: const [0.04, 0.20, 0.52, 0.72, 0.95],
+      hasDetectedRowLines: true,
+      hasDetectedColLines: true,
+      ocrElements: bannerPlusTable,
+    );
+    expect(bannerGrid.detectedHeaders, ['S.No', 'Item', 'Qty', 'Amount']);
+    expect(bannerGrid.cells, [
+      ['1', 'Notebook', '4', '240'],
+    ]);
+
+    // 3. End-to-end exact Excel persistence across all columns & rows
+    final tempDir = await Directory.systemTemp.createTemp('sms_exact_tbl_');
+    addTearDown(() => tempDir.delete(recursive: true));
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tempDir);
+    final xlsxPath = await excelSvc.createStarterWorkbook(fileName: 'Exact_Check.xlsx');
+    final colTypes = TableDetectorService.inferColumnTypes(tiltedGrid);
+    final written = await excelSvc.writeTableRows(
+      filePath: xlsxPath,
+      sheetName: 'Sheet1',
+      tableRows: tiltedGrid.cells,
+      columnMapping: {
+        for (var c = 0; c < tiltedGrid.detectedHeaders.length; c++)
+          c: ColumnRule(
+            excelColumnLetter: ExcelService.indexToColumnLetter(c),
+            headerName: tiltedGrid.detectedHeaders[c],
+            valueType: colTypes[c],
+          ),
+      },
+    );
+    expect(written, 2);
+    final preview = await excelSvc.inspectWorkbook(xlsxPath);
+    expect(preview.headers.where((h) => h.isNotEmpty).toList(), ['ID', 'Item', 'Amount']);
+    expect(preview.sampleRows, [
+      ['INV-101', 'Paper', '850'],
+      ['INV-102', 'Ink', '320'],
+    ]);
+  });
+
   test('TableDetectorService predicts semantic Name / Phone Number / Place headers and preserves phones as idCode', () {
     const rawGrid = DetectedTableGrid(
       rowDividers: [0.1, 0.4, 0.7, 0.95],

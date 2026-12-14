@@ -1206,6 +1206,7 @@ class ExcelAutomationService {
     String fillValue = '',
     String findText = '',
     String replaceText = '',
+    bool caseSensitive = true,
   }) async {
     var affected = 0;
     final now = DateTime.now();
@@ -1218,44 +1219,57 @@ class ExcelAutomationService {
       transform: (book, resolvedSheet, sheet, headerIdx) {
         final rows = _sheetToTextMatrix(sheet);
         var serial = 1;
+        final findPattern = findText.isEmpty
+            ? null
+            : RegExp(RegExp.escape(findText), caseSensitive: caseSensitive);
         for (var r = headerIdx + 1; r < rows.length; r++) {
           if (rows[r].every((c) => c.trim().isEmpty)) continue;
-          final current =
-              columnIndex < rows[r].length ? rows[r][columnIndex].trim() : '';
+          final colIndices = (columnIndex < 0 &&
+                  action == BulkColumnAction.findAndReplace)
+              ? List<int>.generate(rows[r].length, (i) => i)
+              : [if (columnIndex >= 0) columnIndex];
 
-          String? nextVal;
-          ColumnValueType type = ColumnValueType.text;
-          switch (action) {
-            case BulkColumnAction.fillTodayDate:
-              if (current.isEmpty) {
-                nextVal = todayIso;
-              }
-              break;
-            case BulkColumnAction.autoNumber:
-              nextVal = '${serial++}';
-              type = ColumnValueType.number;
-              break;
-            case BulkColumnAction.fillBlanks:
-              if (current.isEmpty && fillValue.trim().isNotEmpty) {
-                nextVal = fillValue.trim();
-                type = tryParseFlexibleNumber(nextVal) != null
-                    ? ColumnValueType.number
-                    : ColumnValueType.text;
-              }
-              break;
-            case BulkColumnAction.findAndReplace:
-              if (findText.isNotEmpty && current.contains(findText)) {
-                nextVal = current.replaceAll(findText, replaceText);
-              }
-              break;
-          }
+          for (final targetCol in colIndices) {
+            final current =
+                targetCol < rows[r].length ? rows[r][targetCol].trim() : '';
 
-          if (nextVal != null && nextVal != current) {
-            sheet.updateCell(
-              CellIndex.indexByColumnRow(columnIndex: columnIndex, rowIndex: r),
-              ExcelService.toTypedCellValue(nextVal, type),
-            );
-            affected++;
+            String? nextVal;
+            ColumnValueType type = ColumnValueType.text;
+            switch (action) {
+              case BulkColumnAction.fillTodayDate:
+                if (current.isEmpty) {
+                  nextVal = todayIso;
+                }
+                break;
+              case BulkColumnAction.autoNumber:
+                nextVal = '${serial++}';
+                type = ColumnValueType.number;
+                break;
+              case BulkColumnAction.fillBlanks:
+                if (current.isEmpty && fillValue.trim().isNotEmpty) {
+                  nextVal = fillValue.trim();
+                  type = tryParseFlexibleNumber(nextVal) != null
+                      ? ColumnValueType.number
+                      : ColumnValueType.text;
+                }
+                break;
+              case BulkColumnAction.findAndReplace:
+                if (findPattern != null && findPattern.hasMatch(current)) {
+                  nextVal = current.replaceAll(findPattern, replaceText);
+                  type = tryParseFlexibleNumber(nextVal) != null
+                      ? ColumnValueType.number
+                      : ColumnValueType.text;
+                }
+                break;
+            }
+
+            if (nextVal != null && nextVal != current) {
+              sheet.updateCell(
+                CellIndex.indexByColumnRow(columnIndex: targetCol, rowIndex: r),
+                ExcelService.toTypedCellValue(nextVal, type),
+              );
+              affected++;
+            }
           }
         }
       },

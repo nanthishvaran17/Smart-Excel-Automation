@@ -113,6 +113,286 @@ class _ExcelWorkbookEditorSheetState
   bool _onlyIssues = false;
   bool _isBusy = false;
   bool _showSearchAndStats = false;
+  bool _highlightOnlySearch = true;
+  int _activeSearchMatchIdx = 0;
+  String? _lastAutoScrolledKey;
+  bool _selectionMode = false;
+  ({int row, int col})? _selStart;
+  ({int row, int col})? _selEnd;
+  String? _pendingFormulaToPlace;
+
+  void _clearSelection() {
+    _selStart = null;
+    _selEnd = null;
+  }
+
+  ({int minR, int maxR, int minC, int maxC})? _normalizedSelection(
+    int rowCount,
+    int colCount,
+  ) {
+    if (_selStart == null || _selEnd == null || rowCount == 0 || colCount == 0) {
+      return null;
+    }
+    final r1 = _selStart!.row.clamp(0, rowCount - 1);
+    final r2 = _selEnd!.row.clamp(0, rowCount - 1);
+    final c1 = _selStart!.col.clamp(0, colCount - 1);
+    final c2 = _selEnd!.col.clamp(0, colCount - 1);
+    return (
+      minR: r1 < r2 ? r1 : r2,
+      maxR: r1 > r2 ? r1 : r2,
+      minC: c1 < c2 ? c1 : c2,
+      maxC: c1 > c2 ? c1 : c2,
+    );
+  }
+
+  int _oneBasedExcelRowAt(int displayRowIdx, List<int> filteredSheetRowIndices) {
+    if (displayRowIdx >= 0 && displayRowIdx < filteredSheetRowIndices.length) {
+      return filteredSheetRowIndices[displayRowIdx] + 1;
+    }
+    return _preview.headerRowIndex + 2 + displayRowIdx;
+  }
+
+  String _rangeA1Label(
+    ({int minR, int maxR, int minC, int maxC}) bounds,
+    List<int> filteredSheetRowIndices,
+  ) {
+    final cStart = ExcelService.indexToColumnLetter(bounds.minC);
+    final cEnd = ExcelService.indexToColumnLetter(bounds.maxC);
+    final rStart = _oneBasedExcelRowAt(bounds.minR, filteredSheetRowIndices);
+    final rEnd = _oneBasedExcelRowAt(bounds.maxR, filteredSheetRowIndices);
+    final startRef = '$cStart$rStart';
+    final endRef = '$cEnd$rEnd';
+    return startRef == endRef ? startRef : '$startRef:$endRef';
+  }
+
+  void _scheduleScrollToCell(
+    int targetRow,
+    int targetCol,
+    List<double> rowHeights,
+    List<double> colWidths,
+    String scrollKey,
+  ) {
+    if (_lastAutoScrolledKey == scrollKey) return;
+    _lastAutoScrolledKey = scrollKey;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_vScroll.hasClients && targetRow >= 0 && targetRow < rowHeights.length) {
+        var y = 0.0;
+        for (var i = 0; i < targetRow; i++) {
+          y += rowHeights[i];
+        }
+        final targetY = (y - 64.0).clamp(
+          0.0,
+          _vScroll.position.maxScrollExtent,
+        );
+        _vScroll.animateTo(
+          targetY,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        );
+      }
+      if (_bodyHScroll.hasClients && targetCol >= 0 && targetCol < colWidths.length) {
+        var x = 0.0;
+        for (var i = 0; i < targetCol; i++) {
+          x += colWidths[i];
+        }
+        final targetX = (x - 36.0).clamp(
+          0.0,
+          _bodyHScroll.position.maxScrollExtent,
+        );
+        _bodyHScroll.animateTo(
+          targetX,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    });
+  }
+
+  Future<void> _writeFormulaToCell({
+    required int sheetRowIndex,
+    required int colIndex,
+    required String formula,
+  }) async {
+    HapticFeedback.lightImpact();
+    setState(() {
+      _isBusy = true;
+      _pendingFormulaToPlace = null;
+    });
+    try {
+      final refreshed =
+          await ref.read(workspaceProvider.notifier).updateWorkbookCellAndSync(
+                rowIndex: sheetRowIndex,
+                colIndex: colIndex,
+                newValue: formula,
+                sheetName: _preview.activeSheet,
+              );
+      if (mounted) {
+        setState(() => _preview = refreshed);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.accent,
+            content: Text(
+              'Placed $formula in ${ExcelService.indexToColumnLetter(colIndex)}${sheetRowIndex + 1}',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(backgroundColor: AppTheme.danger, content: Text('$e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  Future<void> _showPlaceFormulaActionSheet({
+    required String fnName,
+    required String rangeA1,
+    required ({int minR, int maxR, int minC, int maxC}) bounds,
+    required List<int> filteredSheetRowIndices,
+    required int colCount,
+  }) async {
+    final formulaExpr = '=$fnName($rangeA1)';
+    final canWriteBelow = bounds.maxR + 1 < filteredSheetRowIndices.length;
+    final belowSheetRow =
+        canWriteBelow ? filteredSheetRowIndices[bounds.maxR + 1] : null;
+    final canWriteRight =
+        bounds.minR == bounds.maxR && bounds.maxC + 1 < colCount;
+    final rightSheetRow = filteredSheetRowIndices[bounds.maxR];
+    final rightCol = bounds.maxC + 1;
+
+    final choice = await showMobileBottomSheet<String>(
+      context: context,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.functions_rounded, color: AppTheme.accent),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Insert $formulaExpr',
+                    style: Theme.of(ctx).textTheme.titleLarge,
+                  ),
+                ),
+                IconButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.touch_app_rounded, color: AppTheme.primary),
+              title: const Text('Tap Any Cell to Place Formula'),
+              subtitle: const Text('Tap any cell on the sheet grid to drop it'),
+              onTap: () => Navigator.pop(ctx, 'pick_cell'),
+            ),
+            if (canWriteBelow && belowSheetRow != null)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.south_rounded, color: AppTheme.accent),
+                title: Text(
+                  'Write Below Range (${ExcelService.indexToColumnLetter(bounds.maxC)}${belowSheetRow + 1})',
+                ),
+                onTap: () => Navigator.pop(ctx, 'below'),
+              ),
+            if (canWriteRight)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.east_rounded, color: AppTheme.accent),
+                title: Text(
+                  'Write Beside Row (${ExcelService.indexToColumnLetter(rightCol)}${rightSheetRow + 1})',
+                ),
+                onTap: () => Navigator.pop(ctx, 'right'),
+              ),
+            if (bounds.minC == bounds.maxC)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.playlist_add_rounded),
+                title: Text(
+                  'Append Bottom =$fnName Row',
+                ),
+                onTap: () => Navigator.pop(ctx, 'append_total'),
+              ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.copy_rounded),
+              title: const Text('Copy Formula Text'),
+              onTap: () => Navigator.pop(ctx, 'copy'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    if (choice == 'pick_cell') {
+      setState(() {
+        _pendingFormulaToPlace = formulaExpr;
+        _selectionMode = false;
+        _clearSelection();
+      });
+    } else if (choice == 'below' && belowSheetRow != null) {
+      await _writeFormulaToCell(
+        sheetRowIndex: belowSheetRow,
+        colIndex: bounds.maxC,
+        formula: formulaExpr,
+      );
+    } else if (choice == 'right' && canWriteRight) {
+      await _writeFormulaToCell(
+        sheetRowIndex: rightSheetRow,
+        colIndex: rightCol,
+        formula: formulaExpr,
+      );
+    } else if (choice == 'append_total') {
+      final kind = switch (fnName) {
+        'AVERAGE' => FormulaSummaryKind.average,
+        'COUNT' => FormulaSummaryKind.count,
+        'MIN' => FormulaSummaryKind.min,
+        'MAX' => FormulaSummaryKind.max,
+        _ => FormulaSummaryKind.sum,
+      };
+      setState(() => _isBusy = true);
+      try {
+        final updated = await ref
+            .read(workspaceProvider.notifier)
+            .applyFormulaTotalRow(
+              numericColumnIndices: [bounds.minC],
+              kind: kind,
+            );
+        if (mounted) {
+          setState(() {
+            _preview = updated;
+            _clearSelection();
+            _selectionMode = false;
+          });
+        }
+      } finally {
+        if (mounted) setState(() => _isBusy = false);
+      }
+    } else if (choice == 'copy') {
+      await Clipboard.setData(ClipboardData(text: formulaExpr));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Copied $formulaExpr')),
+        );
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -168,7 +448,9 @@ class _ExcelWorkbookEditorSheetState
 
   Future<void> _showRowActionsSheet({
     required int displayRowNumber,
+    required int displayRowIdx,
     required int sheetRowIndex,
+    required int colCount,
   }) async {
     final action = await showMobileBottomSheet<String>(
       context: context,
@@ -188,6 +470,19 @@ class _ExcelWorkbookEditorSheetState
               style: Theme.of(ctx).textTheme.titleLarge,
             ),
             const SizedBox(height: 8),
+            if (colCount > 0)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(
+                  Icons.highlight_alt_rounded,
+                  color: AppTheme.accent,
+                ),
+                title: const Text('Select Whole Row (Sum / Avg)'),
+                subtitle: Text(
+                  'A${sheetRowIndex + 1}:${ExcelService.indexToColumnLetter(colCount - 1)}${sheetRowIndex + 1}',
+                ),
+                onTap: () => Navigator.pop(ctx, 'select_row'),
+              ),
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.copy_all_rounded, color: AppTheme.primary),
@@ -206,6 +501,14 @@ class _ExcelWorkbookEditorSheetState
       ),
     );
     if (action == null || !mounted) return;
+    if (action == 'select_row' && colCount > 0) {
+      setState(() {
+        _selectionMode = true;
+        _selStart = (row: displayRowIdx, col: 0);
+        _selEnd = (row: displayRowIdx, col: colCount - 1);
+      });
+      return;
+    }
     final messenger = ScaffoldMessenger.of(context);
     setState(() => _isBusy = true);
     try {
@@ -312,7 +615,10 @@ class _ExcelWorkbookEditorSheetState
     }
   }
 
-  Future<void> _showColumnActionsSheet(int colIndex) async {
+  Future<void> _showColumnActionsSheet(
+    int colIndex, {
+    int visibleRowCount = 0,
+  }) async {
     final colCount = _preview.headers.length;
     final letter = ExcelService.indexToColumnLetter(colIndex);
     final rawHeader = colIndex < _preview.headers.length
@@ -339,6 +645,16 @@ class _ExcelWorkbookEditorSheetState
               style: Theme.of(ctx).textTheme.titleLarge,
             ),
             const SizedBox(height: 8),
+            if (visibleRowCount > 0)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(
+                  Icons.highlight_alt_rounded,
+                  color: AppTheme.accent,
+                ),
+                title: const Text('Select Column (Sum / Avg)'),
+                onTap: () => Navigator.pop(ctx, 'select_col'),
+              ),
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.edit_outlined, color: AppTheme.primary),
@@ -382,7 +698,13 @@ class _ExcelWorkbookEditorSheetState
       ),
     );
     if (action == null || !mounted) return;
-    if (action == 'rename') {
+    if (action == 'select_col' && visibleRowCount > 0) {
+      setState(() {
+        _selectionMode = true;
+        _selStart = (row: 0, col: colIndex);
+        _selEnd = (row: visibleRowCount - 1, col: colIndex);
+      });
+    } else if (action == 'rename') {
       await _editCellDialog(
         rowIndex: _preview.headerRowIndex,
         colIndex: colIndex,
@@ -599,11 +921,28 @@ class _ExcelWorkbookEditorSheetState
     required String currentValue,
     required String title,
   }) async {
+    final firstDataRow = (_preview.headerRowIndex + 2);
+    final lastDataRow = _preview.sampleRowSheetIndices.isNotEmpty
+        ? _preview.sampleRowSheetIndices.last + 1
+        : firstDataRow;
+    final colLtr = ExcelService.indexToColumnLetter(colIndex);
+    final suggestedColRange = '$colLtr$firstDataRow:$colLtr$lastDataRow';
+    final thisExcelRow = rowIndex + 1;
+    final rowLastCol = colIndex > 0
+        ? ExcelService.indexToColumnLetter(colIndex - 1)
+        : ExcelService.indexToColumnLetter(
+            math.max(0, _preview.headers.length - 1),
+          );
+    final suggestedRowRange = 'A$thisExcelRow:$rowLastCol$thisExcelRow';
+
     final updated = await showMobileBottomSheet<String>(
       context: context,
       builder: (_) => _EditCellSheet(
         title: title,
         initialValue: currentValue,
+        cellRef: '$colLtr$thisExcelRow',
+        suggestedColRange: suggestedColRange,
+        suggestedRowRange: colIndex > 0 ? suggestedRowRange : null,
       ),
     );
     if (updated == null || !mounted) return;
@@ -1008,7 +1347,124 @@ class _ExcelWorkbookEditorSheetState
                     ),
                   ],
                 ),
-                const SizedBox(height: 6),
+                if (colCount > 0) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: () => runTool(drawerCtx, () async {
+                            final updated = await showFormulaToolsSheet(
+                              parentCtx,
+                              ref,
+                              _preview,
+                            );
+                            if (updated != null && mounted) {
+                              setState(() => _preview = updated);
+                            }
+                          }),
+                          icon: const Icon(Icons.functions_rounded, size: 17),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('=SUM & Calc', maxLines: 1),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: () => runTool(drawerCtx, () async {
+                            final res = await showBulkFillAndReplaceSheet(
+                              parentCtx,
+                              ref,
+                              _preview,
+                              initialAction: BulkColumnAction.findAndReplace,
+                              initialFindText: _searchCtrl.text,
+                              onHighlightMatches: (q) => setState(() {
+                                _showSearchAndStats = true;
+                                _highlightOnlySearch = true;
+                                _searchCtrl.text = q;
+                                _activeSearchMatchIdx = 0;
+                                _lastAutoScrolledKey = null;
+                              }),
+                            );
+                            if (res == null || !mounted) return;
+                            setState(() => _preview = res.preview);
+                            messenger.showSnackBar(
+                              SnackBar(
+                                backgroundColor: AppTheme.accent,
+                                content: Text(
+                                  'Updated ${res.affectedCells} cells.',
+                                ),
+                              ),
+                            );
+                          }),
+                          icon: const Icon(Icons.find_replace_rounded, size: 17),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('Find & Replace', maxLines: 1),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () => runTool(
+                            drawerCtx,
+                            () => showExcelChartsSheet(
+                              parentCtx,
+                              preview: _preview,
+                            ),
+                          ),
+                          icon: const Icon(Icons.bar_chart_rounded, size: 17),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('Charts', maxLines: 1),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () => runTool(drawerCtx, () async {
+                            await showSheetCopilotModal(
+                              parentCtx,
+                              preview: _preview,
+                              onApplyFilter: (q) => setState(() {
+                                _showSearchAndStats = true;
+                                _searchCtrl.text = q;
+                                _activeSearchMatchIdx = 0;
+                                _lastAutoScrolledKey = null;
+                              }),
+                              onApplySort: (col, asc) => setState(() {
+                                _showSearchAndStats = true;
+                                _sortCol = col;
+                                _sortOrder = asc
+                                    ? PreviewSortOrder.asc
+                                    : PreviewSortOrder.desc;
+                              }),
+                            );
+                            final latest =
+                                ref.read(workspaceProvider).excelPreview;
+                            if (mounted && latest != null) {
+                              setState(() => _preview = latest);
+                            }
+                          }),
+                          icon: const Icon(Icons.auto_awesome_rounded, size: 17),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('AI Chat', maxLines: 1),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 10),
                 Text(
                   'Style & Layout',
                   style: Theme.of(drawerCtx).textTheme.labelLarge,
@@ -1018,7 +1474,7 @@ class _ExcelWorkbookEditorSheetState
                   leading: const Icon(Icons.palette_outlined),
                   title: const Text('Excel Font & Header Style'),
                   subtitle: Text(
-                    '${fmt.fontFamily} • ${fmt.plainWhite ? 'Normal White' : 'Colored Header'}',
+                    '${fmt.fontFamily} • ${fmt.borderMode.label} • ${fmt.plainWhite ? 'Normal White' : 'Colored Header'}',
                   ),
                   onTap: () => runTool(drawerCtx, () async {
                     final updated = await showExcelFormattingSheet(
@@ -1134,6 +1590,15 @@ class _ExcelWorkbookEditorSheetState
                         parentCtx,
                         ref,
                         _preview,
+                        initialAction: BulkColumnAction.findAndReplace,
+                        initialFindText: _searchCtrl.text,
+                        onHighlightMatches: (q) => setState(() {
+                          _showSearchAndStats = true;
+                          _highlightOnlySearch = true;
+                          _searchCtrl.text = q;
+                          _activeSearchMatchIdx = 0;
+                          _lastAutoScrolledKey = null;
+                        }),
                       );
                       if (res == null || !mounted) return;
                       setState(() => _preview = res.preview);
@@ -1348,6 +1813,16 @@ class _ExcelWorkbookEditorSheetState
     final headerFgColor = fmt.plainWhite
         ? scheme.onSurface
         : parseExcelHexColor(fmt.headerTextHex, Colors.white);
+    final customStripeColor = (fmt.plainWhite || !fmt.zebraStripes)
+        ? scheme.surface
+        : parseExcelHexColor(
+            fmt.stripeBgHex,
+            scheme.surfaceContainerHighest.withValues(alpha: 0.22),
+          );
+    final customBorderColor = parseExcelHexColor(
+      fmt.borderColorHex,
+      scheme.outlineVariant.withValues(alpha: 0.65),
+    );
     final previewSerif = fmt.fontFamily.toLowerCase().contains('times') ||
         fmt.fontFamily.toLowerCase().contains('georgia') ||
         fmt.fontFamily.toLowerCase().contains('cambria');
@@ -1362,12 +1837,55 @@ class _ExcelWorkbookEditorSheetState
     final audit = autoSvc.auditSheetCells(_preview);
     final filtered = autoSvc.filterAndSortPreviewRows(
       _preview,
-      searchQuery: _searchCtrl.text,
+      searchQuery: _highlightOnlySearch ? '' : _searchCtrl.text,
       sortColumnIndex: _sortCol,
       sortOrder: _sortOrder,
       onlyFlaggedRowIndices: _onlyIssues ? audit.flaggedRowIndices : null,
       overrideDisplayRows: evaluatedRows,
     );
+
+    final searchQ = _searchCtrl.text.trim().toLowerCase();
+    final searchMatches = <({int r, int c})>[];
+    if (searchQ.isNotEmpty) {
+      for (var r = 0; r < filtered.rows.length; r++) {
+        for (var c = 0; c < colCount; c++) {
+          final cellText = c < filtered.rows[r].length ? filtered.rows[r][c] : '';
+          if (cellText.toLowerCase().contains(searchQ)) {
+            searchMatches.add((r: r, c: c));
+          }
+        }
+      }
+    }
+    final activeMatchIdx = searchMatches.isEmpty
+        ? 0
+        : _activeSearchMatchIdx.clamp(0, searchMatches.length - 1);
+    final activeMatchCell =
+        searchMatches.isEmpty ? null : searchMatches[activeMatchIdx];
+
+    final selBounds = _normalizedSelection(filtered.rows.length, colCount);
+    final selectedNumbers = <double>[];
+    var selectedNonEmpty = 0;
+    var selectedTotalCells = 0;
+    if (selBounds != null) {
+      for (var r = selBounds.minR; r <= selBounds.maxR; r++) {
+        for (var c = selBounds.minC; c <= selBounds.maxC; c++) {
+          selectedTotalCells++;
+          final rawCell = c < filtered.rows[r].length ? filtered.rows[r][c].trim() : '';
+          if (rawCell.isNotEmpty) {
+            selectedNonEmpty++;
+            final parsed = ExcelAutomationService.tryParseFlexibleNumber(rawCell);
+            if (parsed != null && parsed.isFinite) {
+              selectedNumbers.add(parsed);
+            }
+          }
+        }
+      }
+    }
+    final selSum = selectedNumbers.fold<double>(0, (a, b) => a + b);
+    final selAvg =
+        selectedNumbers.isEmpty ? 0.0 : selSum / selectedNumbers.length;
+    final selRangeLabel =
+        selBounds == null ? '' : _rangeA1Label(selBounds, filtered.sheetRowIndices);
 
     return Scaffold(
       appBar: AppBar(
@@ -1439,9 +1957,33 @@ class _ExcelWorkbookEditorSheetState
             ),
           if (colCount > 0) ...[
             IconButton(
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+              tooltip: _selectionMode
+                  ? 'Exit Range Selection'
+                  : 'Select Cells, Rows & Sum',
+              onPressed: _isBusy
+                  ? null
+                  : () => setState(() {
+                        _selectionMode = !_selectionMode;
+                        if (_selectionMode) {
+                          _showSearchAndStats = false;
+                        } else {
+                          _clearSelection();
+                        }
+                      }),
+              icon: Icon(
+                Icons.highlight_alt_rounded,
+                size: 20,
+                color: _selectionMode ? AppTheme.accent : null,
+              ),
+            ),
+            IconButton(
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 38, height: 38),
               tooltip: _showSearchAndStats
                   ? 'Hide search & totals'
-                  : 'Search, sort & totals',
+                  : 'Search, highlight & totals',
               onPressed: () => setState(
                 () => _showSearchAndStats = !_showSearchAndStats,
               ),
@@ -1453,6 +1995,26 @@ class _ExcelWorkbookEditorSheetState
               ),
             ),
             IconButton(
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+              tooltip: 'Auto Formulas & Totals',
+              onPressed: _isBusy
+                  ? null
+                  : () async {
+                      final updated = await showFormulaToolsSheet(
+                        context,
+                        ref,
+                        _preview,
+                      );
+                      if (updated != null && mounted) {
+                        setState(() => _preview = updated);
+                      }
+                    },
+              icon: const Icon(Icons.functions_rounded, size: 20),
+            ),
+            IconButton(
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 38, height: 38),
               tooltip: 'Ask Sheet AI (Copilot)',
               onPressed: _isBusy
                   ? null
@@ -1463,6 +2025,8 @@ class _ExcelWorkbookEditorSheetState
                         onApplyFilter: (q) => setState(() {
                           _showSearchAndStats = true;
                           _searchCtrl.text = q;
+                          _activeSearchMatchIdx = 0;
+                          _lastAutoScrolledKey = null;
                         }),
                         onApplySort: (col, asc) => setState(() {
                           _showSearchAndStats = true;
@@ -1547,10 +2111,13 @@ class _ExcelWorkbookEditorSheetState
                       Expanded(
                         child: TextField(
                           controller: _searchCtrl,
-                          onChanged: (_) => setState(() {}),
+                          onChanged: (_) => setState(() {
+                            _activeSearchMatchIdx = 0;
+                            _lastAutoScrolledKey = null;
+                          }),
                           decoration: InputDecoration(
                             isDense: true,
-                            hintText: 'Search rows...',
+                            hintText: 'Find & highlight cell...',
                             prefixIcon:
                                 const Icon(Icons.search_rounded, size: 18),
                             suffixIcon: _searchCtrl.text.isNotEmpty
@@ -1561,20 +2128,156 @@ class _ExcelWorkbookEditorSheetState
                                     ),
                                     onPressed: () {
                                       _searchCtrl.clear();
-                                      setState(() {});
+                                      setState(() {
+                                        _activeSearchMatchIdx = 0;
+                                        _lastAutoScrolledKey = null;
+                                      });
                                     },
                                   )
                                 : null,
                           ),
                         ),
                       ),
-                      const SizedBox(width: 6),
+                      if (searchQ.isNotEmpty) ...[
+                        const SizedBox(width: 4),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: searchMatches.isNotEmpty
+                                ? Colors.amber.withValues(alpha: 0.25)
+                                : scheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            searchMatches.isEmpty
+                                ? '0'
+                                : '${activeMatchIdx + 1}/${searchMatches.length}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: scheme.onSurface,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 30,
+                            height: 30,
+                          ),
+                          tooltip: 'Previous match',
+                          onPressed: searchMatches.length <= 1
+                              ? null
+                              : () => setState(() {
+                                    _activeSearchMatchIdx =
+                                        (activeMatchIdx - 1 +
+                                                searchMatches.length) %
+                                            searchMatches.length;
+                                    _lastAutoScrolledKey = null;
+                                  }),
+                          icon: const Icon(
+                            Icons.keyboard_arrow_up_rounded,
+                            size: 20,
+                          ),
+                        ),
+                        IconButton(
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 30,
+                            height: 30,
+                          ),
+                          tooltip: 'Next match',
+                          onPressed: searchMatches.length <= 1
+                              ? null
+                              : () => setState(() {
+                                    _activeSearchMatchIdx =
+                                        (activeMatchIdx + 1) %
+                                            searchMatches.length;
+                                    _lastAutoScrolledKey = null;
+                                  }),
+                          icon: const Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 20,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(width: 4),
+                      IconButton.filledTonal(
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 36,
+                          height: 36,
+                        ),
+                        tooltip: 'Find & Replace',
+                        onPressed: _isBusy
+                            ? null
+                            : () async {
+                                final messenger = ScaffoldMessenger.of(context);
+                                final res = await showBulkFillAndReplaceSheet(
+                                  context,
+                                  ref,
+                                  _preview,
+                                  initialAction:
+                                      BulkColumnAction.findAndReplace,
+                                  initialFindText: _searchCtrl.text,
+                                  onHighlightMatches: (q) => setState(() {
+                                    _showSearchAndStats = true;
+                                    _highlightOnlySearch = true;
+                                    _searchCtrl.text = q;
+                                    _activeSearchMatchIdx = 0;
+                                    _lastAutoScrolledKey = null;
+                                  }),
+                                );
+                                if (res == null || !mounted) return;
+                                setState(() => _preview = res.preview);
+                                messenger.showSnackBar(
+                                  SnackBar(
+                                    backgroundColor: AppTheme.accent,
+                                    content: Text(
+                                      'Replaced ${res.affectedCells} cells.',
+                                    ),
+                                  ),
+                                );
+                              },
+                        icon: const Icon(Icons.find_replace_rounded, size: 18),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      ChoiceChip(
+                        visualDensity: VisualDensity.compact,
+                        label: const Text('Highlight Cells'),
+                        selected: _highlightOnlySearch,
+                        onSelected: (_) => setState(() {
+                          _highlightOnlySearch = true;
+                          _activeSearchMatchIdx = 0;
+                          _lastAutoScrolledKey = null;
+                        }),
+                      ),
+                      ChoiceChip(
+                        visualDensity: VisualDensity.compact,
+                        label: const Text('Filter Rows'),
+                        selected: !_highlightOnlySearch,
+                        onSelected: (_) => setState(() {
+                          _highlightOnlySearch = false;
+                          _activeSearchMatchIdx = 0;
+                          _lastAutoScrolledKey = null;
+                        }),
+                      ),
                       ActionChip(
+                        visualDensity: VisualDensity.compact,
                         avatar: Icon(
                           _sortOrder == PreviewSortOrder.desc
                               ? Icons.arrow_downward_rounded
                               : Icons.sort_rounded,
-                          size: 16,
+                          size: 15,
                         ),
                         label: Text(
                           _sortOrder == PreviewSortOrder.original
@@ -1595,25 +2298,19 @@ class _ExcelWorkbookEditorSheetState
                           });
                         },
                       ),
-                    ],
-                  ),
-                  if (audit.totalIssues > 0) ...[
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      children: [
+                      if (audit.totalIssues > 0)
                         FilterChip(
+                          visualDensity: VisualDensity.compact,
                           selected: _onlyIssues,
                           label: Text(
                             'Issues (${audit.flaggedRowIndices.length})',
                           ),
                           onSelected: (v) => setState(() => _onlyIssues = v),
                         ),
-                      ],
-                    ),
-                  ],
+                    ],
+                  ),
                   if (numericStats.isNotEmpty) ...[
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
                     SizedBox(
                       height: 30,
                       child: ListView.separated(
@@ -1622,21 +2319,37 @@ class _ExcelWorkbookEditorSheetState
                         separatorBuilder: (_, __) => const SizedBox(width: 6),
                         itemBuilder: (_, idx) {
                           final st = numericStats[idx];
-                          return Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: scheme.primary.withValues(alpha: 0.10),
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            child: Text(
-                              '${st.header}: Σ ${ExcelAutomationService.formatCompactNumber(st.sum)} • Avg ${ExcelAutomationService.formatCompactNumber(st.average)}',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                                color: scheme.primary,
+                          return InkWell(
+                            borderRadius: BorderRadius.circular(14),
+                            onTap: _isBusy
+                                ? null
+                                : () async {
+                                    final updated =
+                                        await showFormulaToolsSheet(
+                                      context,
+                                      ref,
+                                      _preview,
+                                    );
+                                    if (updated != null && mounted) {
+                                      setState(() => _preview = updated);
+                                    }
+                                  },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.primary.withValues(alpha: 0.10),
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              child: Text(
+                                '${st.header}: Σ ${ExcelAutomationService.formatCompactNumber(st.sum)} • Avg ${ExcelAutomationService.formatCompactNumber(st.average)}',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: scheme.primary,
+                                ),
                               ),
                             ),
                           );
@@ -1710,10 +2423,45 @@ class _ExcelWorkbookEditorSheetState
                         },
                       );
 
-                      final gridBorder = BorderSide(
-                        color: scheme.outlineVariant.withValues(alpha: 0.65),
-                        width: 0.8,
-                      );
+                      final showAllWalls =
+                          fmt.borderMode == ExcelBorderMode.allBorders ||
+                              fmt.borderMode == ExcelBorderMode.thickAllBorders;
+                      final showOuterBox =
+                          fmt.borderMode == ExcelBorderMode.outerAndHeader;
+                      final showHeaderBottom =
+                          fmt.borderMode != ExcelBorderMode.none;
+                      final borderStroke =
+                          fmt.borderMode == ExcelBorderMode.thickAllBorders
+                              ? 1.5
+                              : 0.9;
+                      final gridBorder = showAllWalls || showOuterBox || showHeaderBottom
+                          ? BorderSide(
+                              color: customBorderColor,
+                              width: borderStroke,
+                            )
+                          : BorderSide.none;
+                      final innerBorder =
+                          showAllWalls ? gridBorder : BorderSide.none;
+                      final headerBottomSide = showHeaderBottom
+                          ? BorderSide(
+                              color: customBorderColor,
+                              width: fmt.borderMode ==
+                                          ExcelBorderMode.thickAllBorders ||
+                                      showOuterBox
+                                  ? 1.6
+                                  : 1.1,
+                            )
+                          : BorderSide.none;
+
+                      if (activeMatchCell != null) {
+                        _scheduleScrollToCell(
+                          activeMatchCell.r,
+                          activeMatchCell.c,
+                          rowHeights,
+                          colWidths,
+                          '${searchQ}_${activeMatchIdx}_${filtered.rows.length}',
+                        );
+                      }
 
                       return Column(
                         children: [
@@ -1724,7 +2472,12 @@ class _ExcelWorkbookEditorSheetState
                               color: fmt.plainWhite
                                   ? scheme.surface
                                   : headerBgColor.withValues(alpha: 0.94),
-                              border: Border(bottom: gridBorder),
+                              border: Border(
+                                top: showOuterBox || showAllWalls
+                                    ? gridBorder
+                                    : BorderSide.none,
+                                bottom: headerBottomSide,
+                              ),
                             ),
                             child: Row(
                               children: [
@@ -1755,8 +2508,46 @@ class _ExcelWorkbookEditorSheetState
                                           InkWell(
                                             onTap: _isBusy
                                                 ? null
-                                                : () =>
-                                                    _showColumnActionsSheet(i),
+                                                : _selectionMode &&
+                                                        filtered.rows.isNotEmpty
+                                                    ? () {
+                                                        HapticFeedback
+                                                            .selectionClick();
+                                                        setState(() {
+                                                          if (_selStart != null &&
+                                                              _selStart!.row ==
+                                                                  0 &&
+                                                              _selEnd?.row ==
+                                                                  filtered.rows
+                                                                          .length -
+                                                                      1) {
+                                                            _selEnd = (
+                                                              row: filtered.rows
+                                                                      .length -
+                                                                  1,
+                                                              col: i,
+                                                            );
+                                                          } else {
+                                                            _selStart = (
+                                                              row: 0,
+                                                              col: i,
+                                                            );
+                                                            _selEnd = (
+                                                              row: filtered.rows
+                                                                      .length -
+                                                                  1,
+                                                              col: i,
+                                                            );
+                                                          }
+                                                        });
+                                                      }
+                                                    : () =>
+                                                        _showColumnActionsSheet(
+                                                          i,
+                                                          visibleRowCount:
+                                                              filtered
+                                                                  .rows.length,
+                                                        ),
                                             onLongPress: _isBusy
                                                 ? null
                                                 : () => setState(() {
@@ -1775,7 +2566,10 @@ class _ExcelWorkbookEditorSheetState
                                               alignment: Alignment.centerLeft,
                                               decoration: BoxDecoration(
                                                 border: Border(
-                                                  right: i < colCount - 1
+                                                  right: (showAllWalls &&
+                                                              i < colCount - 1) ||
+                                                          (showOuterBox &&
+                                                              i == colCount - 1)
                                                       ? gridBorder
                                                       : BorderSide.none,
                                                 ),
@@ -1844,27 +2638,75 @@ class _ExcelWorkbookEditorSheetState
                                                   InkWell(
                                                     onTap: _isBusy
                                                         ? null
-                                                        : () =>
-                                                            _showRowActionsSheet(
-                                                              displayRowNumber:
-                                                                  r + 1,
-                                                              sheetRowIndex:
-                                                                  filtered
-                                                                          .sheetRowIndices[
-                                                                      r],
-                                                            ),
+                                                        : _selectionMode
+                                                            ? () {
+                                                                HapticFeedback
+                                                                    .selectionClick();
+                                                                setState(() {
+                                                                  if (_selStart !=
+                                                                          null &&
+                                                                      _selStart!
+                                                                              .col ==
+                                                                          0 &&
+                                                                      _selEnd?.col ==
+                                                                          colCount -
+                                                                              1) {
+                                                                    _selEnd = (
+                                                                      row: r,
+                                                                      col: colCount -
+                                                                          1,
+                                                                    );
+                                                                  } else {
+                                                                    _selStart = (
+                                                                      row: r,
+                                                                      col: 0,
+                                                                    );
+                                                                    _selEnd = (
+                                                                      row: r,
+                                                                      col: colCount -
+                                                                          1,
+                                                                    );
+                                                                  }
+                                                                });
+                                                              }
+                                                            : () =>
+                                                                _showRowActionsSheet(
+                                                                  displayRowNumber:
+                                                                      r + 1,
+                                                                  displayRowIdx:
+                                                                      r,
+                                                                  sheetRowIndex:
+                                                                      filtered
+                                                                              .sheetRowIndices[
+                                                                          r],
+                                                                  colCount:
+                                                                      colCount,
+                                                                ),
                                                     child: Container(
                                                       width: rowNumWidth,
                                                       height: rowHeights[r],
                                                       alignment:
                                                           Alignment.center,
                                                       decoration: BoxDecoration(
-                                                        color: r.isOdd
-                                                            ? scheme
-                                                                .surfaceContainerHighest
+                                                        color: (selBounds !=
+                                                                    null &&
+                                                                r >=
+                                                                    selBounds
+                                                                        .minR &&
+                                                                r <=
+                                                                    selBounds
+                                                                        .maxR)
+                                                            ? scheme.primary
                                                                 .withValues(
-                                                                    alpha: 0.35)
-                                                            : scheme.surface,
+                                                                    alpha: 0.16)
+                                                            : (r.isOdd
+                                                                ? scheme
+                                                                    .surfaceContainerHighest
+                                                                    .withValues(
+                                                                        alpha:
+                                                                            0.35)
+                                                                : scheme
+                                                                    .surface),
                                                         border: Border(
                                                           right: gridBorder,
                                                           bottom: gridBorder,
@@ -1901,14 +2743,16 @@ class _ExcelWorkbookEditorSheetState
                                                         decoration:
                                                             BoxDecoration(
                                                           color: r.isOdd
-                                                              ? scheme
-                                                                  .surfaceContainerHighest
-                                                                  .withValues(
-                                                                      alpha:
-                                                                          0.22)
+                                                              ? customStripeColor
                                                               : scheme.surface,
                                                           border: Border(
-                                                            bottom: gridBorder,
+                                                            bottom: (showAllWalls ||
+                                                                    (showOuterBox &&
+                                                                        r ==
+                                                                            filtered.rows.length -
+                                                                                1))
+                                                                ? gridBorder
+                                                                : BorderSide.none,
                                                           ),
                                                         ),
                                                         child: Row(
@@ -1958,7 +2802,37 @@ class _ExcelWorkbookEditorSheetState
                                                                         .trim()
                                                                         .startsWith(
                                                                             '=');
-                                                                final tintColor =
+                                                                final isSearchHit = searchQ
+                                                                        .isNotEmpty &&
+                                                                    displayVal
+                                                                        .toLowerCase()
+                                                                        .contains(
+                                                                            searchQ);
+                                                                final isActiveMatch =
+                                                                    activeMatchCell !=
+                                                                            null &&
+                                                                        activeMatchCell
+                                                                                .r ==
+                                                                            r &&
+                                                                        activeMatchCell
+                                                                                .c ==
+                                                                            c;
+                                                                final isCellSelected =
+                                                                    selBounds !=
+                                                                            null &&
+                                                                        r >=
+                                                                            selBounds
+                                                                                .minR &&
+                                                                        r <=
+                                                                            selBounds
+                                                                                .maxR &&
+                                                                        c >=
+                                                                            selBounds
+                                                                                .minC &&
+                                                                        c <=
+                                                                            selBounds
+                                                                                .maxC;
+                                                                final baseTint =
                                                                     switch (
                                                                         issue) {
                                                                   CellIssueType
@@ -1986,10 +2860,78 @@ class _ExcelWorkbookEditorSheetState
                                                                               alpha: 0.08)
                                                                       : null,
                                                                 };
+                                                                final tintColor = isActiveMatch
+                                                                    ? Colors
+                                                                        .amber
+                                                                        .withValues(
+                                                                            alpha:
+                                                                                0.42)
+                                                                    : isSearchHit
+                                                                        ? Colors
+                                                                            .amber
+                                                                            .withValues(
+                                                                                alpha: 0.22)
+                                                                        : isCellSelected
+                                                                            ? scheme.primary.withValues(
+                                                                                alpha: 0.16)
+                                                                            : baseTint;
                                                                 return InkWell(
+                                                                  onLongPress:
+                                                                      _isBusy
+                                                                          ? null
+                                                                          : () {
+                                                                              HapticFeedback.mediumImpact();
+                                                                              setState(() {
+                                                                                _selectionMode = true;
+                                                                                _showSearchAndStats = false;
+                                                                                _selStart = (
+                                                                                  row: r,
+                                                                                  col: c,
+                                                                                );
+                                                                                _selEnd = (
+                                                                                  row: r,
+                                                                                  col: c,
+                                                                                );
+                                                                              });
+                                                                            },
                                                                   onTap: _isBusy
                                                                       ? null
                                                                       : () {
+                                                                          if (_pendingFormulaToPlace !=
+                                                                              null) {
+                                                                            _writeFormulaToCell(
+                                                                              sheetRowIndex:
+                                                                                  sheetRowIdx,
+                                                                              colIndex:
+                                                                                  c,
+                                                                              formula:
+                                                                                  _pendingFormulaToPlace!,
+                                                                            );
+                                                                            return;
+                                                                          }
+                                                                          if (_selectionMode) {
+                                                                            HapticFeedback
+                                                                                .selectionClick();
+                                                                            setState(() {
+                                                                              if (_selStart == null ||
+                                                                                  (_selStart != _selEnd)) {
+                                                                                _selStart = (
+                                                                                  row: r,
+                                                                                  col: c,
+                                                                                );
+                                                                                _selEnd = (
+                                                                                  row: r,
+                                                                                  col: c,
+                                                                                );
+                                                                              } else {
+                                                                                _selEnd = (
+                                                                                  row: r,
+                                                                                  col: c,
+                                                                                );
+                                                                              }
+                                                                            });
+                                                                            return;
+                                                                          }
                                                                           final colHeader = c < _preview.headers.length &&
                                                                                   _preview.headers[c].trim().isNotEmpty
                                                                               ? _preview.headers[c].trim()
@@ -2020,15 +2962,21 @@ class _ExcelWorkbookEditorSheetState
                                                                         BoxDecoration(
                                                                       color:
                                                                           tintColor,
-                                                                      border:
-                                                                          Border(
-                                                                        right: c <
-                                                                                colCount -
-                                                                                    1
-                                                                            ? gridBorder
-                                                                            : BorderSide
-                                                                                .none,
-                                                                      ),
+                                                                      border: isActiveMatch
+                                                                          ? Border.all(
+                                                                              color: Colors.amber.shade800,
+                                                                              width: 2.2,
+                                                                            )
+                                                                          : isCellSelected
+                                                                              ? Border.all(
+                                                                                  color: scheme.primary,
+                                                                                  width: 1.5,
+                                                                                )
+                                                                              : Border(
+                                                                                  right: (showAllWalls && c < colCount - 1) || (showOuterBox && c == colCount - 1)
+                                                                                      ? (innerBorder != BorderSide.none ? innerBorder : gridBorder)
+                                                                                      : BorderSide.none,
+                                                                                ),
                                                                     ),
                                                                     child:
                                                                         _ExcelCellBox(
@@ -2064,6 +3012,261 @@ class _ExcelWorkbookEditorSheetState
                     },
                   ),
           ),
+          if (_pendingFormulaToPlace != null)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppTheme.s16,
+                vertical: 8,
+              ),
+              decoration: BoxDecoration(
+                color: AppTheme.accent.withValues(alpha: 0.14),
+                border: Border(
+                  top: BorderSide(
+                    color: AppTheme.accent.withValues(alpha: 0.45),
+                  ),
+                ),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.touch_app_rounded,
+                    color: AppTheme.accent,
+                    size: 18,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Tap any cell to place $_pendingFormulaToPlace',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.accent,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: () =>
+                        setState(() => _pendingFormulaToPlace = null),
+                    child: const Text('Cancel'),
+                  ),
+                ],
+              ),
+            )
+          else if (_selectionMode || selBounds != null)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(
+                AppTheme.s16,
+                8,
+                AppTheme.s16,
+                8,
+              ),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                border: Border(
+                  top: BorderSide(
+                    color: scheme.outlineVariant.withValues(alpha: 0.7),
+                  ),
+                ),
+              ),
+              child: selBounds == null
+                  ? Row(
+                      children: [
+                        Icon(
+                          Icons.highlight_alt_rounded,
+                          size: 18,
+                          color: scheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Select Mode: tap start cell & end cell (or tap # row / header) for SUM & formulas',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          onPressed: () => setState(() {
+                            _selectionMode = false;
+                            _clearSelection();
+                          }),
+                          child: const Text('Exit'),
+                        ),
+                      ],
+                    )
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.primary.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                '$selRangeLabel • $selectedTotalCells cells',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: scheme.primary,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                selectedNumbers.isNotEmpty
+                                    ? 'SUM: ${ExcelAutomationService.formatCompactNumber(selSum)} • Avg: ${ExcelAutomationService.formatCompactNumber(selAvg)} • Count: ${selectedNumbers.length}'
+                                    : '$selectedNonEmpty non-empty',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                            IconButton(
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 30,
+                                height: 30,
+                              ),
+                              tooltip: 'Copy summary',
+                              onPressed: () async {
+                                final text = selectedNumbers.isNotEmpty
+                                    ? ExcelAutomationService
+                                        .formatCompactNumber(selSum)
+                                    : '$selectedTotalCells cells ($selRangeLabel)';
+                                await Clipboard.setData(
+                                  ClipboardData(text: text),
+                                );
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text('Copied $text')),
+                                  );
+                                }
+                              },
+                              icon: const Icon(Icons.copy_rounded, size: 16),
+                            ),
+                            IconButton(
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 30,
+                                height: 30,
+                              ),
+                              tooltip: 'Clear selection',
+                              onPressed: () => setState(() {
+                                _clearSelection();
+                                _selectionMode = false;
+                              }),
+                              icon: const Icon(Icons.close_rounded, size: 17),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        SizedBox(
+                          height: 32,
+                          child: ListView(
+                            scrollDirection: Axis.horizontal,
+                            children: [
+                              for (final fn in const [
+                                'SUM',
+                                'AVERAGE',
+                                'COUNT',
+                                'MIN',
+                                'MAX',
+                              ]) ...[
+                                ActionChip(
+                                  visualDensity: VisualDensity.compact,
+                                  avatar: const Icon(
+                                    Icons.functions_rounded,
+                                    size: 14,
+                                  ),
+                                  label: Text(
+                                    '=$fn',
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  onPressed: () =>
+                                      _showPlaceFormulaActionSheet(
+                                    fnName: fn,
+                                    rangeA1: selRangeLabel,
+                                    bounds: selBounds,
+                                    filteredSheetRowIndices:
+                                        filtered.sheetRowIndices,
+                                    colCount: colCount,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                              ],
+                              if (selectedTotalCells == 1)
+                                ActionChip(
+                                  visualDensity: VisualDensity.compact,
+                                  avatar: const Icon(
+                                    Icons.edit_outlined,
+                                    size: 14,
+                                  ),
+                                  label: const Text(
+                                    'Edit Cell',
+                                    style: TextStyle(fontSize: 11.5),
+                                  ),
+                                  onPressed: () {
+                                    final r = selBounds.minR;
+                                    final c = selBounds.minC;
+                                    final sheetRowIdx =
+                                        filtered.sheetRowIndices[r];
+                                    final origIdx = _preview
+                                        .sampleRowSheetIndices
+                                        .indexOf(sheetRowIdx);
+                                    final rawVal = (origIdx >= 0 &&
+                                            origIdx <
+                                                _preview.sampleRows.length &&
+                                            c <
+                                                _preview
+                                                    .sampleRows[origIdx].length)
+                                        ? _preview.sampleRows[origIdx][c]
+                                        : (c < filtered.rows[r].length
+                                            ? filtered.rows[r][c]
+                                            : '');
+                                    final colHeader = c <
+                                                _preview.headers.length &&
+                                            _preview.headers[c]
+                                                .trim()
+                                                .isNotEmpty
+                                        ? _preview.headers[c].trim()
+                                        : 'Col ${ExcelService.indexToColumnLetter(c)}';
+                                    _editCellDialog(
+                                      rowIndex: sheetRowIdx,
+                                      colIndex: c,
+                                      currentValue: rawVal,
+                                      title: 'Edit $colHeader (Row ${r + 1})',
+                                    );
+                                  },
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+            ),
         ],
       ),
       bottomNavigationBar: Material(
@@ -2200,10 +3403,16 @@ class _ExcelCellBox extends StatelessWidget {
 class _EditCellSheet extends StatefulWidget {
   final String title;
   final String initialValue;
+  final String? cellRef;
+  final String? suggestedColRange;
+  final String? suggestedRowRange;
 
   const _EditCellSheet({
     required this.title,
     required this.initialValue,
+    this.cellRef,
+    this.suggestedColRange,
+    this.suggestedRowRange,
   });
 
   @override
@@ -2225,8 +3434,23 @@ class _EditCellSheetState extends State<_EditCellSheet> {
     super.dispose();
   }
 
+  void _insertText(String snippet, {bool replaceAll = false}) {
+    if (replaceAll || _ctrl.text.trim().isEmpty) {
+      _ctrl.text = snippet;
+      _ctrl.selection = TextSelection.collapsed(offset: _ctrl.text.length);
+      return;
+    }
+    final sel = _ctrl.selection;
+    final start = sel.isValid ? sel.start : _ctrl.text.length;
+    final end = sel.isValid ? sel.end : _ctrl.text.length;
+    final next = _ctrl.text.replaceRange(start, end, snippet);
+    _ctrl.text = next;
+    _ctrl.selection = TextSelection.collapsed(offset: start + snippet.length);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(
         AppTheme.s16,
@@ -2248,19 +3472,94 @@ class _EditCellSheetState extends State<_EditCellSheet> {
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
               ),
+              if (widget.cellRef != null) ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: scheme.primary.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    widget.cellRef!,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: scheme.primary,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+              ],
               IconButton(
                 onPressed: () => Navigator.pop(context),
                 icon: const Icon(Icons.close_rounded),
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 32,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: [
+                if (widget.suggestedColRange != null) ...[
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text('=SUM(${widget.suggestedColRange})'),
+                    onPressed: () => _insertText(
+                      '=SUM(${widget.suggestedColRange})',
+                      replaceAll: true,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                if (widget.suggestedRowRange != null) ...[
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text('=SUM(${widget.suggestedRowRange})'),
+                    onPressed: () => _insertText(
+                      '=SUM(${widget.suggestedRowRange})',
+                      replaceAll: true,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                for (final fn in const [
+                  '=SUM(',
+                  '=AVERAGE(',
+                  '=COUNT(',
+                  '+',
+                  '-',
+                  '*',
+                  '/',
+                ]) ...[
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(fn),
+                    onPressed: () => _insertText(
+                      fn,
+                      replaceAll: fn.startsWith('=') &&
+                          !_ctrl.text.trim().startsWith('='),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
           TextField(
             controller: _ctrl,
             autofocus: true,
             maxLines: 3,
             minLines: 1,
-            decoration: const InputDecoration(labelText: 'Cell Value'),
+            decoration: const InputDecoration(
+              labelText: 'Cell Value or =Formula',
+              hintText: 'Value or =SUM(B2:B10)',
+            ),
           ),
           const SizedBox(height: 16),
           Row(

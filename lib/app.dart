@@ -20,6 +20,7 @@ class SmartMarkScanApp extends ConsumerWidget {
     final locale = ref.watch(localeProvider);
     final themeMode = ref.watch(themeModeProvider);
     final palette = ref.watch(colorPaletteProvider);
+    final customColors = ref.watch(customThemeColorsProvider);
     final largeFont = ref.watch(
       appSettingsProvider.select((s) => s.largeFontAccessibility),
     );
@@ -36,8 +37,8 @@ class SmartMarkScanApp extends ConsumerWidget {
         GlobalCupertinoLocalizations.delegate,
       ],
       themeMode: themeMode,
-      theme: AppTheme.light(palette: palette),
-      darkTheme: AppTheme.dark(palette: palette),
+      theme: AppTheme.light(palette: palette, customColors: customColors),
+      darkTheme: AppTheme.dark(palette: palette, customColors: customColors),
       themeAnimationDuration: const Duration(milliseconds: 380),
       themeAnimationCurve: Curves.easeInOutCubic,
       builder: (context, child) {

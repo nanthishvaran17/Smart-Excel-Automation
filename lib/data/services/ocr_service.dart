@@ -222,25 +222,31 @@ class OcrService {
     final rowTol = math.max(0.012, medianH * 0.55);
     final colGapThreshold = math.max(0.016, medianH * 1.15);
 
-    valid.sort((a, b) => a.centerY.compareTo(b.centerY));
+    // Compensate slight page tilt (±10 deg) so left & right columns on the same
+    // line stay in the exact same text row.
+    final slope = estimateTiltSlope(valid, medianH);
+    double adjY(OcrPositionedElement e) => e.centerY - slope * (e.centerX - 0.5);
+
+    valid.sort((a, b) => adjY(a).compareTo(adjY(b)));
     final rows = <List<OcrPositionedElement>>[];
     final rowCenters = <double>[];
 
     for (final item in valid) {
+      final y = adjY(item);
       var placed = false;
       for (var i = rows.length - 1; i >= 0; i--) {
-        if ((item.centerY - rowCenters[i]).abs() <= rowTol) {
+        if ((y - rowCenters[i]).abs() <= rowTol) {
           rows[i].add(item);
           final n = rows[i].length;
-          rowCenters[i] = (rowCenters[i] * (n - 1) + item.centerY) / n;
+          rowCenters[i] = (rowCenters[i] * (n - 1) + y) / n;
           placed = true;
           break;
         }
-        if (item.centerY - rowCenters[i] > rowTol * 2) break;
+        if (y - rowCenters[i] > rowTol * 2) break;
       }
       if (!placed) {
         rows.add([item]);
-        rowCenters.add(item.centerY);
+        rowCenters.add(y);
       }
     }
 
@@ -260,6 +266,44 @@ class OcrService {
       if (lineStr.isNotEmpty) outLines.add(lineStr);
     }
     return outLines.join('\n');
+  }
+
+  /// Estimates small horizontal camera/paper tilt (`dy / dx` clamped to ±10°)
+  /// from same-band word/element pairs so tilted photos align rows accurately.
+  static double estimateTiltSlope(
+    List<OcrPositionedElement> items, [
+    double? knownMedianHeight,
+  ]) {
+    if (items.length < 2) return 0.0;
+    final medianH = knownMedianHeight ??
+        (() {
+          final hs = items
+              .map((e) => (e.bottom - e.top).abs())
+              .where((h) => h > 0)
+              .toList()
+            ..sort();
+          return hs.isEmpty ? 0.025 : hs[hs.length ~/ 2];
+        })();
+    final maxDy = math.max(0.012, medianH * 0.85);
+    final slopes = <double>[];
+
+    for (var i = 0; i < items.length; i++) {
+      final a = items[i];
+      for (var j = i + 1; j < items.length; j++) {
+        final b = items[j];
+        final dx = (b.centerX - a.centerX).abs();
+        if (dx < 0.14) continue;
+        final dy = (b.centerY - a.centerY).abs();
+        if (dy > maxDy) continue;
+        final s = (b.centerY - a.centerY) / (b.centerX - a.centerX);
+        if (s.abs() <= 0.18) {
+          slopes.add(s);
+        }
+      }
+    }
+    if (slopes.length < 2) return 0.0;
+    slopes.sort();
+    return slopes[slopes.length ~/ 2];
   }
 
   /// Runs on-device ML Kit Text Recognition + Barcode/QR scan on image bytes.

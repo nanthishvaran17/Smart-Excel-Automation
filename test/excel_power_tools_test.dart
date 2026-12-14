@@ -1,10 +1,11 @@
 import 'dart:io';
 
 import 'package:excel/excel.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide BorderStyle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_mark_scan/app.dart';
+import 'package:smart_mark_scan/core/theme/app_theme.dart';
 import 'package:smart_mark_scan/data/services/excel_automation_service.dart';
 import 'package:smart_mark_scan/data/services/excel_service.dart';
 import 'package:smart_mark_scan/data/services/ocr_service.dart';
@@ -658,7 +659,106 @@ Rice ₹320
     expect(find.text('Times New Roman'), findsOneWidget);
     expect(find.text('Normal White'), findsWidgets);
     expect(find.text('Emerald Green'), findsOneWidget);
+    expect(find.text('All Borders'), findsOneWidget);
+    expect(find.text('Bold Grid'), findsOneWidget);
+    expect(find.text('Outer Box'), findsOneWidget);
+    expect(find.text('Custom 2-Color & Hex Code Picker'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Bold Grid'));
+    await tester.tap(find.text('Bold Grid'));
+    await tester.pumpAndSettle();
+
+    final hexField = find.byType(TextField).first;
+    await tester.ensureVisible(hexField);
+    await tester.enterText(hexField, '#7C3AED');
+    await tester.ensureVisible(find.text('Apply Hex'));
+    await tester.tap(find.text('Apply Hex'));
+    await tester.pumpAndSettle();
+
     expect(tester.takeException(), isNull);
+  });
+
+  test('#12b ExcelBorderMode & Dual-Color styling writes All Borders, Outer Box, No Borders & custom hex colors',
+      () async {
+    expect(ExcelFormattingOptions.normalizeHexColor('7c3aed'), '#7C3AED');
+    expect(ExcelFormattingOptions.normalizeHexColor('#0f0'), '#00FF00');
+    expect(ExcelFormattingOptions.normalizeHexColor('invalid'), isNull);
+    expect(ExcelFormattingOptions.contrastTextHexFor('#1D4ED8'), '#FFFFFF');
+    expect(ExcelFormattingOptions.contrastTextHexFor('#FEF3C7'), '#0F172A');
+
+    final tmp = await Directory.systemTemp.createTemp('sms_borders_');
+    addTearDown(() => tmp.delete(recursive: true));
+
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tmp);
+    final path = await excelSvc.createNewWorkbook(
+      title: 'BordersTest',
+      sheetName: 'Sheet1',
+      headers: ['ID', 'Name', 'Amount'],
+      initialRows: [
+        ['1', 'Arun', '500'],
+        ['2', 'Bala', '700'],
+      ],
+    );
+
+    // Thick All Borders + Custom Dual Color (Header #7C3AED, Stripe #EDE9FE, Border #334155)
+    await excelSvc.reformatWorkbook(
+      filePath: path,
+      sheetName: 'Sheet1',
+      formatting: const ExcelFormattingOptions(
+        headerBgHex: '#7C3AED',
+        headerTextHex: '#FFFFFF',
+        stripeBgHex: '#EDE9FE',
+        borderColorHex: '#334155',
+        borderMode: ExcelBorderMode.thickAllBorders,
+      ),
+    );
+    final b1 = Excel.decodeBytes(await File(path).readAsBytes())['Sheet1'];
+    final r2c0 = b1.cell(CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: 2));
+    expect(r2c0.cellStyle?.leftBorder.borderStyle, BorderStyle.Medium);
+    expect(r2c0.cellStyle?.rightBorder.borderStyle, BorderStyle.Medium);
+    expect(r2c0.cellStyle?.bottomBorder.borderStyle, BorderStyle.Medium);
+    expect(
+      r2c0.cellStyle?.backgroundColor.colorHex.toUpperCase(),
+      contains('EDE9FE'),
+    );
+
+    // Outer Box only -> outer left/right border present, inner divider border is None
+    await excelSvc.reformatWorkbook(
+      filePath: path,
+      sheetName: 'Sheet1',
+      formatting: const ExcelFormattingOptions(
+        borderMode: ExcelBorderMode.outerAndHeader,
+        borderColorHex: '#1D4ED8',
+      ),
+    );
+    final b2 = Excel.decodeBytes(await File(path).readAsBytes())['Sheet1'];
+    final d1c0 = b2.cell(CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: 1));
+    final d1c1 = b2.cell(CellIndex.indexByColumnRow(columnIndex: 1, rowIndex: 1));
+    expect(d1c0.cellStyle?.leftBorder.borderStyle, BorderStyle.Medium);
+    expect(d1c0.cellStyle?.rightBorder.borderStyle, anyOf(isNull, BorderStyle.None));
+    expect(d1c1.cellStyle?.leftBorder.borderStyle, anyOf(isNull, BorderStyle.None));
+
+    // No Borders -> all borders None
+    await excelSvc.reformatWorkbook(
+      filePath: path,
+      sheetName: 'Sheet1',
+      formatting: const ExcelFormattingOptions(borderMode: ExcelBorderMode.none),
+    );
+    final b3 = Excel.decodeBytes(await File(path).readAsBytes())['Sheet1'];
+    final h3 = b3.cell(CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: 0));
+    expect(h3.cellStyle?.bottomBorder.borderStyle, anyOf(isNull, BorderStyle.None));
+    expect(h3.cellStyle?.leftBorder.borderStyle, anyOf(isNull, BorderStyle.None));
+  });
+
+  test('AppTheme supports custom dual hex colors', () {
+    final c1 = AppTheme.tryParseHexColor('#BE185D')!;
+    final c2 = AppTheme.tryParseHexColor('0ea5e9')!;
+    final light = AppTheme.light(
+      customColors: CustomThemeColors(primary: c1, accent: c2),
+    );
+    expect(light.colorScheme.primary.toARGB32(), c1.toARGB32());
+    expect(light.colorScheme.secondary.toARGB32(), c2.toARGB32());
+    expect(AppTheme.toHexString(c1), '#BE185D');
   });
 
   test('#13 prepareFreshShareCopy exports latest cell edits with custom font & size into a fresh unique file',
@@ -765,6 +865,116 @@ Rice ₹320
     expect(find.text('16'), findsOneWidget);
     expect(find.text('18'), findsOneWidget);
     expect(find.text('Share .xlsx Now'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('bulkTransformColumn with columnIndex -1 replaces across all columns',
+      () async {
+    final tmp = await Directory.systemTemp.createTemp('sms_find_all_');
+    addTearDown(() => tmp.delete(recursive: true));
+
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tmp);
+    final autoSvc = ExcelAutomationService(
+      excelSvc,
+      documentsDirectoryProvider: () async => tmp,
+    );
+    final filePath = await excelSvc.createNewWorkbook(
+      title: 'find_all',
+      sheetName: 'Sheet1',
+      headers: ['Code', 'Status', 'Notes'],
+      initialRows: [
+        ['A1', 'pending', 'pending check'],
+        ['A2', 'done', 'Pending ok'],
+      ],
+    );
+
+    final res = await autoSvc.bulkTransformColumn(
+      filePath: filePath,
+      sheetName: 'Sheet1',
+      columnIndex: -1,
+      action: BulkColumnAction.findAndReplace,
+      findText: 'pending',
+      replaceText: 'paid',
+      caseSensitive: false,
+    );
+
+    expect(res.affectedCells, 3);
+    expect(res.preview.sampleRows[0][1], 'paid');
+    expect(res.preview.sampleRows[0][2], 'paid check');
+    expect(res.preview.sampleRows[1][2], 'paid ok');
+  });
+
+  testWidgets(
+      'ExcelPreviewSheet highlights search matches and calculates live SUM for cell-to-cell selection at 360x640',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    const preview = ExcelWorkbookPreview(
+      filePath: 'expenses.xlsx',
+      fileName: 'Expenses.xlsx',
+      sheetNames: ['Sheet1'],
+      activeSheet: 'Sheet1',
+      headers: ['ID', 'Item', 'Amount'],
+      sampleRows: [
+        ['INV-101', 'Paper', '850'],
+        ['INV-102', 'Ink', '320'],
+      ],
+      sampleRowSheetIndices: [1, 2],
+      keyToRowIndex: {'INV-101': 1, 'INV-102': 2},
+      totalDataRows: 2,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: SmartMarkScanApp(
+          homeOverride: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: FilledButton(
+                  onPressed: () =>
+                      showExcelWorkbookPreviewSheet(context, preview),
+                  child: const Text('Open Editor'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Open Editor'));
+    await tester.pumpAndSettle();
+
+    // 1. Search highlight keeps context visible & shows 1/1 match
+    await tester.tap(find.byTooltip('Search, highlight & totals'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Find & highlight cell...'),
+      '320',
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('1/1'), findsOneWidget);
+    expect(find.text('Highlight Cells'), findsOneWidget);
+    expect(find.text('INV-101'), findsOneWidget);
+
+    // 2. Range selection computes live SUM for C2:C3 (850 + 320 = 1170)
+    await tester.tap(find.byTooltip('Select Cells, Rows & Sum'));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('850').last);
+    await tester.tap(find.text('850').last);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('320').last);
+    await tester.tap(find.text('320').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('C2:C3 • 2 cells'), findsOneWidget);
+    expect(find.textContaining('SUM: 1170'), findsOneWidget);
+    expect(find.text('=SUM'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

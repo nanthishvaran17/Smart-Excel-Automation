@@ -2293,7 +2293,6 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                   Row(
                     children: [
                       Expanded(
-                        flex: 3,
                         child: FilledButton.icon(
                           style: FilledButton.styleFrom(
                             backgroundColor: AppTheme.accent,
@@ -2306,22 +2305,6 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                             'Open Sheet Editor',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        flex: 2,
-                        child: FilledButton.tonalIcon(
-                          onPressed: () =>
-                              ref.read(navIndexProvider.notifier).setIndex(1),
-                          icon: const Icon(
-                            Icons.document_scanner_outlined,
-                            size: 17,
-                          ),
-                          label: const FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text('Scan', maxLines: 1),
                           ),
                         ),
                       ),

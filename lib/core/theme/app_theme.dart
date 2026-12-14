@@ -50,10 +50,39 @@ enum AppColorPalette {
   });
 }
 
+/// Optional user-defined dual colors (Primary + Accent) overriding preset palettes.
+class CustomThemeColors {
+  final Color primary;
+  final Color accent;
+
+  const CustomThemeColors({
+    required this.primary,
+    required this.accent,
+  });
+}
+
 /// Design tokens inspired by Flipkart (clarity & trust), Blinkit (speed & bold CTAs),
 /// Swiggy (friendly 16px cards & progress rings), and Telegram (clean smooth settings).
 class AppTheme {
   AppTheme._();
+
+  static Color? tryParseHexColor(String raw) {
+    var cleaned = raw.trim().toUpperCase();
+    if (cleaned.startsWith('#')) cleaned = cleaned.substring(1);
+    if (cleaned.length == 8 && cleaned.startsWith('FF')) {
+      cleaned = cleaned.substring(2);
+    }
+    if (RegExp(r'^[0-9A-F]{3}$').hasMatch(cleaned)) {
+      cleaned = cleaned.split('').map((c) => '$c$c').join();
+    }
+    if (!RegExp(r'^[0-9A-F]{6}$').hasMatch(cleaned)) return null;
+    return Color(int.parse('FF$cleaned', radix: 16));
+  }
+
+  static String toHexString(Color color) {
+    final rgb = color.toARGB32() & 0x00FFFFFF;
+    return '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
+  }
 
   // Default primary + accent constants
   static const Color primary = Color(0xFF1D4ED8); // Royal Trust Blue
@@ -72,12 +101,25 @@ class AppTheme {
 
   static const double cardRadius = 16;
 
-  static ThemeData light({AppColorPalette palette = AppColorPalette.royalBlue}) {
+  static ThemeData light({
+    AppColorPalette palette = AppColorPalette.royalBlue,
+    CustomThemeColors? customColors,
+  }) {
+    final primaryCol = customColors?.primary ?? palette.primary;
+    final accentCol = customColors?.accent ?? palette.accent;
+    final onPrimaryCol =
+        ThemeData.estimateBrightnessForColor(primaryCol) == Brightness.dark
+            ? Colors.white
+            : const Color(0xFF0F172A);
+    final onAccentCol =
+        ThemeData.estimateBrightnessForColor(accentCol) == Brightness.dark
+            ? Colors.white
+            : const Color(0xFF0F172A);
     final scheme = ColorScheme.light(
-      primary: palette.primary,
-      onPrimary: Colors.white,
-      secondary: palette.accent,
-      onSecondary: Colors.white,
+      primary: primaryCol,
+      onPrimary: onPrimaryCol,
+      secondary: accentCol,
+      onSecondary: onAccentCol,
       error: danger,
       onError: Colors.white,
       surface: const Color(0xFFFFFFFF),
@@ -88,11 +130,16 @@ class AppTheme {
     return _buildTheme(scheme, const Color(0xFFF3F6FA), Brightness.light);
   }
 
-  static ThemeData dark({AppColorPalette palette = AppColorPalette.royalBlue}) {
+  static ThemeData dark({
+    AppColorPalette palette = AppColorPalette.royalBlue,
+    CustomThemeColors? customColors,
+  }) {
+    final basePrimary = customColors?.primary ?? palette.primary;
+    final baseAccent = customColors?.accent ?? palette.accent;
     final lightenedPrimary =
-        Color.lerp(palette.primary, Colors.white, 0.35) ?? palette.primary;
+        Color.lerp(basePrimary, Colors.white, 0.35) ?? basePrimary;
     final lightenedAccent =
-        Color.lerp(palette.accent, Colors.white, 0.25) ?? palette.accent;
+        Color.lerp(baseAccent, Colors.white, 0.25) ?? baseAccent;
     final scheme = ColorScheme.dark(
       primary: lightenedPrimary,
       onPrimary: const Color(0xFF0B1120),

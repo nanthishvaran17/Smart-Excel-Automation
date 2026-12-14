@@ -474,133 +474,228 @@ Future<({int affectedCells, ExcelWorkbookPreview preview})?>
     showBulkFillAndReplaceSheet(
   BuildContext context,
   WidgetRef ref,
-  ExcelWorkbookPreview preview,
-) {
+  ExcelWorkbookPreview preview, {
+  BulkColumnAction initialAction = BulkColumnAction.findAndReplace,
+  String initialFindText = '',
+  void Function(String findQuery)? onHighlightMatches,
+}) {
   final colCount = _effectiveColCount(preview);
   if (colCount == 0) return Future.value(null);
 
-  var colIdx = 0;
-  var action = BulkColumnAction.fillTodayDate;
+  var colIdx = initialAction == BulkColumnAction.findAndReplace ? -1 : 0;
+  var action = initialAction;
+  var caseSensitive = false;
   final fillCtrl = TextEditingController();
-  final findCtrl = TextEditingController();
+  final findCtrl = TextEditingController(text: initialFindText);
   final replaceCtrl = TextEditingController();
   var busy = false;
+
+  int countMatches() {
+    final q = findCtrl.text;
+    if (q.isEmpty) return 0;
+    final pat = RegExp(RegExp.escape(q), caseSensitive: caseSensitive);
+    var matches = 0;
+    for (final row in preview.sampleRows) {
+      final cols = colIdx < 0 ? List<int>.generate(row.length, (i) => i) : [colIdx];
+      for (final c in cols) {
+        if (c < row.length && pat.hasMatch(row[c])) {
+          matches++;
+        }
+      }
+    }
+    return matches;
+  }
 
   return showMobileBottomSheet<
       ({int affectedCells, ExcelWorkbookPreview preview})?>(
     context: context,
     builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setS) => SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(
-          AppTheme.s16,
-          AppTheme.s8,
-          AppTheme.s16,
-          AppTheme.s24,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.format_color_fill_rounded, color: AppTheme.primary),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Bulk Fill & Find/Replace',
-                    style: Theme.of(ctx).textTheme.titleLarge,
+      builder: (ctx, setS) {
+        final matchCount =
+            action == BulkColumnAction.findAndReplace ? countMatches() : 0;
+        return SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s8,
+            AppTheme.s16,
+            MediaQuery.viewInsetsOf(ctx).bottom + AppTheme.s24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.find_replace_rounded, color: AppTheme.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Find, Replace & Bulk Fill',
+                      style: Theme.of(ctx).textTheme.titleLarge,
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: busy ? null : () => Navigator.pop(ctx),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: BulkColumnAction.values
+                    .map(
+                      (a) => ChoiceChip(
+                        label: Text(a.label),
+                        selected: action == a,
+                        onSelected: busy
+                            ? null
+                            : (_) => setS(() {
+                                  action = a;
+                                  if (a != BulkColumnAction.findAndReplace &&
+                                      colIdx < 0) {
+                                    colIdx = 0;
+                                  }
+                                }),
+                      ),
+                    )
+                    .toList(),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<int>(
+                initialValue: colIdx,
+                decoration: const InputDecoration(labelText: 'Target Scope'),
+                items: [
+                  if (action == BulkColumnAction.findAndReplace)
+                    const DropdownMenuItem<int>(
+                      value: -1,
+                      child: Text('All Columns (Whole Sheet)'),
+                    ),
+                  ...List.generate(
+                    colCount,
+                    (i) => DropdownMenuItem(
+                      value: i,
+                      child: Text(_colLabel(preview, i)),
+                    ),
+                  ),
+                ],
+                onChanged: busy ? null : (v) => setS(() => colIdx = v ?? 0),
+              ),
+              const SizedBox(height: 12),
+              if (action == BulkColumnAction.fillBlanks)
+                TextField(
+                  controller: fillCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Value to fill into blank cells (e.g. Paid, N/A)',
                   ),
                 ),
-                IconButton(
-                  onPressed: busy ? null : () => Navigator.pop(ctx),
-                  icon: const Icon(Icons.close_rounded),
+              if (action == BulkColumnAction.findAndReplace) ...[
+                TextField(
+                  controller: findCtrl,
+                  onChanged: (_) => setS(() {}),
+                  decoration: const InputDecoration(
+                    labelText: 'Find text or number',
+                    prefixIcon: Icon(Icons.search_rounded),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: replaceCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Replace with',
+                    prefixIcon: Icon(Icons.edit_rounded),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    FilterChip(
+                      label: const Text('Match case (Aa)'),
+                      selected: caseSensitive,
+                      onSelected: busy
+                          ? null
+                          : (v) => setS(() => caseSensitive = v),
+                    ),
+                    const Spacer(),
+                    if (findCtrl.text.isNotEmpty)
+                      StatusPill(
+                        label:
+                            '$matchCount ${matchCount == 1 ? 'match' : 'matches'}',
+                        color: matchCount > 0 ? AppTheme.accent : AppTheme.warning,
+                      ),
+                  ],
                 ),
               ],
-            ),
-            const SizedBox(height: 10),
-            DropdownButtonFormField<int>(
-              initialValue: colIdx,
-              decoration: const InputDecoration(labelText: 'Target Column'),
-              items: List.generate(
-                colCount,
-                (i) => DropdownMenuItem(
-                  value: i,
-                  child: Text(_colLabel(preview, i)),
-                ),
-              ),
-              onChanged: busy ? null : (v) => setS(() => colIdx = v ?? 0),
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: BulkColumnAction.values
-                  .map(
-                    (a) => ChoiceChip(
-                      label: Text(a.label),
-                      selected: action == a,
-                      onSelected: busy ? null : (_) => setS(() => action = a),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  if (action == BulkColumnAction.findAndReplace &&
+                      onHighlightMatches != null) ...[
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: busy || findCtrl.text.trim().isEmpty
+                            ? null
+                            : () {
+                                final q = findCtrl.text.trim();
+                                Navigator.pop(ctx);
+                                onHighlightMatches(q);
+                              },
+                        icon: const Icon(Icons.highlight_rounded, size: 18),
+                        label: const Text('Highlight'),
+                      ),
                     ),
-                  )
-                  .toList(),
-            ),
-            const SizedBox(height: 12),
-            if (action == BulkColumnAction.fillBlanks)
-              TextField(
-                controller: fillCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Value to fill into blank cells (e.g. Paid, N/A)',
-                ),
-              ),
-            if (action == BulkColumnAction.findAndReplace) ...[
-              TextField(
-                controller: findCtrl,
-                decoration: const InputDecoration(labelText: 'Find text'),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: replaceCtrl,
-                decoration: const InputDecoration(labelText: 'Replace with'),
+                    const SizedBox(width: 8),
+                  ],
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton.icon(
+                      onPressed: busy ||
+                              (action == BulkColumnAction.findAndReplace &&
+                                  findCtrl.text.isEmpty)
+                          ? null
+                          : () async {
+                              setS(() => busy = true);
+                              try {
+                                final res = await ref
+                                    .read(workspaceProvider.notifier)
+                                    .runBulkColumnTransform(
+                                      columnIndex: colIdx,
+                                      action: action,
+                                      fillValue: fillCtrl.text,
+                                      findText: findCtrl.text,
+                                      replaceText: replaceCtrl.text,
+                                      caseSensitive: caseSensitive,
+                                    );
+                                if (ctx.mounted) Navigator.pop(ctx, res);
+                              } catch (e) {
+                                setS(() => busy = false);
+                                if (ctx.mounted) {
+                                  ScaffoldMessenger.of(ctx).showSnackBar(
+                                    SnackBar(
+                                      backgroundColor: AppTheme.danger,
+                                      content: Text('$e'),
+                                    ),
+                                  );
+                                }
+                              }
+                            },
+                      icon: const Icon(Icons.done_all_rounded),
+                      label: Text(
+                        busy
+                            ? 'Applying...'
+                            : (action == BulkColumnAction.findAndReplace
+                                ? 'Replace All'
+                                : 'Apply'),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
-            const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: busy
-                    ? null
-                    : () async {
-                        setS(() => busy = true);
-                        try {
-                          final res = await ref
-                              .read(workspaceProvider.notifier)
-                              .runBulkColumnTransform(
-                                columnIndex: colIdx,
-                                action: action,
-                                fillValue: fillCtrl.text,
-                                findText: findCtrl.text,
-                                replaceText: replaceCtrl.text,
-                              );
-                          if (ctx.mounted) Navigator.pop(ctx, res);
-                        } catch (e) {
-                          setS(() => busy = false);
-                          if (ctx.mounted) {
-                            ScaffoldMessenger.of(ctx).showSnackBar(
-                              SnackBar(
-                                backgroundColor: AppTheme.danger,
-                                content: Text('$e'),
-                              ),
-                            );
-                          }
-                        }
-                      },
-                icon: const Icon(Icons.done_all_rounded),
-                label: Text(busy ? 'Applying...' : 'Apply to Column'),
-              ),
-            ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     ),
   ).whenComplete(() {
     fillCtrl.dispose();
@@ -2365,6 +2460,43 @@ Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
 }) {
   var draft = ref.read(appSettingsProvider).excelFormatting;
   var busy = false;
+  final color1HexCtrl = TextEditingController(text: draft.headerBgHex);
+  final color2HexCtrl = TextEditingController(text: draft.stripeBgHex);
+  final borderHexCtrl = TextEditingController(text: draft.borderColorHex);
+  var activeColorSlot = 0; // 0 = Color 1 (Header), 1 = Color 2 (Row/Stripe), 2 = Border Color
+
+  const customPaletteSwatches = <String>[
+    '#1D4ED8',
+    '#0F766E',
+    '#059669',
+    '#4338CA',
+    '#7C3AED',
+    '#BE185D',
+    '#DC2626',
+    '#D97706',
+    '#1E293B',
+    '#0F172A',
+    '#DBEAFE',
+    '#CCFBF1',
+    '#DCFCE7',
+    '#FEF3C7',
+    '#FCE7F3',
+    '#F1F5F9',
+  ];
+
+  const borderSwatches = <({String label, String hex})>[
+    (label: 'Slate', hex: '#94A3B8'),
+    (label: 'Dark', hex: '#334155'),
+    (label: 'Black', hex: '#0F172A'),
+    (label: 'Blue', hex: '#3B82F6'),
+    (label: 'Green', hex: '#10B981'),
+  ];
+
+  void syncControllersFromDraft() {
+    color1HexCtrl.text = draft.headerBgHex;
+    color2HexCtrl.text = draft.stripeBgHex;
+    borderHexCtrl.text = draft.borderColorHex;
+  }
 
   return showMobileBottomSheet<ExcelWorkbookPreview?>(
     context: context,
@@ -2380,14 +2512,64 @@ Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
         final previewOddRowBg =
             (draft.plainWhite || !draft.zebraStripes)
                 ? Colors.white
-                : const Color(0xFFF8FAFC);
+                : _parseHexColor(draft.stripeBgHex, const Color(0xFFF8FAFC));
+        final previewBorderColor =
+            _parseHexColor(draft.borderColorHex, const Color(0xFF94A3B8));
         final isSerif = draft.fontFamily.toLowerCase().contains('times') ||
             draft.fontFamily.toLowerCase().contains('georgia') ||
             draft.fontFamily.toLowerCase().contains('cambria');
 
+        final previewOuterBorder = switch (draft.borderMode) {
+          ExcelBorderMode.allBorders =>
+            Border.all(color: previewBorderColor, width: 1.0),
+          ExcelBorderMode.thickAllBorders =>
+            Border.all(color: previewBorderColor, width: 1.8),
+          ExcelBorderMode.outerAndHeader =>
+            Border.all(color: previewBorderColor, width: 1.6),
+          ExcelBorderMode.headerOnly =>
+            Border.all(color: scheme.outlineVariant.withValues(alpha: 0.4)),
+          ExcelBorderMode.none =>
+            Border.all(color: scheme.outlineVariant.withValues(alpha: 0.3)),
+        };
+
+        final activeHexCtrl = switch (activeColorSlot) {
+          0 => color1HexCtrl,
+          1 => color2HexCtrl,
+          _ => borderHexCtrl,
+        };
+
+        void applySelectedHex(String rawHex) {
+          final norm = ExcelFormattingOptions.normalizeHexColor(rawHex);
+          if (norm == null) return;
+          setS(() {
+            if (activeColorSlot == 0) {
+              draft = draft.copyWith(
+                plainWhite: false,
+                headerBgHex: norm,
+                headerTextHex:
+                    ExcelFormattingOptions.contrastTextHexFor(norm),
+              );
+            } else if (activeColorSlot == 1) {
+              draft = draft.copyWith(
+                plainWhite: false,
+                zebraStripes: true,
+                stripeBgHex: norm,
+              );
+            } else {
+              draft = draft.copyWith(
+                borderColorHex: norm,
+                borderMode: draft.borderMode == ExcelBorderMode.none
+                    ? ExcelBorderMode.allBorders
+                    : draft.borderMode,
+              );
+            }
+            syncControllersFromDraft();
+          });
+        }
+
         return ConstrainedBox(
           constraints:
-              BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.86),
+              BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.88),
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(
               AppTheme.s16,
@@ -2416,23 +2598,63 @@ Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
                   ],
                 ),
                 const SizedBox(height: 8),
-                // Live Mini Preview Table
+                // Live Mini Preview Table (reflects Borders + Color 1 + Color 2 + Font)
                 Container(
                   decoration: BoxDecoration(
-                    border: Border.all(color: const Color(0xFF94A3B8)),
+                    border: previewOuterBorder,
                     borderRadius: BorderRadius.circular(10),
                   ),
                   clipBehavior: Clip.antiAlias,
                   child: Table(
-                    border: const TableBorder.symmetric(
-                      inside: BorderSide(
-                        color: Color(0xFFCBD5E1),
-                        width: 0.8,
-                      ),
-                    ),
+                    border: switch (draft.borderMode) {
+                      ExcelBorderMode.allBorders => TableBorder(
+                          horizontalInside: BorderSide(
+                            color: previewBorderColor,
+                            width: 0.9,
+                          ),
+                          verticalInside: BorderSide(
+                            color: previewBorderColor,
+                            width: 0.9,
+                          ),
+                        ),
+                      ExcelBorderMode.thickAllBorders => TableBorder(
+                          horizontalInside: BorderSide(
+                            color: previewBorderColor,
+                            width: 1.6,
+                          ),
+                          verticalInside: BorderSide(
+                            color: previewBorderColor,
+                            width: 1.6,
+                          ),
+                        ),
+                      ExcelBorderMode.outerAndHeader ||
+                      ExcelBorderMode.headerOnly =>
+                        TableBorder(
+                          horizontalInside: BorderSide(
+                            color: Colors.transparent,
+                            width: 0,
+                          ),
+                        ),
+                      ExcelBorderMode.none => const TableBorder(),
+                    },
                     children: [
                       TableRow(
-                        decoration: BoxDecoration(color: previewHeaderBg),
+                        decoration: BoxDecoration(
+                          color: previewHeaderBg,
+                          border: draft.borderMode == ExcelBorderMode.headerOnly ||
+                                  draft.borderMode ==
+                                      ExcelBorderMode.outerAndHeader ||
+                                  draft.borderMode == ExcelBorderMode.allBorders ||
+                                  draft.borderMode ==
+                                      ExcelBorderMode.thickAllBorders
+                              ? Border(
+                                  bottom: BorderSide(
+                                    color: previewBorderColor,
+                                    width: 1.6,
+                                  ),
+                                )
+                              : null,
+                        ),
                         children: [
                           for (final h in const ['ID', 'Item', 'Amount'])
                             Padding(
@@ -2483,6 +2705,104 @@ Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
                 ),
                 const SizedBox(height: 12),
                 Text(
+                  'Table Borders (All Borders & Grid)',
+                  style: Theme.of(ctx).textTheme.titleSmall,
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final bMode in ExcelBorderMode.values)
+                      ChoiceChip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: Icon(
+                          switch (bMode) {
+                            ExcelBorderMode.allBorders =>
+                              Icons.border_all_rounded,
+                            ExcelBorderMode.thickAllBorders =>
+                              Icons.grid_on_rounded,
+                            ExcelBorderMode.outerAndHeader =>
+                              Icons.border_outer_rounded,
+                            ExcelBorderMode.headerOnly =>
+                              Icons.border_bottom_rounded,
+                            ExcelBorderMode.none => Icons.border_clear_rounded,
+                          },
+                          size: 16,
+                        ),
+                        label: Text(bMode.label),
+                        selected: draft.borderMode == bMode,
+                        onSelected: busy
+                            ? null
+                            : (_) => setS(
+                                  () => draft = draft.copyWith(borderMode: bMode),
+                                ),
+                      ),
+                  ],
+                ),
+                if (draft.borderMode != ExcelBorderMode.none) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        'Border:',
+                        style: Theme.of(ctx).textTheme.labelMedium,
+                      ),
+                      for (final bs in borderSwatches)
+                        InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: busy
+                              ? null
+                              : () => setS(() {
+                                    draft = draft.copyWith(borderColorHex: bs.hex);
+                                    syncControllersFromDraft();
+                                  }),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: draft.borderColorHex.toUpperCase() ==
+                                        bs.hex.toUpperCase()
+                                    ? scheme.primary
+                                    : scheme.outlineVariant,
+                                width: draft.borderColorHex.toUpperCase() ==
+                                        bs.hex.toUpperCase()
+                                    ? 1.8
+                                    : 1.0,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 11,
+                                  height: 11,
+                                  decoration: BoxDecoration(
+                                    color: _parseHexColor(bs.hex, Colors.grey),
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  bs.label,
+                                  style: Theme.of(ctx).textTheme.labelSmall,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 12),
+                Text(
                   'Sheet Look',
                   style: Theme.of(ctx).textTheme.titleSmall,
                 ),
@@ -2510,6 +2830,9 @@ Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
                                               headerFontSize:
                                                   draft.headerFontSize,
                                               dataFontSize: draft.dataFontSize,
+                                              borderMode: draft.borderMode,
+                                              borderColorHex:
+                                                  draft.borderColorHex,
                                             )
                                           : draft.copyWith(
                                               plainWhite: false,
@@ -2522,6 +2845,7 @@ Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
                                                       ? '#FFFFFF'
                                                       : draft.headerTextHex,
                                             );
+                                      syncControllersFromDraft();
                                     }),
                             child: AnimatedContainer(
                               duration: const Duration(milliseconds: 160),
@@ -2578,38 +2902,6 @@ Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  'Font Family',
-                  style: Theme.of(ctx).textTheme.titleSmall,
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: ExcelFormattingOptions.fontPresets
-                      .map(
-                        (f) => ChoiceChip(
-                          label: Text(
-                            f,
-                            style: TextStyle(
-                              fontFamily: (f == 'Times New Roman' ||
-                                      f == 'Cambria' ||
-                                      f == 'Georgia')
-                                  ? 'serif'
-                                  : null,
-                            ),
-                          ),
-                          selected: draft.fontFamily == f,
-                          onSelected: busy
-                              ? null
-                              : (_) => setS(
-                                    () => draft = draft.copyWith(fontFamily: f),
-                                  ),
-                        ),
-                      )
-                      .toList(),
-                ),
-                const SizedBox(height: 12),
-                Text(
                   'Header Color (Choose or Normal White)',
                   style: Theme.of(ctx).textTheme.titleSmall,
                 ),
@@ -2635,6 +2927,8 @@ Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
                                     fontFamily: draft.fontFamily,
                                     headerFontSize: draft.headerFontSize,
                                     dataFontSize: draft.dataFontSize,
+                                    borderMode: draft.borderMode,
+                                    borderColorHex: draft.borderColorHex,
                                   );
                                 } else {
                                   draft = draft.copyWith(
@@ -2643,6 +2937,7 @@ Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
                                     headerTextHex: preset.textHex,
                                   );
                                 }
+                                syncControllersFromDraft();
                               }),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
@@ -2679,6 +2974,171 @@ Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
                       ),
                     );
                   }).toList(),
+                ),
+                const SizedBox(height: 12),
+                // Custom 2-Color Selector + Hex Code Input for Any Color
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest.withValues(alpha: 0.35),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: scheme.outlineVariant),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Custom 2-Color & Hex Code Picker',
+                        style: Theme.of(ctx).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final slot in const [
+                            (idx: 0, label: 'Color 1: Header'),
+                            (idx: 1, label: 'Color 2: Row Stripe'),
+                            (idx: 2, label: 'Border Color'),
+                          ])
+                            ChoiceChip(
+                              visualDensity: VisualDensity.compact,
+                              avatar: Container(
+                                width: 12,
+                                height: 12,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: _parseHexColor(
+                                    slot.idx == 0
+                                        ? draft.headerBgHex
+                                        : (slot.idx == 1
+                                            ? draft.stripeBgHex
+                                            : draft.borderColorHex),
+                                    scheme.primary,
+                                  ),
+                                  border: Border.all(
+                                    color: scheme.outlineVariant,
+                                  ),
+                                ),
+                              ),
+                              label: Text(slot.label),
+                              selected: activeColorSlot == slot.idx,
+                              onSelected: busy
+                                  ? null
+                                  : (_) => setS(() => activeColorSlot = slot.idx),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 7,
+                        runSpacing: 7,
+                        children: [
+                          for (final hex in customPaletteSwatches)
+                            InkWell(
+                              borderRadius: BorderRadius.circular(14),
+                              onTap: busy ? null : () => applySelectedHex(hex),
+                              child: Container(
+                                width: 26,
+                                height: 26,
+                                decoration: BoxDecoration(
+                                  color: _parseHexColor(hex, Colors.blue),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: activeHexCtrl.text.toUpperCase() ==
+                                            hex.toUpperCase()
+                                        ? scheme.primary
+                                        : scheme.outlineVariant,
+                                    width: activeHexCtrl.text.toUpperCase() ==
+                                            hex.toUpperCase()
+                                        ? 2.4
+                                        : 1.0,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: activeHexCtrl,
+                              textCapitalization: TextCapitalization.characters,
+                              decoration: InputDecoration(
+                                isDense: true,
+                                labelText: activeColorSlot == 0
+                                    ? 'Color 1 Hex Code (#RRGGBB)'
+                                    : (activeColorSlot == 1
+                                        ? 'Color 2 Hex Code (#RRGGBB)'
+                                        : 'Border Hex Code (#RRGGBB)'),
+                                hintText: '#1D4ED8',
+                                prefixIcon: const Icon(
+                                  Icons.tag_rounded,
+                                  size: 18,
+                                ),
+                              ),
+                              onSubmitted: applySelectedHex,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton.tonal(
+                            onPressed: busy
+                                ? null
+                                : () {
+                                    final norm = ExcelFormattingOptions
+                                        .normalizeHexColor(activeHexCtrl.text);
+                                    if (norm == null) {
+                                      ScaffoldMessenger.of(ctx).showSnackBar(
+                                        const SnackBar(
+                                          content: Text(
+                                            'Enter a valid 6-digit hex code like #1D4ED8',
+                                          ),
+                                        ),
+                                      );
+                                      return;
+                                    }
+                                    applySelectedHex(norm);
+                                  },
+                            child: const Text('Apply Hex'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Font Family',
+                  style: Theme.of(ctx).textTheme.titleSmall,
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: ExcelFormattingOptions.fontPresets
+                      .map(
+                        (f) => ChoiceChip(
+                          label: Text(
+                            f,
+                            style: TextStyle(
+                              fontFamily: (f == 'Times New Roman' ||
+                                      f == 'Cambria' ||
+                                      f == 'Georgia')
+                                  ? 'serif'
+                                  : null,
+                            ),
+                          ),
+                          selected: draft.fontFamily == f,
+                          onSelected: busy
+                              ? null
+                              : (_) => setS(
+                                    () => draft = draft.copyWith(fontFamily: f),
+                                  ),
+                        ),
+                      )
+                      .toList(),
                 ),
                 const SizedBox(height: 10),
                 if (!draft.plainWhite)
@@ -2764,5 +3224,9 @@ Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
         );
       },
     ),
-  );
+  ).whenComplete(() {
+    color1HexCtrl.dispose();
+    color2HexCtrl.dispose();
+    borderHexCtrl.dispose();
+  });
 }

@@ -515,12 +515,40 @@ class ProfileSettingsScreen extends ConsumerWidget {
   }
 
   void _showAppearanceSheet(BuildContext context, WidgetRef ref) {
+    final initPal = ref.read(colorPaletteProvider);
+    final initCustom = ref.read(customThemeColorsProvider);
+    final primaryHexCtrl = TextEditingController(
+      text: AppTheme.toHexString(initCustom?.primary ?? initPal.primary),
+    );
+    final accentHexCtrl = TextEditingController(
+      text: AppTheme.toHexString(initCustom?.accent ?? initPal.accent),
+    );
+    var activeThemeSlot = 0; // 0 = Primary Color, 1 = Accent Color
+
+    const themeSwatches = <Color>[
+      Color(0xFF1D4ED8),
+      Color(0xFF0F766E),
+      Color(0xFF0C831F),
+      Color(0xFF4338CA),
+      Color(0xFF6D28D9),
+      Color(0xFFBE185D),
+      Color(0xFFDC2626),
+      Color(0xFFD97706),
+      Color(0xFF0EA5E9),
+      Color(0xFF10B981),
+      Color(0xFFF59E0B),
+      Color(0xFF1E293B),
+    ];
+
     showMobileBottomSheet(
       context: context,
       builder: (ctx) => Consumer(
         builder: (ctx, sheetRef, _) {
           final mode = sheetRef.watch(themeModeProvider);
           final pal = sheetRef.watch(colorPaletteProvider);
+          final customColors = sheetRef.watch(customThemeColorsProvider);
+          final activePrimary = customColors?.primary ?? pal.primary;
+          final activeAccent = customColors?.accent ?? pal.accent;
           final isDarkPreview = mode == ThemeMode.dark ||
               (mode == ThemeMode.system &&
                   MediaQuery.platformBrightnessOf(ctx) == Brightness.dark);
@@ -534,311 +562,494 @@ class ProfileSettingsScreen extends ConsumerWidget {
               ? const Color(0xFFF8FAFC)
               : const Color(0xFF0F172A);
 
-          return ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
-            ),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(
-                AppTheme.s16,
-                AppTheme.s8,
-                AppTheme.s16,
-                AppTheme.s24,
+          return StatefulBuilder(
+            builder: (ctx, setLocal) => ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(ctx).height * 0.88,
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.palette_rounded),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Appearance & Theme',
-                          style: Theme.of(ctx).textTheme.titleLarge,
-                        ),
-                      ),
-                      IconButton(
-                        onPressed: () => Navigator.pop(ctx),
-                        icon: const Icon(Icons.close_rounded),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-
-                  // Telegram-style Live Theme Preview
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 300),
-                    curve: Curves.easeInOutCubic,
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: previewBg,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(
-                        color: pal.primary.withValues(alpha: 0.32),
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(
+                  AppTheme.s16,
+                  AppTheme.s8,
+                  AppTheme.s16,
+                  AppTheme.s24,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
                       children: [
-                        Row(
-                          children: [
-                            AnimatedContainer(
-                              duration: const Duration(milliseconds: 280),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: pal.primary,
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Text(
-                                'Smart Excel • ${pal.label}',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ),
-                            const Spacer(),
-                            AnimatedContainer(
-                              duration: const Duration(milliseconds: 280),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: pal.accent.withValues(alpha: 0.2),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Text(
-                                isDarkPreview ? 'Dark' : 'Light',
-                                style: TextStyle(
-                                  color: isDarkPreview
-                                      ? Colors.white
-                                      : pal.primary,
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 11.5,
-                                ),
-                              ),
-                            ),
-                          ],
+                        const Icon(Icons.palette_rounded),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Appearance & Theme',
+                            style: Theme.of(ctx).textTheme.titleLarge,
+                          ),
                         ),
-                        const SizedBox(height: 10),
-                        AnimatedContainer(
-                          duration: const Duration(milliseconds: 280),
-                          padding: const EdgeInsets.all(11),
-                          decoration: BoxDecoration(
-                            color: previewCard,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.table_chart_rounded,
-                                color: pal.primary,
-                                size: 20,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  'Invoices_May.xlsx • 12 rows synced',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: previewFg,
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 12.5,
-                                  ),
-                                ),
-                              ),
-                              Icon(
-                                Icons.check_circle_rounded,
-                                color: pal.accent,
-                                size: 18,
-                              ),
-                            ],
-                          ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          icon: const Icon(Icons.close_rounded),
                         ),
                       ],
                     ),
-                  ),
-                  const SizedBox(height: 16),
+                    const SizedBox(height: 10),
 
-                  Text(
-                    'Display Mode',
-                    style: Theme.of(ctx).textTheme.titleSmall,
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      for (final opt in const [
-                        (
-                          mode: ThemeMode.light,
-                          label: 'White',
-                          icon: Icons.light_mode_rounded,
+                    // Telegram-style Live Theme Preview
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 300),
+                      curve: Curves.easeInOutCubic,
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: previewBg,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(
+                          color: activePrimary.withValues(alpha: 0.32),
                         ),
-                        (
-                          mode: ThemeMode.dark,
-                          label: 'Dark',
-                          icon: Icons.dark_mode_rounded,
-                        ),
-                        (
-                          mode: ThemeMode.system,
-                          label: 'Auto',
-                          icon: Icons.brightness_auto_rounded,
-                        ),
-                      ]) ...[
-                        if (opt.mode != ThemeMode.light)
-                          const SizedBox(width: 8),
-                        Expanded(
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(14),
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              sheetRef
-                                  .read(themeModeProvider.notifier)
-                                  .setThemeMode(opt.mode);
-                            },
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 220),
-                              padding: const EdgeInsets.symmetric(
-                                vertical: 12,
-                                horizontal: 8,
-                              ),
-                              decoration: BoxDecoration(
-                                color: mode == opt.mode
-                                    ? pal.primary.withValues(alpha: 0.12)
-                                    : Theme.of(ctx)
-                                        .colorScheme
-                                        .surfaceContainerHighest
-                                        .withValues(alpha: 0.5),
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(
-                                  color: mode == opt.mode
-                                      ? pal.primary
-                                      : Theme.of(ctx).colorScheme.outlineVariant,
-                                  width: mode == opt.mode ? 1.8 : 1.0,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              AnimatedContainer(
+                                duration: const Duration(milliseconds: 280),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: activePrimary,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(
+                                  customColors != null
+                                      ? 'Smart Excel • Custom Theme'
+                                      : 'Smart Excel • ${pal.label}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 12,
+                                  ),
                                 ),
                               ),
-                              child: Column(
-                                children: [
-                                  Icon(
-                                    opt.icon,
-                                    color: mode == opt.mode
-                                        ? pal.primary
-                                        : Theme.of(ctx)
-                                            .colorScheme
-                                            .onSurfaceVariant,
+                              const Spacer(),
+                              AnimatedContainer(
+                                duration: const Duration(milliseconds: 280),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: activeAccent.withValues(alpha: 0.2),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(
+                                  isDarkPreview ? 'Dark' : 'Light',
+                                  style: TextStyle(
+                                    color: isDarkPreview
+                                        ? Colors.white
+                                        : activePrimary,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 11.5,
                                   ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    opt.label,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          AnimatedContainer(
+                            duration: const Duration(milliseconds: 280),
+                            padding: const EdgeInsets.all(11),
+                            decoration: BoxDecoration(
+                              color: previewCard,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.table_chart_rounded,
+                                  color: activePrimary,
+                                  size: 20,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Invoices_May.xlsx • 12 rows synced',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: mode == opt.mode
-                                          ? FontWeight.w700
-                                          : FontWeight.w500,
+                                      color: previewFg,
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 12.5,
                                     ),
                                   ),
-                                ],
-                              ),
+                                ),
+                                Icon(
+                                  Icons.check_circle_rounded,
+                                  color: activeAccent,
+                                  size: 18,
+                                ),
+                              ],
                             ),
                           ),
-                        ),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 16),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
 
-                  Text(
-                    'Color Accent',
-                    style: Theme.of(ctx).textTheme.titleSmall,
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: AppColorPalette.values.map((p) {
-                      final selected = pal == p;
-                      return InkWell(
-                        borderRadius: BorderRadius.circular(14),
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          sheetRef
-                              .read(colorPaletteProvider.notifier)
-                              .setPalette(p);
-                        },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 200),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 8,
+                    Text(
+                      'Display Mode',
+                      style: Theme.of(ctx).textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        for (final opt in const [
+                          (
+                            mode: ThemeMode.light,
+                            label: 'White',
+                            icon: Icons.light_mode_rounded,
                           ),
-                          decoration: BoxDecoration(
-                            color: selected
-                                ? p.primary.withValues(alpha: 0.12)
-                                : Theme.of(ctx)
-                                    .colorScheme
-                                    .surfaceContainerHighest
-                                    .withValues(alpha: 0.45),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: selected
-                                  ? p.primary
-                                  : Theme.of(ctx).colorScheme.outlineVariant,
-                              width: selected ? 1.6 : 1.0,
+                          (
+                            mode: ThemeMode.dark,
+                            label: 'Dark',
+                            icon: Icons.dark_mode_rounded,
+                          ),
+                          (
+                            mode: ThemeMode.system,
+                            label: 'Auto',
+                            icon: Icons.brightness_auto_rounded,
+                          ),
+                        ]) ...[
+                          if (opt.mode != ThemeMode.light)
+                            const SizedBox(width: 8),
+                          Expanded(
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(14),
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                sheetRef
+                                    .read(themeModeProvider.notifier)
+                                    .setThemeMode(opt.mode);
+                              },
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 220),
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 12,
+                                  horizontal: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: mode == opt.mode
+                                      ? activePrimary.withValues(alpha: 0.12)
+                                      : Theme.of(ctx)
+                                          .colorScheme
+                                          .surfaceContainerHighest
+                                          .withValues(alpha: 0.5),
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color: mode == opt.mode
+                                        ? activePrimary
+                                        : Theme.of(ctx)
+                                            .colorScheme
+                                            .outlineVariant,
+                                    width: mode == opt.mode ? 1.8 : 1.0,
+                                  ),
+                                ),
+                                child: Column(
+                                  children: [
+                                    Icon(
+                                      opt.icon,
+                                      color: mode == opt.mode
+                                          ? activePrimary
+                                          : Theme.of(ctx)
+                                              .colorScheme
+                                              .onSurfaceVariant,
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      opt.label,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: mode == opt.mode
+                                            ? FontWeight.w700
+                                            : FontWeight.w500,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 20,
-                                height: 20,
-                                decoration: BoxDecoration(
-                                  gradient: LinearGradient(
-                                    colors: [p.primary, p.accent],
-                                    begin: Alignment.topLeft,
-                                    end: Alignment.bottomRight,
-                                  ),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: selected
-                                    ? const Icon(
-                                        Icons.check_rounded,
-                                        size: 13,
-                                        color: Colors.white,
-                                      )
-                                    : null,
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+
+                    Text(
+                      'Color Accent',
+                      style: Theme.of(ctx).textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: AppColorPalette.values.map((p) {
+                        final selected = customColors == null && pal == p;
+                        return InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            sheetRef
+                                .read(colorPaletteProvider.notifier)
+                                .setPalette(p);
+                            primaryHexCtrl.text = AppTheme.toHexString(p.primary);
+                            accentHexCtrl.text = AppTheme.toHexString(p.accent);
+                          },
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 200),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: selected
+                                  ? p.primary.withValues(alpha: 0.12)
+                                  : Theme.of(ctx)
+                                      .colorScheme
+                                      .surfaceContainerHighest
+                                      .withValues(alpha: 0.45),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: selected
+                                    ? p.primary
+                                    : Theme.of(ctx).colorScheme.outlineVariant,
+                                width: selected ? 1.6 : 1.0,
                               ),
-                              const SizedBox(width: 7),
-                              Text(
-                                p.label,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: selected
-                                      ? FontWeight.w700
-                                      : FontWeight.w500,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 20,
+                                  height: 20,
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      colors: [p.primary, p.accent],
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                    ),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: selected
+                                      ? const Icon(
+                                          Icons.check_rounded,
+                                          size: 13,
+                                          color: Colors.white,
+                                        )
+                                      : null,
                                 ),
+                                const SizedBox(width: 7),
+                                Text(
+                                  p.label,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: selected
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 14),
+                    // Custom Theme 2-Color & Hex Code Picker
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Theme.of(ctx)
+                            .colorScheme
+                            .surfaceContainerHighest
+                            .withValues(alpha: 0.35),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: Theme.of(ctx).colorScheme.outlineVariant,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Custom 2-Color & Hex Theme',
+                            style: Theme.of(ctx).textTheme.titleSmall,
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              ChoiceChip(
+                                visualDensity: VisualDensity.compact,
+                                avatar: Container(
+                                  width: 12,
+                                  height: 12,
+                                  decoration: BoxDecoration(
+                                    color: activePrimary,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                label: const Text('Color 1: Primary'),
+                                selected: activeThemeSlot == 0,
+                                onSelected: (_) =>
+                                    setLocal(() => activeThemeSlot = 0),
+                              ),
+                              ChoiceChip(
+                                visualDensity: VisualDensity.compact,
+                                avatar: Container(
+                                  width: 12,
+                                  height: 12,
+                                  decoration: BoxDecoration(
+                                    color: activeAccent,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                label: const Text('Color 2: Accent'),
+                                selected: activeThemeSlot == 1,
+                                onSelected: (_) =>
+                                    setLocal(() => activeThemeSlot = 1),
                               ),
                             ],
                           ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                ],
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 7,
+                            runSpacing: 7,
+                            children: [
+                              for (final swatch in themeSwatches)
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(14),
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    final nextP = activeThemeSlot == 0
+                                        ? swatch
+                                        : activePrimary;
+                                    final nextA = activeThemeSlot == 1
+                                        ? swatch
+                                        : activeAccent;
+                                    sheetRef
+                                        .read(customThemeColorsProvider.notifier)
+                                        .setCustomColors(
+                                          primary: nextP,
+                                          accent: nextA,
+                                        );
+                                    primaryHexCtrl.text =
+                                        AppTheme.toHexString(nextP);
+                                    accentHexCtrl.text =
+                                        AppTheme.toHexString(nextA);
+                                  },
+                                  child: Container(
+                                    width: 26,
+                                    height: 26,
+                                    decoration: BoxDecoration(
+                                      color: swatch,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: (activeThemeSlot == 0
+                                                    ? activePrimary
+                                                    : activeAccent) ==
+                                                swatch
+                                            ? Theme.of(ctx).colorScheme.onSurface
+                                            : Theme.of(ctx)
+                                                .colorScheme
+                                                .outlineVariant,
+                                        width: (activeThemeSlot == 0
+                                                    ? activePrimary
+                                                    : activeAccent) ==
+                                                swatch
+                                            ? 2.2
+                                            : 1.0,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: activeThemeSlot == 0
+                                      ? primaryHexCtrl
+                                      : accentHexCtrl,
+                                  textCapitalization:
+                                      TextCapitalization.characters,
+                                  decoration: InputDecoration(
+                                    isDense: true,
+                                    labelText: activeThemeSlot == 0
+                                        ? 'Primary Hex (#RRGGBB)'
+                                        : 'Accent Hex (#RRGGBB)',
+                                    hintText: '#1D4ED8',
+                                    prefixIcon:
+                                        const Icon(Icons.tag_rounded, size: 18),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              FilledButton.tonal(
+                                onPressed: () {
+                                  final ctrl = activeThemeSlot == 0
+                                      ? primaryHexCtrl
+                                      : accentHexCtrl;
+                                  final parsed =
+                                      AppTheme.tryParseHexColor(ctrl.text);
+                                  if (parsed == null) {
+                                    ScaffoldMessenger.of(ctx).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Enter a valid hex color like #1D4ED8',
+                                        ),
+                                      ),
+                                    );
+                                    return;
+                                  }
+                                  final nextP = activeThemeSlot == 0
+                                      ? parsed
+                                      : activePrimary;
+                                  final nextA = activeThemeSlot == 1
+                                      ? parsed
+                                      : activeAccent;
+                                  sheetRef
+                                      .read(customThemeColorsProvider.notifier)
+                                      .setCustomColors(
+                                        primary: nextP,
+                                        accent: nextA,
+                                      );
+                                  ctrl.text = AppTheme.toHexString(parsed);
+                                },
+                                child: const Text('Apply Hex'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      primaryHexCtrl.dispose();
+      accentHexCtrl.dispose();
+    });
   }
 
   void _showAdvancedSheet(BuildContext context, WidgetRef ref) {

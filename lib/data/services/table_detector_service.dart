@@ -105,25 +105,44 @@ class TableDetectorService {
       );
     }
 
-    final inferredRows = _inferRowDividersFromOcr(ocrElements);
-    final inferredCols = _inferColDividersFromOcr(ocrElements);
+    final tiltSlope = OcrService.estimateTiltSlope(ocrElements);
+    final adjustedElements = tiltSlope.abs() < 0.002
+        ? ocrElements
+        : [
+            for (final el in ocrElements)
+              OcrPositionedElement(
+                text: el.text,
+                left: el.left,
+                top: el.top - tiltSlope * (el.centerX - 0.5),
+                right: el.right,
+                bottom: el.bottom - tiltSlope * (el.centerX - 0.5),
+                confidence: el.confidence,
+              ),
+          ];
+
+    final inferredRows = _inferRowDividersFromOcr(adjustedElements);
+    final inferredCols = _inferColDividersFromOcr(adjustedElements);
     final pixelRowCount = rowDividers.length - 1;
     final inferredRowCount = inferredRows.length - 1;
     final pixelColCount = colDividers.length - 1;
     final inferredColCount = inferredCols.length - 1;
 
-    // Only trust pixel-detected grid lines when they never squash distinct OCR rows/cols together.
+    // Trust pixel-detected grid lines only when they never squash OCR rows/cols
+    // and less than 18% of words straddle a drawn divider line.
     final usePixelRows = hasDetectedRowLines &&
+        rowDividers.length >= 3 &&
         pixelRowCount >= inferredRowCount &&
         pixelRowCount <= (inferredRowCount * 1.6).ceil() &&
-        rowDividers.length >= 3;
+        _pixelDividersFitElements(rowDividers, ocrElements, isRow: true);
     final usePixelCols = hasDetectedColLines &&
+        colDividers.length >= 3 &&
         pixelColCount >= inferredColCount &&
         pixelColCount <= (inferredColCount * 1.5).ceil() &&
-        colDividers.length >= 3;
+        _pixelDividersFitElements(colDividers, ocrElements, isRow: false);
 
     final resolvedRows = usePixelRows ? rowDividers : inferredRows;
     final resolvedCols = usePixelCols ? colDividers : inferredCols;
+    final bucketElements = usePixelRows ? ocrElements : adjustedElements;
 
     final rCount = math.max(1, resolvedRows.length - 1);
     final cCount = math.max(1, resolvedCols.length - 1);
@@ -133,7 +152,7 @@ class TableDetectorService {
       (_) => List.generate(cCount, (_) => <OcrPositionedElement>[]),
     );
 
-    for (final el in ocrElements) {
+    for (final el in bucketElements) {
       final rIdx = _findIntervalIndex(el.centerY, resolvedRows, rCount);
       final cIdx = _findIntervalIndex(el.centerX, resolvedCols, cCount);
       buckets[rIdx][cIdx].add(el);
@@ -180,6 +199,15 @@ class TableDetectorService {
     List<String> headers = const [];
     if (cells.length > 1 &&
         _looksLikeTableHeaderRow(cells.first, dataRows: cells.sublist(1))) {
+      headers = cells.removeAt(0);
+      confidences.removeAt(0);
+    } else if (cells.length >= 3 &&
+        cCount >= 3 &&
+        cells.first.where((c) => c.trim().isNotEmpty).length == 1 &&
+        _looksLikeTableHeaderRow(cells[1], dataRows: cells.sublist(2))) {
+      // Skip decorative report title banner row (row 0) and promote actual table headers (row 1).
+      cells.removeAt(0);
+      confidences.removeAt(0);
       headers = cells.removeAt(0);
       confidences.removeAt(0);
     }
@@ -351,6 +379,28 @@ class TableDetectorService {
         .toList()
       ..sort();
     return heights.isEmpty ? 0.025 : heights[heights.length ~/ 2];
+  }
+
+  static bool _pixelDividersFitElements(
+    List<double> dividers,
+    List<OcrPositionedElement> elements, {
+    required bool isRow,
+  }) {
+    if (dividers.length < 3 || elements.isEmpty) return false;
+    var crossings = 0;
+    const tol = 0.008;
+    for (final el in elements) {
+      final start = isRow ? el.top : el.left;
+      final end = isRow ? el.bottom : el.right;
+      for (var i = 1; i < dividers.length - 1; i++) {
+        final d = dividers[i];
+        if (start < d - tol && end > d + tol) {
+          crossings++;
+          break;
+        }
+      }
+    }
+    return crossings <= (elements.length * 0.18).ceil();
   }
 
   static List<double> _inferRowDividersFromOcr(List<OcrPositionedElement> items) {
