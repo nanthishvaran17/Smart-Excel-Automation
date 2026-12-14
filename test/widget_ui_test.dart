@@ -483,4 +483,109 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('ScanToSheetPopup warns and offers Use New Tab when active tab has unrelated headers',
+      (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    const duePreview = ExcelWorkbookPreview(
+      filePath: '/tmp/Due_Tracker.xlsx',
+      fileName: 'Due_Tracker.xlsx',
+      sheetNames: ['Sheet1'],
+      activeSheet: 'Sheet1',
+      headers: ['ID', 'Name', 'Due Date', 'Total Due'],
+      sampleRows: [
+        ['10', 'Arun', '2026-12-14', '400'],
+      ],
+      totalDataRows: 1,
+      keyColumnLetter: 'A',
+      labelColumnLetter: 'B',
+      suggestedTargetColumnLetter: 'C',
+      keyToRowIndex: {'10': 1},
+    );
+
+    const phoneGrid = DetectedTableGrid(
+      rowDividers: [0.1, 0.5, 0.9],
+      colDividers: [0.05, 0.2, 0.5, 0.9],
+      detectedHeaders: ['S.No', 'Name', 'Phone Number'],
+      cells: [
+        ['1', 'சந்திரேசன்', '9788911421'],
+        ['2', 'நந்தா', '8344282168'],
+      ],
+      cellConfidences: [
+        [0.95, 0.95, 0.95],
+        [0.95, 0.95, 0.95],
+      ],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey('due_scope'),
+        overrides: [
+          workspaceProvider.overrideWith(
+            () => _PresetWorkspaceNotifier(duePreview),
+          ),
+        ],
+        child: const SmartMarkScanApp(
+          homeOverride: Scaffold(
+            body: ScanToSheetPopup(tableGrid: phoneGrid),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Use New Tab'), findsOneWidget);
+    expect(find.textContaining('Current tab "Sheet1" uses different columns'), findsOneWidget);
+
+    const matchingPreview = ExcelWorkbookPreview(
+      filePath: '/tmp/Phones.xlsx',
+      fileName: 'Phones.xlsx',
+      sheetNames: ['Phone_List'],
+      activeSheet: 'Phone_List',
+      headers: ['S.No', 'Name', 'Phone Number'],
+      sampleRows: [
+        ['1', 'Arun', '9876543210'],
+      ],
+      totalDataRows: 1,
+      keyColumnLetter: 'A',
+      labelColumnLetter: 'B',
+      suggestedTargetColumnLetter: 'C',
+      keyToRowIndex: {'1': 1},
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey('matching_scope'),
+        overrides: [
+          workspaceProvider.overrideWith(
+            () => _PresetWorkspaceNotifier(matchingPreview),
+          ),
+        ],
+        child: const SmartMarkScanApp(
+          homeOverride: Scaffold(
+            body: ScanToSheetPopup(tableGrid: phoneGrid),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Use New Tab'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+}
+
+class _PresetWorkspaceNotifier extends WorkspaceNotifier {
+  final ExcelWorkbookPreview _preview;
+  _PresetWorkspaceNotifier(this._preview);
+
+  @override
+  ScanWorkspaceState build() {
+    return ScanWorkspaceState(
+      excelPreview: _preview,
+      activeTableGrid: TableDetectorService.defaultSampleGrid(),
+    );
+  }
 }

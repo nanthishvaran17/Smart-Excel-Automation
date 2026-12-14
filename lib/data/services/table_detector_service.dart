@@ -863,7 +863,50 @@ class TableDetectorService {
     if (nonEmptyCells.isEmpty) return true;
     if (nonEmptyCells.length <= 2) return true;
     final garbledCount = nonEmptyCells.where(_looksLikeGarbledToken).length;
-    return garbledCount * 2 >= nonEmptyCells.length;
+    if (garbledCount * 2 >= nonEmptyCells.length) return true;
+
+    // Detect multi-row phone/number sheets where offline Latin OCR dropped the
+    // handwritten Tamil name column (e.g., 7 phone numbers, only `si`/`loma`/blanks).
+    if (grid.cells.length >= 3 && grid.colCount >= 2) {
+      var phoneColCount = 0;
+      var nonEmptyNonPhoneColCount = 0;
+      var wellFilledTextColCount = 0;
+      for (var c = 0; c < grid.colCount; c++) {
+        final colVals = [
+          for (final r in grid.cells)
+            if (c < r.length && r[c].trim().isNotEmpty) r[c].trim(),
+        ];
+        if (colVals.isEmpty) continue;
+        final phoneLike = colVals
+            .where(
+              (v) => RegExp(r'^\+?\d{7,14}$')
+                  .hasMatch(v.replaceAll(RegExp(r'[\s\-()/]'), '')),
+            )
+            .length;
+        if (phoneLike >= 3) {
+          phoneColCount++;
+        } else {
+          nonEmptyNonPhoneColCount++;
+          final readableWordCells = colVals
+              .where(
+                (v) =>
+                    !_looksLikeGarbledToken(v) &&
+                    RegExp(r'[\u0B80-\u0BFFA-Za-z]{3,}').hasMatch(v),
+              )
+              .length;
+          if (readableWordCells * 2 >= grid.cells.length) {
+            wellFilledTextColCount++;
+          }
+        }
+      }
+      if (phoneColCount >= 1 &&
+          nonEmptyNonPhoneColCount >= 1 &&
+          wellFilledTextColCount == 0) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   /// Checks raw multiline OCR output for Latin gibberish produced when reading
@@ -883,8 +926,9 @@ class TableDetectorService {
     final t = raw.trim();
     if (t.isEmpty) return false;
     if (RegExp(r'^[\d\s.,+\-/()]+$').hasMatch(t)) return false;
-    // Mixed digits inside random lowercase Latin letters (classic Tamil/handwriting misread).
-    if (RegExp(r'^(?=.*\d)(?=.*[a-z])[a-z0-9.)(]{5,}$').hasMatch(t)) {
+    // Mixed digits inside random lowercase Latin letters or brackets/bangs.
+    if (RegExp(r'^(?=.*\d)(?=.*[a-z])[a-z0-9.)(!\[\]|]{5,}$')
+        .hasMatch(t)) {
       return true;
     }
     // Unusual consonant/vowel clusters or gibberish like `ifloosl`, `hiesro`, `qsqnl`

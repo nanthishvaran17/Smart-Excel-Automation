@@ -436,12 +436,38 @@ void main() {
   test('OcrService.cleanDigitLookalikes repairs noisy phone digits while keeping alphanumeric IDs intact', () {
     expect(OcrService.cleanDigitLookalikes('84y0251663.'), '8490251663');
     expect(OcrService.cleanDigitLookalikes('8344282)68'), '8344282168');
+    expect(OcrService.cleanDigitLookalikes('9784!]y21'), '978411921');
     expect(OcrService.cleanDigitLookalikes('gs244056 54'), '9524405654');
     expect(OcrService.cleanDigitLookalikes('q09o29)8 62.'), '9090291862');
     expect(OcrService.cleanDigitLookalikes('97889l1421,'), '9788911421');
     expect(OcrService.cleanDigitLookalikes('21CS101'), '21CS101');
     expect(OcrService.cleanDigitLookalikes('INV-101'), 'INV-101');
     expect(OcrService.cleanDigitLookalikes('சந்திரேசன்'), 'சந்திரேசன்');
+  });
+
+  test('TableDetectorService flags sparse non-Latin phone notebooks for AI Vision even with phone digits', () {
+    const sparseTamilScan = DetectedTableGrid(
+      rowDividers: [0.1, 0.25, 0.4, 0.55, 0.7, 0.85, 0.95],
+      colDividers: [0.05, 0.2, 0.45, 0.85],
+      detectedHeaders: ['Column A', 'Column B', 'Phone Number'],
+      cells: [
+        ['', '', '978411921'],
+        ['', '', '8349282168'],
+        ['si', 'loma', '8440251663'],
+        ['', '', '9740291862'],
+        ['', '', '9787225635'],
+        ['', '', '9547130980'],
+      ],
+      cellConfidences: [
+        [0.4, 0.4, 0.8],
+        [0.4, 0.4, 0.9],
+        [0.4, 0.4, 0.95],
+        [0.4, 0.4, 0.95],
+        [0.4, 0.4, 0.95],
+        [0.4, 0.4, 0.95],
+      ],
+    );
+    expect(TableDetectorService.isLikelyGarbledOrSparseOcr(sparseTamilScan), isTrue);
   });
 
   test('TableDetectorService predicts semantic Name / Phone Number / Place headers and preserves phones as idCode', () {

@@ -582,6 +582,122 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
     }
   }
 
+  static bool _isGenericHeaderLabel(String header) {
+    final norm = header.trim().toLowerCase();
+    return norm.isEmpty ||
+        RegExp(r'^col(?:umn)?\s*[a-z0-9]+$').hasMatch(norm) ||
+        const {
+          'value',
+          'notes',
+          'details',
+          'label',
+          'item',
+        }.contains(norm);
+  }
+
+  static bool _headersCompatible(String existing, String scanned) {
+    final a = existing.toLowerCase().replaceAll(RegExp(r'[^a-z0-9\s]'), ' ').trim();
+    final b = scanned.toLowerCase().replaceAll(RegExp(r'[^a-z0-9\s]'), ' ').trim();
+    if (a.isEmpty || b.isEmpty) return true;
+    if (a == b || a.contains(b) || b.contains(a)) return true;
+    final wordsA = a.split(RegExp(r'\s+')).where((w) => w.length >= 2).toSet();
+    final wordsB = b.split(RegExp(r'\s+')).where((w) => w.length >= 2).toSet();
+    return wordsA.intersection(wordsB).isNotEmpty;
+  }
+
+  bool _hasHeaderMismatchWithActiveTab(ExcelWorkbookPreview? preview) {
+    if (preview == null || preview.totalDataRows == 0) return false;
+    if (preview.headers.every((h) => h.trim().isEmpty)) return false;
+
+    final pairs = <(int excelIdx, String scannedHeader)>[];
+    if (_isTableScan) {
+      final cols = _includedTableCols.toList()..sort();
+      for (final c in cols) {
+        final ltr = _tableColLetters[c] ?? ExcelService.indexToColumnLetter(c);
+        final h = _tableHeaders[c]?.trim() ?? '';
+        pairs.add((ExcelService.columnLetterToIndex(ltr), h));
+      }
+    } else if (_detectedFields.length >= 2 && !_matchByKey) {
+      final cols = _selectedFieldIndices.toList()..sort();
+      for (var i = 0; i < cols.length; i++) {
+        final idx = cols[i];
+        final ltr = _fieldColLetters[idx] ?? ExcelService.indexToColumnLetter(i);
+        final h = _fieldHeaders[idx]?.trim() ?? _detectedFields[idx].label;
+        pairs.add((ExcelService.columnLetterToIndex(ltr), h));
+      }
+    }
+    if (pairs.isEmpty) return false;
+
+    var compatibleCount = 0;
+    var mismatchCount = 0;
+    for (final pair in pairs) {
+      if (_isGenericHeaderLabel(pair.$2)) continue;
+      if (pair.$1 >= preview.headers.length) continue;
+      final existing = preview.headers[pair.$1].trim();
+      if (_isGenericHeaderLabel(existing)) continue;
+      if (_headersCompatible(existing, pair.$2)) {
+        compatibleCount++;
+      } else {
+        mismatchCount++;
+      }
+    }
+    return mismatchCount > 0 && mismatchCount >= compatibleCount;
+  }
+
+  Future<void> _switchToCleanNewTab(ExcelWorkbookPreview preview) async {
+    setState(() => _isSaving = true);
+    try {
+      final headers = _computeSuggestedHeaders()
+          .split(',')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      final lowerJoined = headers.join(' ').toLowerCase();
+      final baseName = lowerJoined.contains('phone')
+          ? 'Phone_List'
+          : 'Scan_${DateTime.now().month}_${DateTime.now().day}';
+      final existingNames = preview.sheetNames.map((s) => s.toLowerCase()).toSet();
+      var candidate = baseName;
+      var suffix = 2;
+      while (existingNames.contains(candidate.toLowerCase())) {
+        candidate = '${baseName}_$suffix';
+        suffix++;
+      }
+      final updated = await ref
+          .read(workspaceProvider.notifier)
+          .addSheetTabAndSelect(tabName: candidate, headers: headers);
+      if (!mounted) return;
+      setState(() {
+        _selectedSheetName = updated.activeSheet;
+        _customColOverrides.clear();
+        _customFieldColOverrides.clear();
+        if (_isTableScan) {
+          _repackSequentialLetters(
+            _includedTableCols,
+            _tableColLetters,
+            _customColOverrides,
+          );
+        } else if (_detectedFields.length >= 2) {
+          _repackSequentialLetters(
+            _selectedFieldIndices,
+            _fieldColLetters,
+            _customFieldColOverrides,
+          );
+        }
+        _isSaving = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.danger,
+          content: Text('Could not create tab: $e'),
+        ),
+      );
+    }
+  }
+
   Future<void> _createNewSheetAndSelect() async {
     final title = _newSheetTitleCtrl.text.trim();
     if (title.isEmpty) return;
@@ -1056,6 +1172,47 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                     ),
                   );
                 },
+              ),
+
+            if (preview != null && _hasHeaderMismatchWithActiveTab(preview))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppTheme.primary.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: AppTheme.primary.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.tab_unselected_rounded,
+                        color: AppTheme.primary,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Current tab "$_selectedSheetName" uses different columns (${preview.headers.where((h) => h.trim().isNotEmpty).take(3).join(', ')}). Use a clean tab for this scan?',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      FilledButton.tonal(
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: _isSaving
+                            ? null
+                            : () => _switchToCleanNewTab(preview),
+                        child: const Text('Use New Tab'),
+                      ),
+                    ],
+                  ),
+                ),
               ),
 
             // 1. Compact Destination Summary Card (expandable on demand)

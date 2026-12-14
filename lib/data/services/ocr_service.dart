@@ -610,19 +610,19 @@ class OcrService {
     final alphaNumCount = RegExp(r'[A-Za-z0-9]').allMatches(candidate).length;
     if (digitCount == 0 || alphaNumCount == 0) return trimmed;
 
-    // Require >= 65% digits (or 5+ digits with <= 3 lookalike chars).
+    // Require >= 65% digits (or 5+ digits with <= 4 lookalike chars).
     final nonDigitCount = candidate.length - digitCount;
     if (digitCount / alphaNumCount < 0.65 &&
-        !(digitCount >= 5 && nonDigitCount <= 3)) {
+        !(digitCount >= 5 && nonDigitCount <= 4)) {
       return trimmed;
     }
 
-    // Handwritten `1` inside digit sequences is often misread as `)` `(` `]` `[`.
+    // Handwritten `1` inside digit sequences is often misread as `)` `(` `]` `[` `!` `|`.
     var normalized = candidate.replaceAllMapped(
-      RegExp(r'(?<=[0-9A-Za-z])[()\[\]](?=[0-9A-Za-z])'),
+      RegExp(r'(?<=[0-9A-Za-z()\[\]!|])[()\[\]!|](?=[0-9A-Za-z()\[\]!|])'),
       (_) => '1',
     );
-    normalized = normalized.replaceAll(RegExp(r'[.)]+$'), '');
+    normalized = normalized.replaceAll(RegExp(r'[.)!]+$'), '');
 
     final mapped = normalized
         .replaceAll('O', '0')
