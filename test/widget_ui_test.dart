@@ -203,8 +203,8 @@ void main() {
     expect(find.text('Customize'), findsOneWidget);
     expect(find.text('+ New Sheet'), findsNothing);
     expect(find.text('Select Tab'), findsNothing);
-    expect(find.text('Convert & Open Excel'), findsOneWidget);
-    expect(find.text('Convert & Share'), findsOneWidget);
+    expect(find.text('Save to Excel'), findsOneWidget);
+    expect(find.text('Share .xlsx'), findsOneWidget);
     expect(find.text('Save & Next'), findsOneWidget);
 
     // Tapping Change reveals Sheet & Tab options on demand
@@ -233,8 +233,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     // Single-value scan starts clean and expands Target Column on tap
-    expect(find.text('Convert & Open Excel'), findsOneWidget);
-    expect(find.text('Convert & Share'), findsOneWidget);
+    expect(find.text('Save to Excel'), findsOneWidget);
+    expect(find.text('Share .xlsx'), findsOneWidget);
     expect(find.text('Select Target Column'), findsNothing);
     await tester.tap(find.textContaining('Change column or add ID'));
     await tester.pumpAndSettle();

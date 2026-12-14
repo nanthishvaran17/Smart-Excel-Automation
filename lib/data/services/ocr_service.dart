@@ -529,21 +529,34 @@ class OcrService {
       );
     }
 
-    final rawTokens = working
-        .split(RegExp(r'\s+'))
-        .map((t) => t.replaceAll(RegExp(r'^[^A-Za-z0-9.\-]+|[^A-Za-z0-9.]+$'), ''))
-        .where((t) => t.isNotEmpty)
-        .toList();
-
+    // Process line-by-line so space-broken numbers like `gs244056 54` rejoin
+    // before token splitting instead of returning trailing `54`.
     final validTokens = <String>[];
-    for (final token in rawTokens) {
-      if (!_isValidNumberToken(token, allowPureLetters: rawTokens.length == 1)) {
-        continue;
-      }
-      final cleanedToken = cleanDigitLookalikes(token);
-      final numStr = _validationEngine.extractNumbersOnly(cleanedToken);
-      if (numStr.isNotEmpty && double.tryParse(numStr) != null) {
-        validTokens.add(numStr);
+    for (final line in working.split(RegExp(r'\r?\n'))) {
+      final cleanedLine = cleanDigitLookalikes(line);
+      final rawTokens = cleanedLine
+          .split(RegExp(r'\s+'))
+          .map(
+            (t) => t.replaceAll(
+              RegExp(r'^[^A-Za-z0-9.\-]+|[^A-Za-z0-9.]+$'),
+              '',
+            ),
+          )
+          .where((t) => t.isNotEmpty)
+          .toList();
+
+      for (final token in rawTokens) {
+        if (!_isValidNumberToken(
+          token,
+          allowPureLetters: rawTokens.length == 1,
+        )) {
+          continue;
+        }
+        final cleanedToken = cleanDigitLookalikes(token);
+        final numStr = _validationEngine.extractNumbersOnly(cleanedToken);
+        if (numStr.isNotEmpty && double.tryParse(numStr) != null) {
+          validTokens.add(numStr);
+        }
       }
     }
 
@@ -567,92 +580,43 @@ class OcrService {
   }
 
   /// Cleans OCR digit lookalikes (e.g. `84y0251663.` -> `8490251663`,
-  /// `9l88911421` -> `9188911421`) ONLY when the token is predominantly numeric
-  /// and not a structured alphanumeric ID/reg code like `21CS101` or `INV-101`.
-  static String cleanDigitLookalikes(String raw) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return '';
+  /// `9784!]y21` -> `978411921`, `gs244056 54` -> `9524405654`) ONLY when the
+  /// token is predominantly numeric and not a structured alphanumeric ID.
+  static String cleanDigitLookalikes(String raw) =>
+      ValidationEngine.cleanDigitLookalikes(raw);
 
-    // Collapse space-broken phone numbers like `gs244056 54` -> `9524405654`
-    // or `90902918 62` -> `9090291862`.
-    final noSpaceCandidate = trimmed.replaceAll(' ', '');
-    if (trimmed.contains(' ') &&
-        RegExp(r'^[+\dA-Za-z()\[\].,\-]{8,16}$').hasMatch(noSpaceCandidate)) {
-      final joinedClean = _cleanSingleDigitToken(noSpaceCandidate);
-      if (RegExp(r'^\+?\d{8,14}$').hasMatch(joinedClean)) {
-        return joinedClean;
+  /// Extracts every clean numeric / phone value line-by-line from [rawText],
+  /// dropping extra spaces, stray punctuation, and garbled non-numeric text.
+  static List<String> extractCleanNumbers(String rawText) {
+    final engine = ValidationEngine();
+    final results = <String>[];
+    for (final rawLine in rawText.split(RegExp(r'\r?\n'))) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+      final lineCleaned = cleanDigitLookalikes(line);
+      final tokens = lineCleaned.split(RegExp(r'\s+'));
+      for (final token in tokens) {
+        final stripped = token.replaceAll(RegExp(r'^[=:,;•]+|[.,;:!?]+$'), '');
+        if (stripped.isEmpty) continue;
+        // Skip structured alphanumeric IDs like INV-101 or 21CS101 in numbers-only extraction
+        if (RegExp(r'^[A-Z]{2,5}(?:[-_/]\d{2,10}|\d{2,5})$').hasMatch(stripped) ||
+            RegExp(r'^\d{2,4}[A-Z]{2,5}\d{2,6}$').hasMatch(stripped)) {
+          continue;
+        }
+        final repaired = cleanDigitLookalikes(stripped);
+        final numOnly = engine.extractNumbersOnly(repaired);
+        if (numOnly.isEmpty) continue;
+        final hasDigits = RegExp(r'\d').allMatches(numOnly).length;
+        // Reject tiny 1-2 digit artifacts ONLY if they came from noisy alpha strings
+        if (RegExp(r'[A-Za-z]').hasMatch(stripped) &&
+            !RegExp(r'\d{2,}').hasMatch(stripped) &&
+            hasDigits < 3) {
+          continue;
+        }
+        results.add(numOnly);
       }
     }
-
-    // Never mutate multi-word prose sentences unless they are isolated phone/number runs.
-    if (trimmed.contains(' ') && !RegExp(r'^[\d\s.\-+()/]{7,}$').hasMatch(trimmed)) {
-      return trimmed
-          .split(RegExp(r'\s+'))
-          .map(cleanDigitLookalikes)
-          .join(' ');
-    }
-
-    return _cleanSingleDigitToken(trimmed);
-  }
-
-  static String _cleanSingleDigitToken(String trimmed) {
-    var candidate = trimmed.replaceAll(RegExp(r'[.,;:]+$'), '');
-    if (candidate.isEmpty) return trimmed;
-
-    // Preserve structured uppercase ID / Reg codes (e.g., INV-101, CS301, 21CS101, TN01AB1234).
-    if (RegExp(r'^[A-Z]{2,5}(?:[-_/]\d{2,10}|\d{2,5})$').hasMatch(candidate) ||
-        RegExp(r'^\d{2,4}[A-Z]{2,5}\d{2,6}$').hasMatch(candidate) ||
-        RegExp(r'^[A-Z]{2}\d{2}[A-Z]{1,2}\d{4}$').hasMatch(candidate)) {
-      return trimmed;
-    }
-
-    final digitCount = RegExp(r'\d').allMatches(candidate).length;
-    final alphaNumCount = RegExp(r'[A-Za-z0-9]').allMatches(candidate).length;
-    if (digitCount == 0 || alphaNumCount == 0) return trimmed;
-
-    // Require >= 65% digits (or 5+ digits with <= 4 lookalike chars).
-    final nonDigitCount = candidate.length - digitCount;
-    if (digitCount / alphaNumCount < 0.65 &&
-        !(digitCount >= 5 && nonDigitCount <= 4)) {
-      return trimmed;
-    }
-
-    // Handwritten `1` inside digit sequences is often misread as `)` `(` `]` `[` `!` `|`.
-    var normalized = candidate.replaceAllMapped(
-      RegExp(r'(?<=[0-9A-Za-z()\[\]!|])[()\[\]!|](?=[0-9A-Za-z()\[\]!|])'),
-      (_) => '1',
-    );
-    normalized = normalized.replaceAll(RegExp(r'[.)!]+$'), '');
-
-    final mapped = normalized
-        .replaceAll('O', '0')
-        .replaceAll('o', '0')
-        .replaceAll('D', '0')
-        .replaceAll('Q', '0')
-        .replaceAll('l', '1')
-        .replaceAll('i', '1')
-        .replaceAll('I', '1')
-        .replaceAll('|', '1')
-        .replaceAll('!', '1')
-        .replaceAll('Z', '2')
-        .replaceAll('z', '2')
-        .replaceAll('E', '3')
-        .replaceAll('S', '5')
-        .replaceAll('s', '5')
-        .replaceAll('b', '6')
-        .replaceAll('G', '6')
-        .replaceAll('T', '7')
-        .replaceAll('t', '7')
-        .replaceAll('B', '8')
-        .replaceAll('y', '9')
-        .replaceAll('g', '9')
-        .replaceAll('q', '9');
-
-    // Only accept conversion if the result is actually a clean number/phone token.
-    if (RegExp(r'^[+\-]?\d[\d\-/]*\d$|^\d+$').hasMatch(mapped)) {
-      return mapped;
-    }
-    return trimmed;
+    return results;
   }
 
   /// #3 Extracts structured Vendor, Invoice No, Date, Phone/Email/GSTIN,

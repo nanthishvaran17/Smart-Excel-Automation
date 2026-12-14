@@ -140,15 +140,17 @@ class TableDetectorService {
             if (dy > 0.012) return a.centerY.compareTo(b.centerY);
             return a.left.compareTo(b.left);
           });
-        if (items.isEmpty) {
+        if (filteredItems(items).isEmpty) {
           rowText.add('');
           rowConf.add(0.90);
         } else {
           hasNonEmpty = true;
-          final rawCell = items.map((e) => e.text).join(' ').trim();
+          final cleanItems = filteredItems(items);
+          final rawCell = cleanItems.map((e) => e.text).join(' ').trim();
           rowText.add(OcrService.cleanDigitLookalikes(rawCell));
-          final avg = items.map((e) => e.confidence).reduce((a, b) => a + b) /
-              items.length;
+          final avg =
+              cleanItems.map((e) => e.confidence).reduce((a, b) => a + b) /
+                  cleanItems.length;
           rowConf.add(double.parse(avg.toStringAsFixed(2)));
         }
       }
@@ -243,13 +245,26 @@ class TableDetectorService {
     final w = gray.width;
     final h = gray.height;
 
+    var lumaSum = 0;
+    var sampleCount = 0;
+    final stepX = math.max(1, w ~/ 40);
+    final stepY = math.max(1, h ~/ 40);
+    for (var y = 0; y < h; y += stepY) {
+      for (var x = 0; x < w; x += stepX) {
+        lumaSum += gray.getPixel(x, y).r.toInt();
+        sampleCount++;
+      }
+    }
+    final meanLuma = sampleCount == 0 ? 180.0 : lumaSum / sampleCount;
+    final darkCutoff = math.min(115, (meanLuma * 0.62).round());
+
     final rowDarkRatio = List<double>.filled(h, 0.0);
     final colDarkRatio = List<double>.filled(w, 0.0);
 
     for (var y = 0; y < h; y++) {
       var dark = 0;
       for (var x = 0; x < w; x++) {
-        if (gray.getPixel(x, y).r < 128) dark++;
+        if (gray.getPixel(x, y).r < darkCutoff) dark++;
       }
       rowDarkRatio[y] = dark / w;
     }
@@ -257,20 +272,20 @@ class TableDetectorService {
     for (var x = 0; x < w; x++) {
       var dark = 0;
       for (var y = 0; y < h; y++) {
-        if (gray.getPixel(x, y).r < 128) dark++;
+        if (gray.getPixel(x, y).r < darkCutoff) dark++;
       }
       colDarkRatio[x] = dark / h;
     }
 
     final rows = _extractLinePeaks(
       rowDarkRatio,
-      threshold: 0.50,
+      threshold: 0.62,
       minGap: h ~/ 18,
       maxThickness: math.max(12, h ~/ 40),
     );
     final cols = _extractLinePeaks(
       colDarkRatio,
-      threshold: 0.50,
+      threshold: 0.62,
       minGap: w ~/ 12,
       maxThickness: math.max(12, w ~/ 40),
     );
@@ -282,6 +297,19 @@ class TableDetectorService {
     final finalCols = hasCols ? cols : [0.06, 0.34, 0.72, 0.94];
 
     return (finalRows, finalCols, hasRows, hasCols);
+  }
+
+  static List<OcrPositionedElement> filteredItems(
+    List<OcrPositionedElement> items,
+  ) {
+    final cleaned = items
+        .where(
+          (e) =>
+              e.text.trim().isNotEmpty &&
+              !RegExp(r'^[=:,;•\-|_~]+$').hasMatch(e.text.trim()),
+        )
+        .toList();
+    return cleaned.isEmpty ? items : cleaned;
   }
 
   static int _findIntervalIndex(double pos, List<double> dividers, int count) {
@@ -939,6 +967,207 @@ class TableDetectorService {
       return true;
     }
     return false;
+  }
+
+  /// Scores OCR grid extraction quality so multi-pass OCR (original vs
+  /// paper-normalized image) automatically keeps the cleaner, higher-accuracy pass.
+  static double scoreTableGridQuality(DetectedTableGrid grid) {
+    var score = 0.0;
+    var confSum = 0.0;
+    var confCount = 0;
+
+    for (var r = 0; r < grid.cells.length; r++) {
+      final row = grid.cells[r];
+      for (var c = 0; c < row.length; c++) {
+        final t = row[c].trim();
+        if (t.isEmpty) continue;
+        if (_looksLikeGarbledToken(t) || RegExp(r'[!\]\[]').hasMatch(t)) {
+          score -= 5.0;
+          continue;
+        }
+        final digitsOnly = t.replaceAll(RegExp(r'[\s\-+.]'), '');
+        if (RegExp(r'^\d{8,12}$').hasMatch(digitsOnly)) {
+          score += 5.0;
+        } else if (RegExp(r'^\d+(\.\d+)?$').hasMatch(digitsOnly)) {
+          score += 3.0;
+        } else if (RegExp(r'[\u0B80-\u0BFFA-Za-z]{2,}').hasMatch(t)) {
+          score += 1.5;
+        }
+        if (r < grid.cellConfidences.length && c < grid.cellConfidences[r].length) {
+          confSum += grid.cellConfidences[r][c];
+          confCount++;
+        }
+      }
+    }
+    if (confCount > 0) {
+      score += (confSum / confCount) * 2.0;
+    }
+    return score;
+  }
+
+  /// Strips all extra spaces, stray punctuation, and non-numeric string columns/rows,
+  /// leaving strictly clean numeric/phone values ready for Excel.
+  static DetectedTableGrid toNumbersOnlyGrid(DetectedTableGrid grid) {
+    final cCount = grid.cells.fold<int>(
+      grid.colCount,
+      (prev, r) => r.length > prev ? r.length : prev,
+    );
+    if (cCount <= 0 || grid.cells.isEmpty) return grid;
+
+    final cleanedMatrix = <List<String>>[];
+    final confMatrix = <List<double>>[];
+
+    for (var r = 0; r < grid.cells.length; r++) {
+      final srcRow = grid.cells[r];
+      final outRow = <String>[];
+      final outConf = <double>[];
+      for (var c = 0; c < cCount; c++) {
+        final raw = c < srcRow.length ? srcRow[c].trim() : '';
+        final conf = (r < grid.cellConfidences.length &&
+                c < grid.cellConfidences[r].length)
+            ? grid.cellConfidences[r][c]
+            : 0.90;
+        if (raw.isEmpty) {
+          outRow.add('');
+          outConf.add(conf);
+          continue;
+        }
+        final nums = OcrService.extractCleanNumbers(raw);
+        if (nums.isEmpty) {
+          outRow.add('');
+          outConf.add(conf);
+        } else if (nums.length == 1) {
+          outRow.add(nums.first);
+          outConf.add(conf);
+        } else {
+          final preferred = nums.firstWhere(
+            (n) => n.replaceAll('.', '').length >= 6,
+            orElse: () => nums.last,
+          );
+          outRow.add(preferred);
+          outConf.add(conf);
+        }
+      }
+      cleanedMatrix.add(outRow);
+      confMatrix.add(outConf);
+    }
+
+    final keepCols = <int>[];
+    for (var c = 0; c < cCount; c++) {
+      var origNonEmpty = 0;
+      var numCount = 0;
+      for (var r = 0; r < grid.cells.length; r++) {
+        if (c < grid.cells[r].length && grid.cells[r][c].trim().isNotEmpty) {
+          origNonEmpty++;
+        }
+        if (cleanedMatrix[r][c].isNotEmpty) numCount++;
+      }
+      if (numCount > 0 && (numCount * 2 >= origNonEmpty || numCount >= 2)) {
+        keepCols.add(c);
+      }
+    }
+
+    if (keepCols.isEmpty) {
+      for (var c = 0; c < cCount; c++) {
+        if (cleanedMatrix.any((r) => r[c].isNotEmpty)) {
+          keepCols.add(c);
+        }
+      }
+    }
+    if (keepCols.isEmpty) {
+      return const DetectedTableGrid(
+        rowDividers: [0.1, 0.9],
+        colDividers: [0.1, 0.9],
+        detectedHeaders: ['Number'],
+        cells: [],
+        cellConfidences: [],
+      );
+    }
+
+    final finalCells = <List<String>>[];
+    final finalConfs = <List<double>>[];
+    for (var r = 0; r < cleanedMatrix.length; r++) {
+      final rowVals = [for (final c in keepCols) cleanedMatrix[r][c]];
+      if (rowVals.every((v) => v.isEmpty)) continue;
+      finalCells.add(rowVals);
+      finalConfs.add([for (final c in keepCols) confMatrix[r][c]]);
+    }
+
+    final headers = <String>[];
+    for (var i = 0; i < keepCols.length; i++) {
+      final srcIdx = keepCols[i];
+      final h = srcIdx < grid.detectedHeaders.length
+          ? grid.detectedHeaders[srcIdx].trim()
+          : '';
+      final lower = h.toLowerCase();
+      final isTextLabel = lower.contains('name') ||
+          lower.contains('place') ||
+          lower.contains('detail') ||
+          lower.contains('item') ||
+          lower.contains('note');
+      if (h.isNotEmpty && !_looksLikeGarbledToken(h) && !isTextLabel) {
+        headers.add(h);
+      } else {
+        headers.add(keepCols.length == 1 ? 'Number' : 'Value ${i + 1}');
+      }
+    }
+
+    final rDivs = List<double>.generate(
+      math.max(2, finalCells.length + 1),
+      (idx) => double.parse(
+        (0.05 + 0.90 * idx / math.max(1, finalCells.length)).toStringAsFixed(3),
+      ),
+    );
+    final cDivs = List<double>.generate(
+      keepCols.length + 1,
+      (idx) => double.parse(
+        (0.04 + 0.92 * idx / keepCols.length).toStringAsFixed(3),
+      ),
+    );
+
+    return DetectedTableGrid(
+      rowDividers: rDivs,
+      colDividers: cDivs,
+      detectedHeaders: headers,
+      cells: finalCells,
+      cellConfidences: finalConfs,
+    );
+  }
+
+  /// Builds a clean multi-row table grid directly from raw OCR text when the user
+  /// scans a list of numbers in Form/Document mode.
+  static DetectedTableGrid buildNumbersGridFromText(String rawText) {
+    final nums = OcrService.extractCleanNumbers(rawText);
+    if (nums.isEmpty) {
+      return const DetectedTableGrid(
+        rowDividers: [0.1, 0.9],
+        colDividers: [0.1, 0.9],
+        detectedHeaders: ['Number'],
+        cells: [],
+        cellConfidences: [],
+      );
+    }
+    final isPhoneList =
+        nums.where((n) => n.replaceAll('.', '').length >= 8).length * 2 >=
+            nums.length;
+    final rows = [
+      for (final n in nums) [n],
+    ];
+    final rDivs = List<double>.generate(
+      rows.length + 1,
+      (idx) => double.parse(
+        (0.05 + 0.90 * idx / rows.length).toStringAsFixed(3),
+      ),
+    );
+    return DetectedTableGrid(
+      rowDividers: rDivs,
+      colDividers: const [0.05, 0.95],
+      detectedHeaders: [isPhoneList ? 'Phone Number' : 'Number'],
+      cells: rows,
+      cellConfidences: [
+        for (var i = 0; i < rows.length; i++) [0.92],
+      ],
+    );
   }
 
   /// Provides a clean editable general table sample for quick testing.

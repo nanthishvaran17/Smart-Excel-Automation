@@ -436,6 +436,7 @@ void main() {
   test('OcrService.cleanDigitLookalikes repairs noisy phone digits while keeping alphanumeric IDs intact', () {
     expect(OcrService.cleanDigitLookalikes('84y0251663.'), '8490251663');
     expect(OcrService.cleanDigitLookalikes('8344282)68'), '8344282168');
+    expect(OcrService.cleanDigitLookalikes('8344282168 59'), '8344282168');
     expect(OcrService.cleanDigitLookalikes('9784!]y21'), '978411921');
     expect(OcrService.cleanDigitLookalikes('gs244056 54'), '9524405654');
     expect(OcrService.cleanDigitLookalikes('q09o29)8 62.'), '9090291862');
@@ -443,6 +444,45 @@ void main() {
     expect(OcrService.cleanDigitLookalikes('21CS101'), '21CS101');
     expect(OcrService.cleanDigitLookalikes('INV-101'), 'INV-101');
     expect(OcrService.cleanDigitLookalikes('சந்திரேசன்'), 'சந்திரேசன்');
+  });
+
+  test('OcrService.extractCleanNumbers and TableDetectorService.toNumbersOnlyGrid strip text/spaces/symbols', () {
+    final nums = OcrService.extractCleanNumbers(
+      'ifloosl= 84y0251663.\n8344282)68 59\nsi loma 9784!]y21\nAmount: 1,250.50',
+    );
+    expect(nums, ['8490251663', '8344282168', '978411921', '1250.50']);
+
+    const noisyGrid = DetectedTableGrid(
+      rowDividers: [0.1, 0.3, 0.5, 0.7, 0.9],
+      colDividers: [0.05, 0.25, 0.5, 0.9],
+      detectedHeaders: ['ifloosl', 'Name', 'Phone Number'],
+      cells: [
+        ['', '', '9784!]y21'],
+        ['', '', '8344282168 59'],
+        ['si', 'loma', '84y0251663.'],
+        ['junk', 'text', ''],
+      ],
+      cellConfidences: [
+        [0.4, 0.4, 0.85],
+        [0.4, 0.4, 0.90],
+        [0.4, 0.4, 0.90],
+        [0.3, 0.3, 0.2],
+      ],
+    );
+
+    final cleanGrid = TableDetectorService.toNumbersOnlyGrid(noisyGrid);
+    expect(cleanGrid.colCount, 1);
+    expect(cleanGrid.detectedHeaders, ['Phone Number']);
+    expect(cleanGrid.cells, [
+      ['978411921'],
+      ['8344282168'],
+      ['8490251663'],
+    ]);
+
+    expect(
+      TableDetectorService.scoreTableGridQuality(cleanGrid),
+      greaterThan(TableDetectorService.scoreTableGridQuality(noisyGrid)),
+    );
   });
 
   test('TableDetectorService flags sparse non-Latin phone notebooks for AI Vision even with phone digits', () {

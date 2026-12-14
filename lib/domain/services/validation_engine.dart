@@ -32,28 +32,161 @@ class ValidationOutcome {
 class ValidationEngine {
   static const List<String> validYesNo = ['YES', 'NO', 'Y', 'N', 'P', 'AB'];
 
-  /// Strips non-numeric characters for numeric fields while preserving sign & decimals.
-  String extractNumbersOnly(String raw) {
+  /// Cleans OCR digit lookalikes (e.g. `84y0251663.` -> `8490251663`,
+  /// `9784!]y21` -> `978411921`, `gs244056 54` -> `9524405654`) ONLY when the
+  /// token is predominantly numeric and not a structured ID like `21CS101`.
+  static String cleanDigitLookalikes(String raw) {
     final trimmed = raw.trim();
-    final isNegative = trimmed.startsWith('-');
-    final cleaned = trimmed
+    if (trimmed.isEmpty) return '';
+
+    // Only rejoin space-broken digit sequences when individual chunks are < 9
+    // digits and combine into a standard 8..10 digit (or 0/91 prefixed) phone,
+    // so an already-complete 10-digit number is never glued to stray trailing digits.
+    if (trimmed.contains(' ')) {
+      final parts = trimmed
+          .split(RegExp(r'\s+'))
+          .map((p) => p.replaceAll(RegExp(r'^[=:,;•]+|[.,;:!?]+$'), ''))
+          .where((p) => p.isNotEmpty)
+          .toList();
+      if (parts.length >= 2 && parts.length <= 4) {
+        final cleanedParts = parts.map(_cleanSingleDigitToken).toList();
+        final firstHasFullPhone = cleanedParts.any(
+          (p) => RegExp(r'^\+?\d{9,}$').hasMatch(p),
+        );
+        if (!firstHasFullPhone) {
+          final noSpaceCandidate = parts.join();
+          if (RegExp(r'^[+\dA-Za-z()\[\]!|.,\-]{8,14}$')
+              .hasMatch(noSpaceCandidate)) {
+            final joinedClean = _cleanSingleDigitToken(noSpaceCandidate);
+            if (RegExp(r'^(?:\+91\d{10}|0\d{10}|\+?\d{8,10})$')
+                .hasMatch(joinedClean)) {
+              return joinedClean;
+            }
+          }
+        } else {
+          // If an element is a full 10-digit phone and the remaining parts are
+          // short stray tokens (e.g. `8344282168 59` from adjacent Tamil ink), keep the phone.
+          final fullPhones = cleanedParts
+              .where((p) => RegExp(r'^(?:\+91|0)?\d{10}$').hasMatch(p))
+              .toList();
+          final extras = cleanedParts
+              .where((p) => !RegExp(r'^(?:\+91|0)?\d{10}$').hasMatch(p))
+              .toList();
+          if (fullPhones.length == 1 &&
+              extras.isNotEmpty &&
+              extras.every((e) => e.length <= 3)) {
+            return fullPhones.first;
+          }
+        }
+      }
+    }
+
+    // Never mutate multi-word prose sentences unless token-by-token is numeric.
+    if (trimmed.contains(' ') &&
+        !RegExp(r'^[\d\s.\-+()/]{7,}$').hasMatch(trimmed)) {
+      return trimmed
+          .split(RegExp(r'\s+'))
+          .map(cleanDigitLookalikes)
+          .join(' ');
+    }
+
+    return _cleanSingleDigitToken(trimmed);
+  }
+
+  static String _cleanSingleDigitToken(String trimmed) {
+    var candidate = trimmed
+        .replaceAll(RegExp(r'^[=:,;•]+'), '')
+        .replaceAll(RegExp(r'[.,;:!?]+$'), '');
+    if (candidate.isEmpty) return trimmed;
+
+    // Preserve structured uppercase ID / Reg codes (e.g., INV-101, CS301, 21CS101, TN01AB1234).
+    if (RegExp(r'^[A-Z]{2,5}(?:[-_/]\d{2,10}|\d{2,5})$').hasMatch(candidate) ||
+        RegExp(r'^\d{2,4}[A-Z]{2,5}\d{2,6}$').hasMatch(candidate) ||
+        RegExp(r'^[A-Z]{2}\d{2}[A-Z]{1,2}\d{4}$').hasMatch(candidate)) {
+      return trimmed;
+    }
+
+    final digitCount = RegExp(r'\d').allMatches(candidate).length;
+    final alphaNumCount = RegExp(r'[A-Za-z0-9]').allMatches(candidate).length;
+    if (digitCount == 0 || alphaNumCount == 0) return trimmed;
+
+    // Require >= 65% digits (or 5+ digits with <= 4 lookalike chars).
+    final nonDigitCount = candidate.length - digitCount;
+    if (digitCount / alphaNumCount < 0.65 &&
+        !(digitCount >= 5 && nonDigitCount <= 4)) {
+      return trimmed;
+    }
+
+    // Handwritten `1` inside digit sequences is often misread as `)` `(` `]` `[` `!` `|`.
+    var normalized = candidate.replaceAllMapped(
+      RegExp(r'(?<=[0-9A-Za-z()\[\]!|])[()\[\]!|](?=[0-9A-Za-z()\[\]!|])'),
+      (_) => '1',
+    );
+    normalized = normalized.replaceAll(RegExp(r'[.)!\]}]+$'), '');
+
+    final mapped = normalized
         .replaceAll('O', '0')
         .replaceAll('o', '0')
+        .replaceAll('D', '0')
+        .replaceAll('Q', '0')
         .replaceAll('l', '1')
+        .replaceAll('i', '1')
         .replaceAll('I', '1')
+        .replaceAll('|', '1')
+        .replaceAll('!', '1')
+        .replaceAll('Z', '2')
+        .replaceAll('z', '2')
+        .replaceAll('E', '3')
         .replaceAll('S', '5')
+        .replaceAll('s', '5')
+        .replaceAll('b', '6')
+        .replaceAll('G', '6')
+        .replaceAll('T', '7')
+        .replaceAll('t', '7')
         .replaceAll('B', '8')
-        .replaceAll(RegExp(r'[^0-9.]'), '');
-    final firstDot = cleaned.indexOf('.');
+        .replaceAll('y', '9')
+        .replaceAll('g', '9')
+        .replaceAll('q', '9');
+
+    // Only accept conversion if the result is actually a clean number/phone token.
+    if (RegExp(r'^[+\-]?\d[\d\-/]*\d$|^\d+$').hasMatch(mapped)) {
+      return mapped;
+    }
+    return trimmed;
+  }
+
+  /// Strips non-numeric characters for numeric fields while repairing lookalikes,
+  /// removing spaces inside broken digits, and preserving sign & decimal point.
+  String extractNumbersOnly(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final isNegative = trimmed.startsWith('-');
+
+    // Clean numeric lookalikes per token before extracting digits so prefixes like `Rs.` stay harmless.
+    final preCleaned = cleanDigitLookalikes(trimmed);
+    final tokens = preCleaned
+        .split(RegExp(r'\s+'))
+        .map((t) => t.replaceAll(RegExp(r'[^0-9.]'), ''))
+        .where((t) => t.isNotEmpty)
+        .toList();
+    if (tokens.isEmpty) return '';
+
+    final bestToken = tokens.lastWhere(
+      (t) => RegExp(r'\d').hasMatch(t),
+      orElse: () => '',
+    );
+    if (bestToken.isEmpty) return '';
+
+    final firstDot = bestToken.indexOf('.');
     String normalized;
     if (firstDot == -1) {
-      normalized = cleaned;
+      normalized = bestToken;
     } else {
-      final before = cleaned.substring(0, firstDot + 1);
-      final after = cleaned.substring(firstDot + 1).replaceAll('.', '');
+      final before = bestToken.substring(0, firstDot + 1);
+      final after = bestToken.substring(firstDot + 1).replaceAll('.', '');
       normalized = '$before$after';
     }
-    if (normalized.isEmpty) return '';
+    if (normalized.isEmpty || normalized == '.') return '';
     return isNegative ? '-$normalized' : normalized;
   }
 

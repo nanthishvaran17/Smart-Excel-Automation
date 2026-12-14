@@ -11,6 +11,7 @@ import '../../data/services/ocr_service.dart';
 import '../../data/services/table_detector_service.dart';
 import '../../domain/entities/scanning.dart';
 import '../../domain/entities/templates.dart';
+import '../../domain/services/validation_engine.dart';
 import '../providers/app_providers.dart';
 import '../screens/table_editor_screen.dart';
 import 'ai_vision_setup_sheet.dart';
@@ -27,6 +28,7 @@ Future<bool?> showScanToSheetPopup(
   DetectedTableGrid? tableGrid,
   Uint8List? proofBytes,
   Uint8List? sourceImageBytes,
+  bool initialNumbersOnly = false,
 }) {
   return showMobileBottomSheet<bool>(
     context: context,
@@ -36,6 +38,7 @@ Future<bool?> showScanToSheetPopup(
       tableGrid: tableGrid,
       proofBytes: proofBytes,
       sourceImageBytes: sourceImageBytes,
+      initialNumbersOnly: initialNumbersOnly,
     ),
   );
 }
@@ -52,6 +55,7 @@ class ScanToSheetPopup extends ConsumerStatefulWidget {
   final DetectedTableGrid? tableGrid;
   final Uint8List? proofBytes;
   final Uint8List? sourceImageBytes;
+  final bool initialNumbersOnly;
 
   const ScanToSheetPopup({
     super.key,
@@ -59,6 +63,7 @@ class ScanToSheetPopup extends ConsumerStatefulWidget {
     this.tableGrid,
     this.proofBytes,
     this.sourceImageBytes,
+    this.initialNumbersOnly = false,
   });
 
   @override
@@ -88,7 +93,10 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
   late Map<int, String> _fieldHeaders;
   final Set<int> _customFieldColOverrides = {};
 
+  DetectedTableGrid? _unfilteredTableGrid;
   DetectedTableGrid? _activeTableGrid;
+  String _unfilteredSingleValue = '';
+  bool _numbersOnly = false;
   bool _isRunningAiRescan = false;
 
   bool _matchByKey = false;
@@ -130,7 +138,11 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
   }
 
   void _initFromWidget({required bool isInit}) {
-    _activeTableGrid = widget.tableGrid;
+    _unfilteredTableGrid = widget.tableGrid;
+    _numbersOnly = widget.initialNumbersOnly;
+    _activeTableGrid = (_numbersOnly && widget.tableGrid != null)
+        ? TableDetectorService.toNumbersOnlyGrid(widget.tableGrid!)
+        : widget.tableGrid;
     final ws = ref.read(workspaceProvider);
     final preview = ws.excelPreview;
     final session = ws.activeSession;
@@ -150,15 +162,19 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
             ? ocr.extractedLines.first
             : '');
     final initialValue = ocr?.filteredValue ?? '';
+    _unfilteredSingleValue = initialValue;
+    final displayInitialValue = _numbersOnly
+        ? ValidationEngine().extractNumbersOnly(initialValue)
+        : initialValue;
 
     if (isInit) {
       _keyCtrl = TextEditingController(text: initialKey);
       _labelCtrl = TextEditingController(text: initialLabel);
-      _valueCtrl = TextEditingController(text: initialValue);
+      _valueCtrl = TextEditingController(text: displayInitialValue);
     } else {
       _keyCtrl.text = initialKey;
       _labelCtrl.text = initialLabel;
-      _valueCtrl.text = initialValue;
+      _valueCtrl.text = displayInitialValue;
     }
 
     final colCount = _isTableScan ? _activeTableGrid!.colCount : 0;
@@ -301,6 +317,62 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
     _newHeadersCtrl.text = _computeSuggestedHeaders();
   }
 
+  void _toggleNumbersOnly(bool enable) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _numbersOnly = enable;
+      if (_unfilteredTableGrid != null) {
+        final nextGrid = enable
+            ? TableDetectorService.toNumbersOnlyGrid(_unfilteredTableGrid!)
+            : _unfilteredTableGrid!;
+        _activeTableGrid = nextGrid;
+        _customColOverrides.clear();
+        _tableColLetters = {
+          for (var c = 0; c < nextGrid.colCount; c++)
+            c: ExcelService.indexToColumnLetter(c),
+        };
+        _tableHeaders = {
+          for (var c = 0; c < nextGrid.colCount; c++)
+            c: (c < nextGrid.detectedHeaders.length &&
+                    nextGrid.detectedHeaders[c].trim().isNotEmpty)
+                ? nextGrid.detectedHeaders[c].trim()
+                : 'Column ${ExcelService.indexToColumnLetter(c)}',
+        };
+        _includedTableCols = {for (var c = 0; c < nextGrid.colCount; c++) c};
+        _includedTableRows = {for (var r = 0; r < nextGrid.cells.length; r++) r};
+        _newHeadersCtrl.text = _computeSuggestedHeaders();
+      } else if (enable) {
+        final srcText = widget.ocrResult?.rawText ?? _unfilteredSingleValue;
+        final nums = OcrService.extractCleanNumbers(srcText);
+        if (nums.length >= 2) {
+          final numGrid = TableDetectorService.buildNumbersGridFromText(srcText);
+          _activeTableGrid = numGrid;
+          _customColOverrides.clear();
+          _tableColLetters = {0: 'A'};
+          _tableHeaders = {
+            0: numGrid.detectedHeaders.isNotEmpty
+                ? numGrid.detectedHeaders.first
+                : 'Number',
+          };
+          _includedTableCols = {0};
+          _includedTableRows = {
+            for (var r = 0; r < numGrid.cells.length; r++) r,
+          };
+          _newHeadersCtrl.text = _computeSuggestedHeaders();
+        } else {
+          final cleaned = ValidationEngine().extractNumbersOnly(
+            _unfilteredSingleValue.isNotEmpty ? _unfilteredSingleValue : srcText,
+          );
+          if (cleaned.isNotEmpty) _valueCtrl.text = cleaned;
+          _valueType = ColumnValueType.number;
+        }
+      } else {
+        _activeTableGrid = null;
+        _valueCtrl.text = _unfilteredSingleValue;
+      }
+    });
+  }
+
   void _toggleUseFirstRowAsHeaders(bool enable) {
     if (!_isTableScan || _activeTableGrid!.cells.length < 2) return;
     final firstRow = _activeTableGrid!.cells.first;
@@ -339,24 +411,27 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                 hintContext: ws.excelPreview?.headers.join(', '),
               );
       if (!mounted) return;
-      final colCount = aiGrid.colCount;
       setState(() {
-        _activeTableGrid = aiGrid;
+        _unfilteredTableGrid = aiGrid;
+        _activeTableGrid = _numbersOnly
+            ? TableDetectorService.toNumbersOnlyGrid(aiGrid)
+            : aiGrid;
         _useFirstRowAsHeaders = false;
         _customColOverrides.clear();
+        final gridNow = _activeTableGrid!;
         _tableColLetters = {
-          for (var c = 0; c < colCount; c++)
+          for (var c = 0; c < gridNow.colCount; c++)
             c: ExcelService.indexToColumnLetter(c),
         };
         _tableHeaders = {
-          for (var c = 0; c < colCount; c++)
-            c: (c < aiGrid.detectedHeaders.length &&
-                    aiGrid.detectedHeaders[c].trim().isNotEmpty)
-                ? aiGrid.detectedHeaders[c].trim()
+          for (var c = 0; c < gridNow.colCount; c++)
+            c: (c < gridNow.detectedHeaders.length &&
+                    gridNow.detectedHeaders[c].trim().isNotEmpty)
+                ? gridNow.detectedHeaders[c].trim()
                 : 'Column ${ExcelService.indexToColumnLetter(c)}',
         };
-        _includedTableCols = {for (var c = 0; c < colCount; c++) c};
-        _includedTableRows = {for (var r = 0; r < aiGrid.cells.length; r++) r};
+        _includedTableCols = {for (var c = 0; c < gridNow.colCount; c++) c};
+        _includedTableRows = {for (var r = 0; r < gridNow.cells.length; r++) r};
         _newHeadersCtrl.text = _computeSuggestedHeaders();
         _isRunningAiRescan = false;
       });
@@ -1446,6 +1521,14 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                       ],
                     ),
                   ),
+                  FilterChip(
+                    visualDensity: VisualDensity.compact,
+                    avatar: const Icon(Icons.pin_outlined, size: 15),
+                    label: const Text('123 Only'),
+                    selected: _numbersOnly,
+                    onSelected: _isSaving ? null : _toggleNumbersOnly,
+                  ),
+                  const SizedBox(width: 4),
                   TextButton.icon(
                     style: TextButton.styleFrom(
                       visualDensity: VisualDensity.compact,
@@ -1981,6 +2064,17 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                   ),
                 ),
                 const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: FilterChip(
+                    visualDensity: VisualDensity.compact,
+                    avatar: const Icon(Icons.pin_outlined, size: 15),
+                    label: const Text('Numbers Only (Clean Space/Chars)'),
+                    selected: _numbersOnly,
+                    onSelected: _isSaving ? null : _toggleNumbersOnly,
+                  ),
+                ),
+                const SizedBox(height: 4),
                 InkWell(
                   borderRadius: BorderRadius.circular(10),
                   onTap: () => setState(
@@ -2086,7 +2180,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
 
             const SizedBox(height: 14),
 
-            // Clear 1-Tap "Convert -> Open or Share" Buttons
+            // Clear 1-Tap Save Buttons (no surprise extra popups unless requested)
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
@@ -2097,7 +2191,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                 ),
                 onPressed: _isSaving
                     ? null
-                    : () => _convertAndSave(action: _PostSaveAction.openExcel),
+                    : () => _convertAndSave(action: _PostSaveAction.showSummary),
                 icon: _isSaving
                     ? const SizedBox(
                         width: 18,
@@ -2107,11 +2201,9 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                           color: Colors.white,
                         ),
                       )
-                    : const Icon(Icons.table_view_rounded),
+                    : const Icon(Icons.check_circle_outline_rounded),
                 label: Text(
-                  _isSaving
-                      ? 'Converting...'
-                      : 'Convert & Open Excel',
+                  _isSaving ? 'Saving to Excel...' : 'Save to Excel',
                 ),
               ),
             ),
@@ -2127,7 +2219,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                             ),
                     icon: const Icon(Icons.share_outlined, size: 18),
                     label: const Text(
-                      'Convert & Share',
+                      'Share .xlsx',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -2168,8 +2260,6 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _FlowStepBar(currentStep: _convertedToGoogleSheet ? 4 : 3),
-        const SizedBox(height: 16),
         SmartCard(
           borderColor: AppTheme.accent.withValues(alpha: 0.5),
           child: Row(
@@ -2289,99 +2379,6 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
           child: const Text('Done & Scan Next'),
         ),
       ],
-    );
-  }
-}
-
-class _FlowStepBar extends StatelessWidget {
-  final int currentStep; // 2 = Excel, 3 = Drive/Google Sheet, 4 = Done
-
-  const _FlowStepBar({required this.currentStep});
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return FittedBox(
-      fit: BoxFit.scaleDown,
-      alignment: Alignment.centerLeft,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _StepChip(label: '1. Scan', done: true, active: false, scheme: scheme),
-          SizedBox(
-            width: 20,
-            child: Divider(color: AppTheme.accent.withValues(alpha: 0.5)),
-          ),
-          _StepChip(
-            label: '2. Excel',
-            done: currentStep > 2,
-            active: currentStep == 2,
-            scheme: scheme,
-          ),
-          SizedBox(
-            width: 20,
-            child: Divider(
-              color: currentStep >= 3
-                  ? AppTheme.accent.withValues(alpha: 0.5)
-                  : scheme.outlineVariant,
-            ),
-          ),
-          _StepChip(
-            label: '3. Drive Sheet',
-            done: currentStep >= 4,
-            active: currentStep == 3,
-            scheme: scheme,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _StepChip extends StatelessWidget {
-  final String label;
-  final bool done;
-  final bool active;
-  final ColorScheme scheme;
-
-  const _StepChip({
-    required this.label,
-    required this.done,
-    required this.active,
-    required this.scheme,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final color = done
-        ? AppTheme.accent
-        : (active ? scheme.primary : scheme.onSurface.withValues(alpha: 0.45));
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: (done || active) ? 0.12 : 0.05),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: color.withValues(alpha: (done || active) ? 0.45 : 0.2),
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (done) ...[
-            Icon(Icons.check_circle_rounded, size: 13, color: color),
-            const SizedBox(width: 4),
-          ],
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
-              color: color,
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

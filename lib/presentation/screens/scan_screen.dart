@@ -22,6 +22,7 @@ import '../../domain/entities/templates.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
 import '../widgets/excel_power_sheets.dart';
+import '../widgets/excel_preview_sheet.dart';
 import '../widgets/scan_to_sheet_popup.dart';
 import 'setup_screen.dart';
 import 'template_designer_screen.dart';
@@ -63,6 +64,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
   bool _cameraReady = false;
   bool _flashOn = false;
   bool _darkHallMode = false;
+  bool _numbersOnlyMode = false;
   bool _autoCapture = false;
   bool _rapidBatchMode = false;
   bool _isProcessing = false;
@@ -340,6 +342,8 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                 autoSharpen: true,
                 autoDeskew: true,
               );
+      final numbersOnlyMode =
+          _numbersOnlyMode || session.valueType == ColumnValueType.number;
 
       if (mode == ScanMode.table) {
         DetectedTableGrid finalGrid;
@@ -366,46 +370,61 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               aiGrid.cells.any((r) => r.any((c) => c.trim().isNotEmpty))) {
             finalGrid = aiGrid;
           } else {
-            // Send crisp un-altered frame first so camera edge text is never cropped out;
-            // fall back to contrast-enhanced frame if needed.
-            final primaryBytes = rawBytes;
-            final secondaryBytes = processed.enhancedBytes;
             final ocrSvc = ref.read(ocrServiceProvider);
+            final detector = ref.read(tableDetectorServiceProvider);
+            final croppedOrRaw =
+                fromUploadedImage ? rawBytes : processed.croppedRegionBytes;
+            final paperNormalized = processed.bestOcrBytes;
 
-            List<OcrPositionedElement> tableElements = const [];
-            try {
-              tableElements =
-                  await ocrSvc.recognizeTableElementsFromBytes(primaryBytes);
-            } catch (_) {
-              tableElements = const [];
-            }
-            if (tableElements.isEmpty) {
+            Future<DetectedTableGrid?> extractPass(Uint8List imgBytes) async {
               try {
-                tableElements =
-                    await ocrSvc.recognizeTableElementsFromBytes(secondaryBytes);
+                final elems =
+                    await ocrSvc.recognizeTableElementsFromBytes(imgBytes);
+                if (elems.isEmpty) return null;
+                return await detector.detectTableGridWithOcr(
+                  imgBytes,
+                  ocrElements: elems,
+                );
               } catch (_) {
-                tableElements = const [];
+                return null;
               }
             }
 
-            finalGrid = await ref
-                .read(tableDetectorServiceProvider)
-                .detectTableGridWithOcr(
-                  primaryBytes,
-                  ocrElements: tableElements,
-                );
+            // Dual-pass OCR: compare cropped upright frame vs shadow-whitened paper image
+            // and keep whichever produces cleaner numbers and fewer garbled characters.
+            var grid1 = await extractPass(croppedOrRaw);
+            if (grid1 == null && croppedOrRaw != rawBytes) {
+              grid1 = await extractPass(rawBytes);
+            }
+            final grid2 = await extractPass(paperNormalized);
+
+            if (grid1 != null && grid2 != null) {
+              final s1 = TableDetectorService.scoreTableGridQuality(grid1);
+              final s2 = TableDetectorService.scoreTableGridQuality(grid2);
+              finalGrid = s2 >= s1 ? grid2 : grid1;
+            } else if (grid2 != null) {
+              finalGrid = grid2;
+            } else if (grid1 != null) {
+              finalGrid = grid1;
+            } else {
+              final fallbackGrid = await detector.detectTableGridWithOcr(
+                rawBytes,
+                ocrElements: const [],
+              );
+              finalGrid = fallbackGrid;
+            }
 
             if (!TableDetectorService.isCoherentTableGrid(finalGrid)) {
               OcrRecognitionResult? fallbackOcr;
               try {
                 fallbackOcr = await ocrSvc.recognizeFromBytes(
-                  imageBytes: primaryBytes,
+                  imageBytes: paperNormalized,
                   valueType: session.valueType,
                 );
                 if (fallbackOcr.rawText.trim().isEmpty &&
                     fallbackOcr.extractedLines.isEmpty) {
                   fallbackOcr = await ocrSvc.recognizeFromBytes(
-                    imageBytes: secondaryBytes,
+                    imageBytes: rawBytes,
                     valueType: session.valueType,
                   );
                 }
@@ -416,10 +435,13 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                   (fallbackOcr.extractedLines.isNotEmpty ||
                       fallbackOcr.extractedKeyValues.isNotEmpty ||
                       fallbackOcr.filteredValue.trim().isNotEmpty)) {
-                final structured =
-                    TableDetectorService.buildStructuredGridFromOcrResult(
-                  fallbackOcr,
-                );
+                final structured = numbersOnlyMode
+                    ? TableDetectorService.buildNumbersGridFromText(
+                        fallbackOcr.rawText,
+                      )
+                    : TableDetectorService.buildStructuredGridFromOcrResult(
+                        fallbackOcr,
+                      );
                 if (structured.cells
                     .any((r) => r.any((c) => c.trim().isNotEmpty))) {
                   finalGrid = structured;
@@ -431,6 +453,9 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
           finalGrid = TableDetectorService.predictSemanticHeadersAndRelations(
             finalGrid,
           );
+          if (numbersOnlyMode && autoSaveMode) {
+            finalGrid = TableDetectorService.toNumbersOnlyGrid(finalGrid);
+          }
 
           final hasAnyExtractedCell = finalGrid.cells
               .any((r) => r.any((c) => c.trim().isNotEmpty));
@@ -506,6 +531,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             tableGrid: finalGrid,
             proofBytes: fromUploadedImage ? rawBytes : processed.croppedRegionBytes,
             sourceImageBytes: rawBytes,
+            initialNumbersOnly: numbersOnlyMode,
           );
         } finally {
           _isOverlayOpen = false;
@@ -521,9 +547,8 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         ...?ws.excelPreview?.keyToRowIndex.keys,
       };
 
-      final primaryOcrBytes = (mode == ScanMode.singleValue && !fromUploadedImage)
-          ? processed.croppedRegionBytes
-          : rawBytes;
+      final primaryOcrBytes =
+          fromUploadedImage ? rawBytes : processed.croppedRegionBytes;
       final proofBytes =
           fromUploadedImage ? rawBytes : processed.croppedRegionBytes;
 
@@ -546,29 +571,48 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
       }
 
       if (ocr == null) {
+        final ocrSvc = ref.read(ocrServiceProvider);
+        final effectiveType =
+            numbersOnlyMode ? ColumnValueType.number : session.valueType;
         try {
-          ocr = await ref.read(ocrServiceProvider).recognizeFromBytes(
-                imageBytes: primaryOcrBytes,
-                valueType: session.valueType,
-                ocrCorrections: corrections,
-                knownKeys: knownKeys,
-              );
-          if (ocr.filteredValue.isEmpty && ocr.rawText.isEmpty) {
+          var firstOcr = await ocrSvc.recognizeFromBytes(
+            imageBytes: primaryOcrBytes,
+            valueType: effectiveType,
+            ocrCorrections: corrections,
+            knownKeys: knownKeys,
+          );
+          try {
+            final paperOcr = await ocrSvc.recognizeFromBytes(
+              imageBytes: processed.bestOcrBytes,
+              valueType: effectiveType,
+              ocrCorrections: corrections,
+              knownKeys: knownKeys,
+            );
+            final nums1 = OcrService.extractCleanNumbers(firstOcr.rawText).length;
+            final nums2 =
+                OcrService.extractCleanNumbers(paperOcr.rawText).length;
+            if (nums2 > nums1 ||
+                (firstOcr.filteredValue.trim().isEmpty &&
+                    paperOcr.filteredValue.trim().isNotEmpty)) {
+              firstOcr = paperOcr;
+            }
+          } catch (_) {}
+          if (firstOcr.filteredValue.isEmpty && firstOcr.rawText.isEmpty) {
             final fallbackBytes = primaryOcrBytes == rawBytes
                 ? processed.enhancedBytes
                 : rawBytes;
-            final fullPageOcr =
-                await ref.read(ocrServiceProvider).recognizeFromBytes(
-                      imageBytes: fallbackBytes,
-                      valueType: session.valueType,
-                      ocrCorrections: corrections,
-                      knownKeys: knownKeys,
-                    );
+            final fullPageOcr = await ocrSvc.recognizeFromBytes(
+              imageBytes: fallbackBytes,
+              valueType: effectiveType,
+              ocrCorrections: corrections,
+              knownKeys: knownKeys,
+            );
             if (fullPageOcr.filteredValue.isNotEmpty ||
                 fullPageOcr.rawText.isNotEmpty) {
-              ocr = fullPageOcr;
+              firstOcr = fullPageOcr;
             }
           }
+          ocr = firstOcr;
         } catch (_) {
           ocr = null;
         }
@@ -710,25 +754,50 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
           detectedGrid = TableDetectorService.buildGridFromReceipt(
             ocr.receiptData!,
           );
-        } else if (ocr.extractedKeyValues.length < 2) {
+        } else if (numbersOnlyMode || ocr.extractedKeyValues.length < 2) {
           try {
-            final tableElements = await ref
-                .read(ocrServiceProvider)
-                .recognizeTableElementsFromBytes(primaryOcrBytes);
-            if (tableElements.isNotEmpty) {
-              final candidateGrid = await ref
-                  .read(tableDetectorServiceProvider)
-                  .detectTableGridWithOcr(
+            final ocrSvc = ref.read(ocrServiceProvider);
+            final detector = ref.read(tableDetectorServiceProvider);
+            final elems1 =
+                await ocrSvc.recognizeTableElementsFromBytes(primaryOcrBytes);
+            final elems2 = await ocrSvc.recognizeTableElementsFromBytes(
+              processed.bestOcrBytes,
+            );
+            final g1 = elems1.isNotEmpty
+                ? await detector.detectTableGridWithOcr(
                     primaryOcrBytes,
-                    ocrElements: tableElements,
-                  );
-              if (candidateGrid.colCount >= 2 &&
-                  TableDetectorService.isCoherentTableGrid(candidateGrid)) {
-                detectedGrid = candidateGrid;
-              }
+                    ocrElements: elems1,
+                  )
+                : null;
+            final g2 = elems2.isNotEmpty
+                ? await detector.detectTableGridWithOcr(
+                    processed.bestOcrBytes,
+                    ocrElements: elems2,
+                  )
+                : null;
+            final bestCandidate = (g1 != null && g2 != null)
+                ? (TableDetectorService.scoreTableGridQuality(g2) >=
+                        TableDetectorService.scoreTableGridQuality(g1)
+                    ? g2
+                    : g1)
+                : (g2 ?? g1);
+            if (bestCandidate != null &&
+                bestCandidate.colCount >= 2 &&
+                TableDetectorService.isCoherentTableGrid(bestCandidate)) {
+              detectedGrid = bestCandidate;
             }
           } catch (_) {
             detectedGrid = null;
+          }
+
+          if (detectedGrid == null &&
+              (numbersOnlyMode ||
+                  OcrService.extractCleanNumbers(ocr.rawText).length >= 3)) {
+            final numsGrid =
+                TableDetectorService.buildNumbersGridFromText(ocr.rawText);
+            if (numsGrid.cells.isNotEmpty) {
+              detectedGrid = numsGrid;
+            }
           }
         }
       }
@@ -742,6 +811,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
           tableGrid: detectedGrid,
           proofBytes: proofBytes,
           sourceImageBytes: rawBytes,
+          initialNumbersOnly: numbersOnlyMode,
         );
       } finally {
         _isOverlayOpen = false;
@@ -1027,6 +1097,82 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     }
   }
 
+  Future<void> _openQuickSheetPicker() async {
+    _isOverlayOpen = true;
+    try {
+      await showMobileBottomSheet<void>(
+        context: context,
+        builder: (ctx) => Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s8,
+            AppTheme.s16,
+            AppTheme.s24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Target Excel File',
+                style: Theme.of(ctx).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 8),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.add_rounded, color: AppTheme.accent),
+                title: const Text('Create New Excel'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  await showCreateNewSheetBottomSheet(context, ref);
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.upload_file_rounded),
+                title: const Text('Upload Excel / CSV File'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  await pickAndUploadExcelWorkbook(
+                    context,
+                    ref,
+                    activateOnCurrentSession: true,
+                  );
+                },
+              ),
+              if (ref.read(workspaceProvider).excelPreview != null)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.visibility_outlined),
+                  title: const Text('View Current Sheet'),
+                  onTap: () async {
+                    final preview = ref.read(workspaceProvider).excelPreview;
+                    Navigator.pop(ctx);
+                    if (preview != null && mounted) {
+                      await showExcelWorkbookPreviewSheet(context, preview);
+                    }
+                  },
+                ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.tune_rounded),
+                title: const Text('Advanced Sheet Setup'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const SetupScreen()),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      );
+    } finally {
+      _isOverlayOpen = false;
+    }
+  }
+
   Future<void> _openScannerToolsSheet() async {
     final l10n = AppLocalizations.of(context);
     final excelSvc = ref.read(excelServiceProvider);
@@ -1055,42 +1201,16 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                   style: Theme.of(ctx).textTheme.titleLarge,
                 ),
                 const SizedBox(height: AppTheme.s8),
-                ListTile(
+                SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.grid_on_rounded),
-                  title: const Text('Scan Mode'),
-                  subtitle: Text(
-                    ref.read(workspaceProvider).activeSession?.mode.label ??
-                        'Table',
-                  ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () async {
-                    Navigator.pop(ctx);
-                    final session = ref.read(workspaceProvider).activeSession;
-                    final selectedMode = await showMobilePickerSheet<ScanMode>(
-                      context: context,
-                      title: 'Select Scan Mode',
-                      headerIcon: Icons.tune_rounded,
-                      selectedValue: session?.mode ?? ScanMode.table,
-                      options: ScanMode.values
-                          .map(
-                            (m) => MobilePickerOption<ScanMode>(
-                              value: m,
-                              label: m.label,
-                              icon: switch (m) {
-                                ScanMode.table => Icons.grid_on_rounded,
-                                ScanMode.document => Icons.article_outlined,
-                                ScanMode.singleValue => Icons.pin_rounded,
-                              },
-                            ),
-                          )
-                          .toList(),
-                    );
-                    if (selectedMode != null && mounted) {
-                      await ref
-                          .read(workspaceProvider.notifier)
-                          .updateActiveMode(selectedMode);
-                    }
+                  secondary: const Icon(Icons.pin_outlined),
+                  title: const Text('Numbers Only Scan'),
+                  subtitle:
+                      const Text('Remove extra spaces, symbols & string text'),
+                  value: _numbersOnlyMode,
+                  onChanged: (v) {
+                    setState(() => _numbersOnlyMode = v);
+                    setSheetState(() {});
                   },
                 ),
                 SwitchListTile(
@@ -1293,73 +1413,75 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                               ),
                             ),
                           ),
-                        Positioned(
-                          left: left,
-                          top: top,
-                          width: width,
-                          height: height,
-                          child: GestureDetector(
-                            onPanUpdate: (details) {
-                              final nextLeft = ((left + details.delta.dx) / w)
-                                  .clamp(0.05, 0.90 - rect.width);
-                              final nextTop = ((top + details.delta.dy) / h)
-                                  .clamp(0.12, 0.80 - rect.height);
-                              ref.read(workspaceProvider.notifier).setSelectedArea(
-                                    rect.copyWith(left: nextLeft, top: nextTop),
-                                  );
-                            },
-                            child: Container(
-                              decoration: BoxDecoration(
-                                color: AppTheme.accent.withValues(alpha: 0.06),
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(
-                                  color: AppTheme.accent,
-                                  width: 2.2,
+                        if (_cameraReady &&
+                            ws.activeSession?.mode == ScanMode.singleValue)
+                          Positioned(
+                            left: left,
+                            top: top,
+                            width: width,
+                            height: height,
+                            child: GestureDetector(
+                              onPanUpdate: (details) {
+                                final nextLeft = ((left + details.delta.dx) / w)
+                                    .clamp(0.05, 0.90 - rect.width);
+                                final nextTop = ((top + details.delta.dy) / h)
+                                    .clamp(0.12, 0.80 - rect.height);
+                                ref.read(workspaceProvider.notifier).setSelectedArea(
+                                      rect.copyWith(left: nextLeft, top: nextTop),
+                                    );
+                              },
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: AppTheme.accent.withValues(alpha: 0.06),
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color: AppTheme.accent,
+                                    width: 2.2,
+                                  ),
                                 ),
-                              ),
-                              child: Stack(
-                                children: [
-                                  Positioned(
-                                    right: 0,
-                                    bottom: 0,
-                                    child: GestureDetector(
-                                      onPanUpdate: (d) {
-                                        final nextW = ((width + d.delta.dx) / w)
-                                            .clamp(0.24, 0.90);
-                                        final nextH = ((height + d.delta.dy) / h)
-                                            .clamp(0.12, 0.70);
-                                        ref
-                                            .read(workspaceProvider.notifier)
-                                            .setSelectedArea(
-                                              rect.copyWith(
-                                                width: nextW,
-                                                height: nextH,
-                                              ),
-                                            );
-                                      },
-                                      child: Container(
-                                        width: 26,
-                                        height: 26,
-                                        decoration: const BoxDecoration(
-                                          color: AppTheme.accent,
-                                          borderRadius: BorderRadius.only(
-                                            topLeft: Radius.circular(8),
-                                            bottomRight: Radius.circular(12),
+                                child: Stack(
+                                  children: [
+                                    Positioned(
+                                      right: 0,
+                                      bottom: 0,
+                                      child: GestureDetector(
+                                        onPanUpdate: (d) {
+                                          final nextW = ((width + d.delta.dx) / w)
+                                              .clamp(0.24, 0.90);
+                                          final nextH = ((height + d.delta.dy) / h)
+                                              .clamp(0.12, 0.70);
+                                          ref
+                                              .read(workspaceProvider.notifier)
+                                              .setSelectedArea(
+                                                rect.copyWith(
+                                                  width: nextW,
+                                                  height: nextH,
+                                                ),
+                                              );
+                                        },
+                                        child: Container(
+                                          width: 26,
+                                          height: 26,
+                                          decoration: const BoxDecoration(
+                                            color: AppTheme.accent,
+                                            borderRadius: BorderRadius.only(
+                                              topLeft: Radius.circular(8),
+                                              bottomRight: Radius.circular(12),
+                                            ),
                                           ),
-                                        ),
-                                        child: const Icon(
-                                          Icons.open_in_full_rounded,
-                                          size: 14,
-                                          color: Colors.white,
+                                          child: const Icon(
+                                            Icons.open_in_full_rounded,
+                                            size: 14,
+                                            color: Colors.white,
+                                          ),
                                         ),
                                       ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
                           ),
-                        ),
                       ],
                     ),
                   );
@@ -1379,13 +1501,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                       alignment: Alignment.centerLeft,
                       child: InkWell(
                         borderRadius: BorderRadius.circular(20),
-                        onTap: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => const SetupScreen(),
-                            ),
-                          );
-                        },
+                        onTap: _openQuickSheetPicker,
                         child: Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 12,
@@ -1548,7 +1664,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             if (_batchQueue.isNotEmpty)
               Positioned(
                 right: 14,
-                bottom: 108,
+                bottom: 148,
                 child: FilledButton.icon(
                   style: FilledButton.styleFrom(
                     backgroundColor: AppTheme.accent,
@@ -1563,7 +1679,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               Positioned(
                 left: 24,
                 right: 24,
-                bottom: 102,
+                bottom: 148,
                 child: Center(
                   child: Container(
                     padding: const EdgeInsets.symmetric(
@@ -1602,35 +1718,98 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                     ),
                   ),
                 ),
-              )
-            else if (!_autoCapture)
-              Positioned(
-                left: 24,
-                right: 24,
-                bottom: 100,
-                child: Center(
+              ),
+
+            // Clean 1-Tap Scan Mode Bar right above camera dock
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: 102,
+              child: Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 5,
-                    ),
+                    padding: const EdgeInsets.all(4),
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.50),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: const Text(
-                      'Align document inside frame & tap Capture',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
+                      color: Colors.black.withValues(alpha: 0.65),
+                      borderRadius: BorderRadius.circular(22),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.14),
                       ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final opt in const [
+                          (
+                            mode: ScanMode.table,
+                            label: 'Table',
+                            icon: Icons.grid_on_rounded,
+                          ),
+                          (
+                            mode: ScanMode.document,
+                            label: 'Form / Text',
+                            icon: Icons.article_outlined,
+                          ),
+                          (
+                            mode: ScanMode.singleValue,
+                            label: 'Single Cell',
+                            icon: Icons.pin_rounded,
+                          ),
+                        ])
+                          GestureDetector(
+                            onTap: _isProcessing
+                                ? null
+                                : () {
+                                    HapticFeedback.selectionClick();
+                                    ref
+                                        .read(workspaceProvider.notifier)
+                                        .updateActiveMode(opt.mode);
+                                  },
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 180),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 11,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: (ws.activeSession?.mode ?? ScanMode.table) ==
+                                        opt.mode
+                                    ? AppTheme.accent
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(18),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    opt.icon,
+                                    size: 14,
+                                    color: Colors.white,
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    opt.label,
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                      fontWeight:
+                                          (ws.activeSession?.mode ?? ScanMode.table) ==
+                                                  opt.mode
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ),
               ),
+            ),
 
             // 4. Clean 3-Button Camera Dock (Gallery • Scan • Test Sample)
             Positioned(
@@ -1803,42 +1982,30 @@ class _OfflinePreviewBackdrop extends StatelessWidget {
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
             color: Colors.white.withValues(alpha: 0.94),
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(18),
           ),
           child: const Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                'SMART EXCEL SCANNER',
-                style: TextStyle(
-                  color: AppTheme.primary,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 12,
-                ),
+              Icon(
+                Icons.document_scanner_rounded,
+                color: AppTheme.accent,
+                size: 38,
               ),
-              SizedBox(height: 12),
+              SizedBox(height: 10),
               Text(
-                'ID: INV-101',
+                'Ready to Scan',
                 style: TextStyle(
                   color: Colors.black87,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 17,
                 ),
               ),
-              SizedBox(height: 16),
+              SizedBox(height: 6),
               Text(
-                'AMOUNT: 1250',
-                style: TextStyle(
-                  color: Colors.black,
-                  fontWeight: FontWeight.w900,
-                  fontSize: 24,
-                ),
-              ),
-              SizedBox(height: 12),
-              Text(
-                'Tap Scan, Gallery, or Test Sample to convert into Sheet',
+                'Tap Gallery to upload any image, or Capture when camera is ready.',
                 textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.black54, fontSize: 11),
+                style: TextStyle(color: Colors.black54, fontSize: 12.5),
               ),
             ],
           ),

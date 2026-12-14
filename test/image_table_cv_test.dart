@@ -34,6 +34,7 @@ void main() {
 
     expect(processed.enhancedBytes, isNotEmpty);
     expect(processed.croppedRegionBytes, isNotEmpty);
+    expect(processed.bestOcrBytes, isNotEmpty);
     expect(processed.quality.wasAutoEnhanced, isTrue);
     expect(processed.quality.brightnessScore, lessThan(0.55));
   });

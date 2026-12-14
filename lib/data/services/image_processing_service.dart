@@ -30,15 +30,22 @@ class ImageQualityReport {
 class ProcessedScanImage {
   final Uint8List enhancedBytes;
   final Uint8List croppedRegionBytes;
+  final Uint8List? ocrPaperBytes;
   final NormalizedRect detectedDocumentBounds;
   final ImageQualityReport quality;
 
   const ProcessedScanImage({
     required this.enhancedBytes,
     required this.croppedRegionBytes,
+    this.ocrPaperBytes,
     required this.detectedDocumentBounds,
     required this.quality,
   });
+
+  Uint8List get bestOcrBytes =>
+      (ocrPaperBytes != null && ocrPaperBytes!.isNotEmpty)
+          ? ocrPaperBytes!
+          : croppedRegionBytes;
 }
 
 /// Isolate-backed computer vision & photo-quality pipeline:
@@ -161,12 +168,17 @@ class ImageProcessingService {
       height: cropH,
     );
 
+    final ocrNormalized = _normalizePaperForOcr(cropped);
+
     final enhancedJpg = Uint8List.fromList(img.encodeJpg(working, quality: 92));
     final croppedJpg = Uint8List.fromList(img.encodeJpg(cropped, quality: 94));
+    final ocrPaperJpg =
+        Uint8List.fromList(img.encodeJpg(ocrNormalized, quality: 94));
 
     return ProcessedScanImage(
       enhancedBytes: enhancedJpg,
       croppedRegionBytes: croppedJpg,
+      ocrPaperBytes: ocrPaperJpg,
       detectedDocumentBounds: docBounds,
       quality: ImageQualityReport(
         sharpnessScore: sharpness,
@@ -175,6 +187,73 @@ class ImageProcessingService {
         wasAutoEnhanced: enhanced,
       ),
     );
+  }
+
+  /// Normalizes uneven shadows and faint pen ink into crisp white-paper
+  /// grayscale without breaking thin digit loops (`8`, `9`, `4`, `1`).
+  static img.Image _normalizePaperForOcr(img.Image src) {
+    final w = src.width;
+    final h = src.height;
+    if (w < 16 || h < 16) return src;
+
+    const targetGrid = 18;
+    final gxCount = math.min(targetGrid, math.max(2, w ~/ 16));
+    final gyCount = math.min(targetGrid, math.max(2, h ~/ 16));
+    final bgGrid = List<double>.filled(gxCount * gyCount, 255.0);
+
+    for (var gy = 0; gy < gyCount; gy++) {
+      final y0 = (gy * h) ~/ gyCount;
+      final y1 = ((gy + 1) * h) ~/ gyCount;
+      final stepY = math.max(1, (y1 - y0) ~/ 6);
+      for (var gx = 0; gx < gxCount; gx++) {
+        final x0 = (gx * w) ~/ gxCount;
+        final x1 = ((gx + 1) * w) ~/ gxCount;
+        final stepX = math.max(1, (x1 - x0) ~/ 6);
+        final samples = <double>[];
+        for (var y = y0; y < y1; y += stepY) {
+          for (var x = x0; x < x1; x += stepX) {
+            final p = src.getPixel(x, y);
+            samples.add(0.299 * p.r + 0.587 * p.g + 0.114 * p.b);
+          }
+        }
+        if (samples.isEmpty) continue;
+        samples.sort();
+        // 88th percentile represents clean local paper brightness even with dense writing.
+        final pIdx = ((samples.length - 1) * 0.88).round();
+        bgGrid[gy * gxCount + gx] = math.max(52.0, samples[pIdx]);
+      }
+    }
+
+    final out = img.Image(width: w, height: h);
+    for (var y = 0; y < h; y++) {
+      final fy = ((y + 0.5) * gyCount / h - 0.5).clamp(0.0, gyCount - 1.0);
+      final gy0 = fy.floor();
+      final gy1 = math.min(gyCount - 1, gy0 + 1);
+      final ty = fy - gy0;
+      for (var x = 0; x < w; x++) {
+        final fx = ((x + 0.5) * gxCount / w - 0.5).clamp(0.0, gxCount - 1.0);
+        final gx0 = fx.floor();
+        final gx1 = math.min(gxCount - 1, gx0 + 1);
+        final tx = fx - gx0;
+
+        final b00 = bgGrid[gy0 * gxCount + gx0];
+        final b10 = bgGrid[gy0 * gxCount + gx1];
+        final b01 = bgGrid[gy1 * gxCount + gx0];
+        final b11 = bgGrid[gy1 * gxCount + gx1];
+        final top = b00 + (b10 - b00) * tx;
+        final bot = b01 + (b11 - b01) * tx;
+        final bg = top + (bot - top) * ty;
+
+        final px = src.getPixel(x, y);
+        final luma = 0.299 * px.r + 0.587 * px.g + 0.114 * px.b;
+        final ratio = (luma / bg).clamp(0.0, 1.0);
+        final val = ratio >= 0.87
+            ? 255
+            : (((ratio - 0.24) / 0.63) * 255.0).round().clamp(0, 255);
+        out.setPixelRgb(x, y, val, val, val);
+      }
+    }
+    return out;
   }
 
   /// Generates a clean synthetic document sample PNG in memory for offline/emulator testing.
