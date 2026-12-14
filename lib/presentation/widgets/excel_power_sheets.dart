@@ -815,6 +815,299 @@ Future<ExcelWorkbookPreview?> showPivotInsightsSheet(
   );
 }
 
+const String _xlsxMimeType =
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+/// Flushes latest edits & [formatting] to disk and dispatches a fresh `.xlsx`
+/// share copy with explicit MIME type so Android/WhatsApp never sends stale data.
+Future<void> dispatchExcelXlsxShare({
+  required BuildContext context,
+  required WidgetRef ref,
+  required ExcelWorkbookPreview preview,
+  ExcelFormattingOptions? formatting,
+}) async {
+  final latestPreview = ref.read(workspaceProvider).excelPreview;
+  final active = (latestPreview != null &&
+          latestPreview.filePath == preview.filePath)
+      ? latestPreview
+      : preview;
+  final excelSvc = ref.read(excelServiceProvider);
+  final sharePath = await excelSvc.prepareFreshShareCopy(
+    filePath: active.filePath,
+    sheetName: active.activeSheet,
+    formatting: formatting ?? ref.read(appSettingsProvider).excelFormatting,
+  );
+  final fileName = p.basename(sharePath);
+  await SharePlus.instance.share(
+    ShareParams(
+      files: [
+        XFile(
+          sharePath,
+          mimeType: _xlsxMimeType,
+          name: fileName,
+        ),
+      ],
+      subject: fileName,
+      text: '$fileName (${active.activeSheet})',
+    ),
+  );
+}
+
+/// Clean Share `.xlsx` sheet allowing quick Font & Font Size customization before
+/// exporting a brand-new flushed copy (eliminating stale/cached Android shares).
+Future<ExcelWorkbookPreview?> shareExcelWorkbookSheet(
+  BuildContext context,
+  WidgetRef ref, {
+  required ExcelWorkbookPreview preview,
+}) {
+  var draft = ref.read(appSettingsProvider).excelFormatting;
+  var busy = false;
+
+  return showMobileBottomSheet<ExcelWorkbookPreview?>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setS) {
+        final scheme = Theme.of(ctx).colorScheme;
+        return ConstrainedBox(
+          constraints:
+              BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.82),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(
+              AppTheme.s16,
+              AppTheme.s8,
+              AppTheme.s16,
+              AppTheme.s24,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.share_rounded, color: AppTheme.accent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Share Excel (.xlsx)',
+                            style: Theme.of(ctx).textTheme.titleLarge,
+                          ),
+                          Text(
+                            '${preview.fileName} • ${preview.activeSheet} (${preview.totalDataRows} rows)',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(ctx).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: busy ? null : () => Navigator.pop(ctx),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Font Family',
+                  style: Theme.of(ctx).textTheme.titleSmall,
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: ExcelFormattingOptions.fontPresets
+                      .map(
+                        (f) => ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(
+                            f,
+                            style: TextStyle(
+                              fontFamily: (f == 'Times New Roman' ||
+                                      f == 'Cambria' ||
+                                      f == 'Georgia')
+                                  ? 'serif'
+                                  : null,
+                            ),
+                          ),
+                          selected: draft.fontFamily == f,
+                          onSelected: busy
+                              ? null
+                              : (_) => setS(
+                                    () => draft = draft.copyWith(fontFamily: f),
+                                  ),
+                        ),
+                      )
+                      .toList(),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Font Size (adjust as needed)',
+                  style: Theme.of(ctx).textTheme.titleSmall,
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final sz in ExcelFormattingOptions.fontSizePresets)
+                      ChoiceChip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text('$sz'),
+                        selected: draft.dataFontSize == sz,
+                        onSelected: busy
+                            ? null
+                            : (_) => setS(
+                                  () => draft = draft.copyWith(
+                                    dataFontSize: sz,
+                                    headerFontSize: sz,
+                                  ),
+                                ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: scheme.outlineVariant),
+                  ),
+                  child: Row(
+                    children: [
+                      for (final isWhiteOpt in const [false, true]) ...[
+                        if (isWhiteOpt) const SizedBox(width: 4),
+                        Expanded(
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: busy
+                                ? null
+                                : () => setS(() {
+                                      draft = isWhiteOpt
+                                          ? ExcelFormattingOptions.normalWhite(
+                                              fontFamily: draft.fontFamily,
+                                              headerFontSize:
+                                                  draft.headerFontSize,
+                                              dataFontSize: draft.dataFontSize,
+                                            )
+                                          : draft.copyWith(
+                                              plainWhite: false,
+                                              headerBgHex:
+                                                  draft.headerBgHex == '#FFFFFF'
+                                                      ? '#1D4ED8'
+                                                      : draft.headerBgHex,
+                                              headerTextHex:
+                                                  draft.headerBgHex == '#FFFFFF'
+                                                      ? '#FFFFFF'
+                                                      : draft.headerTextHex,
+                                            );
+                                    }),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 160),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 9,
+                              ),
+                              decoration: BoxDecoration(
+                                color: draft.plainWhite == isWhiteOpt
+                                    ? scheme.primaryContainer
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Center(
+                                child: Text(
+                                  isWhiteOpt
+                                      ? 'Normal White'
+                                      : 'Colored Header',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: draft.plainWhite == isWhiteOpt
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    color: draft.plainWhite == isWhiteOpt
+                                        ? scheme.onPrimaryContainer
+                                        : scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppTheme.accent,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                    ),
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            setS(() => busy = true);
+                            try {
+                              final updated = await ref
+                                  .read(workspaceProvider.notifier)
+                                  .updateExcelFormatting(
+                                    draft,
+                                    applyToActiveWorkbook: true,
+                                  );
+                              final target = updated ?? preview;
+                              if (ctx.mounted) {
+                                await dispatchExcelXlsxShare(
+                                  context: ctx,
+                                  ref: ref,
+                                  preview: target,
+                                  formatting: draft,
+                                );
+                              }
+                              if (ctx.mounted) {
+                                Navigator.pop(ctx, target);
+                              }
+                            } catch (e) {
+                              setS(() => busy = false);
+                              if (ctx.mounted) {
+                                ScaffoldMessenger.of(ctx).showSnackBar(
+                                  SnackBar(
+                                    backgroundColor: AppTheme.danger,
+                                    content: Text('Share failed: $e'),
+                                  ),
+                                );
+                              }
+                            }
+                          },
+                    icon: busy
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.share_rounded),
+                    label: Text(busy ? 'Preparing .xlsx...' : 'Share .xlsx Now'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
 // -----------------------------------------------------------------------------
 // #7 Voice-to-Row ("Speak & Add to Excel") Sheet
 // -----------------------------------------------------------------------------
@@ -1078,18 +1371,44 @@ Future<void> showExportFilteredSheet(
             title: Text(isSubset ? 'Share Filtered .xlsx' : 'Share .xlsx Workbook'),
             onTap: () async {
               Navigator.pop(ctx);
-              final targetPath = isSubset
-                  ? await autoSvc.exportFilteredRowsWorkbook(
-                      preview: preview,
-                      rows: rowsToExport,
-                    )
-                  : preview.filePath;
-              await SharePlus.instance.share(
-                ShareParams(
-                  files: [XFile(targetPath)],
-                  text: '${preview.fileName} (${preview.activeSheet})',
-                ),
-              );
+              try {
+                final targetPath = isSubset
+                    ? await autoSvc.exportFilteredRowsWorkbook(
+                        preview: preview,
+                        rows: rowsToExport,
+                      )
+                    : preview.filePath;
+                final sharePath =
+                    await ref.read(excelServiceProvider).prepareFreshShareCopy(
+                          filePath: targetPath,
+                          sheetName: preview.activeSheet,
+                          formatting:
+                              ref.read(appSettingsProvider).excelFormatting,
+                        );
+                final fileName = p.basename(sharePath);
+                await SharePlus.instance.share(
+                  ShareParams(
+                    files: [
+                      XFile(
+                        sharePath,
+                        mimeType: _xlsxMimeType,
+                        name: fileName,
+                      ),
+                    ],
+                    subject: fileName,
+                    text: '$fileName (${preview.activeSheet})',
+                  ),
+                );
+              } catch (e) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      backgroundColor: AppTheme.danger,
+                      content: Text('Could not share .xlsx: $e'),
+                    ),
+                  );
+                }
+              }
             },
           ),
           ListTile(
@@ -2351,7 +2670,7 @@ Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
                       style: Theme.of(ctx).textTheme.titleSmall,
                     ),
                     const SizedBox(width: 2),
-                    for (final sz in const [10, 11, 12, 14])
+                    for (final sz in ExcelFormattingOptions.fontSizePresets)
                       ChoiceChip(
                         visualDensity: VisualDensity.compact,
                         label: Text('$sz'),

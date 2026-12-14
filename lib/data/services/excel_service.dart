@@ -130,6 +130,8 @@ class ExcelFormattingOptions {
     'Verdana',
   ];
 
+  static const List<int> fontSizePresets = [9, 10, 11, 12, 14, 16, 18];
+
   final String fontFamily;
   final String headerBgHex;
   final String headerTextHex;
@@ -1488,6 +1490,73 @@ class ExcelService {
       if (match) return true;
     }
     return false;
+  }
+
+  /// Re-applies [formatting] (font, header color, or plain white) to [filePath],
+  /// writes the flushed bytes back to disk, and saves a clean copy inside a
+  /// unique temporary folder so Android/WhatsApp Share never serves a stale
+  /// cached version after edits.
+  Future<String> prepareFreshShareCopy({
+    required String filePath,
+    required String sheetName,
+    ExcelFormattingOptions? formatting,
+    Directory? shareBaseDir,
+  }) async {
+    final sourceFile = File(filePath);
+    if (!await sourceFile.exists()) {
+      throw FileSystemException('Workbook file not found', filePath);
+    }
+    final activeFmt = formatting ?? defaultFormatting;
+    defaultFormatting = activeFmt;
+
+    final workbook = Excel.decodeBytes(await sourceFile.readAsBytes());
+    final resolvedSheet = workbook.tables.containsKey(sheetName)
+        ? sheetName
+        : (workbook.tables.keys.isNotEmpty
+            ? workbook.tables.keys.first
+            : sheetName);
+    final rowsAsText = workbook[resolvedSheet]
+        .rows
+        .map((r) => r.map((c) => _cellToString(c?.value)).toList())
+        .toList();
+    final headerIdx = rowsAsText.isEmpty ? 0 : _detectHeaderRowIndex(rowsAsText);
+    final outBytes = _saveStyledWorkbook(
+      workbook,
+      targetSheetName: resolvedSheet,
+      targetHeaderRowIdx: headerIdx,
+      formatting: activeFmt,
+    );
+    if (outBytes != null) {
+      await sourceFile.writeAsBytes(outBytes, flush: true);
+    }
+
+    final baseDir = shareBaseDir ?? await getTemporaryDirectory();
+    try {
+      await for (final entity in baseDir.list()) {
+        if (entity is Directory &&
+            p.basename(entity.path).startsWith('smart_share_')) {
+          await entity.delete(recursive: true);
+        }
+      }
+    } catch (_) {}
+
+    final uniqueDir = Directory(
+      p.join(
+        baseDir.path,
+        'smart_share_${DateTime.now().microsecondsSinceEpoch}',
+      ),
+    );
+    if (!await uniqueDir.exists()) {
+      await uniqueDir.create(recursive: true);
+    }
+    var safeName = p.basename(filePath);
+    if (!safeName.toLowerCase().endsWith('.xlsx')) {
+      safeName = '${p.basenameWithoutExtension(filePath)}.xlsx';
+    }
+    final sharePath = p.join(uniqueDir.path, safeName);
+    final freshBytes = outBytes ?? await sourceFile.readAsBytes();
+    await File(sharePath).writeAsBytes(freshBytes, flush: true);
+    return sharePath;
   }
 
   /// Re-applies [formatting] (font, header color, or plain white) to [filePath]
