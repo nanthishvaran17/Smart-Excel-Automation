@@ -296,4 +296,56 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'FilesScreen proof popup aligns long multi-column entry cleanly without crushing rowKey on 360x640',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      final longResult = ScanResult(
+        id: 'LONG-1',
+        sessionId: 'S1',
+        rowKey: '23CI001 QS',
+        rowLabel: 'Student Roster',
+        rawOcrText: '0 QS | Showing all 563 students | AB | AS | AS',
+        confirmedValue:
+            '0 QS | • Showing all 563 students | AB | AS | AS | AADITHI S | 133',
+        valueType: ColumnValueType.text,
+        digitConfidences: const [DigitConfidence(character: '0', confidence: 0.92)],
+        overallConfidence: 0.92,
+        croppedImagePath: '',
+        excelRowIndex: 3,
+        targetColumn: 'C',
+        scannedAt: DateTime(2026, 12, 14, 6, 45),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageRepositoryProvider
+                .overrideWithValue(_FakeStorageRepo([longResult])),
+          ],
+          child: const SmartMarkScanApp(homeOverride: FilesScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('23CI001 QS • Student Roster'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('23CI001 QS'), findsOneWidget);
+      expect(
+        tester.getSize(find.text('23CI001 QS')).width,
+        greaterThan(150),
+      );
+      expect(
+        find.textContaining('Showing all 563 students'),
+        findsWidgets,
+      );
+      expect(find.text('Close'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
