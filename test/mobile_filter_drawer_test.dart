@@ -348,4 +348,29 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'FilesScreen initialTab=1 opens Workbooks with quick actions cleanly at 360x640',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageRepositoryProvider.overrideWithValue(_FakeStorageRepo(const [])),
+          ],
+          child: const SmartMarkScanApp(homeOverride: FilesScreen(initialTab: 1)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('New'), findsOneWidget);
+      expect(find.text('Upload'), findsOneWidget);
+      expect(find.text('Google'), findsOneWidget);
+      expect(find.textContaining('Saved Sheets ('), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

@@ -6,6 +6,7 @@ import 'package:encrypt/encrypt.dart' as enc;
 import 'package:excel/excel.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:smart_mark_scan/data/datasources/local_database.dart';
 import 'package:smart_mark_scan/data/repositories/local_storage_repository.dart';
@@ -837,6 +838,95 @@ void main() {
       ['A2', 'Printer Ink', '1', '840'],
       ['A3', 'Paper', '3', '600'],
     ]);
+  });
+
+  test('Dark-blue marksheet inversion, tight column separation, and sparse column alignment stay accurate', () async {
+    // 1. Dark-blue 452x500 image with white grid borders spanning 42% of height & dense 12 rows
+    final blueReport = img.Image(width: 452, height: 500);
+    img.fill(blueReport, color: img.ColorRgb8(20, 62, 118));
+    // Draw 13 horizontal table lines across 40% height (~16px row spacing)
+    for (var r = 0; r <= 12; r++) {
+      final y = 95 + r * 17;
+      img.drawLine(
+        blueReport,
+        x1: 30,
+        y1: y,
+        x2: 416,
+        y2: y,
+        color: img.ColorRgb8(245, 245, 245),
+        thickness: 2,
+      );
+    }
+    // Draw 6 vertical column borders (including narrow Grade column)
+    for (final x in [30, 106, 182, 272, 316, 416]) {
+      img.drawLine(
+        blueReport,
+        x1: x,
+        y1: 95,
+        x2: x,
+        y2: 299,
+        color: img.ColorRgb8(245, 245, 245),
+        thickness: 2,
+      );
+    }
+    final blueBytes = Uint8List.fromList(img.encodeJpg(blueReport, quality: 92));
+
+    final imgProc = ImageProcessingService(AuthSecurityService());
+    final processed = await imgProc.processForOcr(
+      sourceBytes: blueBytes,
+      selectedArea: const NormalizedRect(left: 0, top: 0, width: 1, height: 1),
+      fastMode: false,
+    );
+    final normalizedImg = img.decodeImage(processed.bestOcrBytes)!;
+    expect(normalizedImg.width, greaterThanOrEqualTo(900));
+    final corner = normalizedImg.getPixel(10, 10);
+    final cornerLuma = 0.299 * corner.r + 0.587 * corner.g + 0.114 * corner.b;
+    expect(cornerLuma, greaterThan(220.0));
+
+    final detector = TableDetectorService();
+    final detectedBorders = await detector.detectTableGrid(processed.bestOcrBytes);
+    expect(detectedBorders.colCount, greaterThanOrEqualTo(5));
+    expect(detectedBorders.rowCount, greaterThanOrEqualTo(10));
+
+    // 2. Tight header spacing (`Total Marks` | `Marks Obtained` | `Grade`) & missing middle cells
+    // must NOT merge headers or shift `Very Good` left into Col C.
+    const marksheetElems = [
+      // Tightly spaced 5-col table headers
+      OcrPositionedElement(text: 'Subjects', left: 0.09, top: 0.20, right: 0.20, bottom: 0.222),
+      OcrPositionedElement(text: 'Total', left: 0.25, top: 0.20, right: 0.31, bottom: 0.222),
+      OcrPositionedElement(text: 'Marks', left: 0.316, top: 0.20, right: 0.39, bottom: 0.222),
+      OcrPositionedElement(text: 'Marks', left: 0.415, top: 0.20, right: 0.49, bottom: 0.222),
+      OcrPositionedElement(text: 'Obtained', left: 0.496, top: 0.20, right: 0.59, bottom: 0.222),
+      OcrPositionedElement(text: 'Grade', left: 0.615, top: 0.20, right: 0.685, bottom: 0.222),
+      OcrPositionedElement(text: 'Remarks', left: 0.75, top: 0.20, right: 0.86, bottom: 0.222),
+      // Row 1 (full 5 cols)
+      OcrPositionedElement(text: 'Sub-1', left: 0.11, top: 0.24, right: 0.18, bottom: 0.262),
+      OcrPositionedElement(text: '100', left: 0.30, top: 0.24, right: 0.35, bottom: 0.262),
+      OcrPositionedElement(text: '80', left: 0.48, top: 0.24, right: 0.52, bottom: 0.262),
+      OcrPositionedElement(text: 'A', left: 0.64, top: 0.24, right: 0.66, bottom: 0.262),
+      OcrPositionedElement(text: 'Very', left: 0.71, top: 0.24, right: 0.76, bottom: 0.262),
+      OcrPositionedElement(text: 'Good', left: 0.766, top: 0.24, right: 0.83, bottom: 0.262),
+      // Row 2 (suppose 80 & A were blank — `Very Good` must remain in Col 4, NOT Col 2)
+      OcrPositionedElement(text: 'Sub-2', left: 0.11, top: 0.28, right: 0.18, bottom: 0.302),
+      OcrPositionedElement(text: '100', left: 0.30, top: 0.28, right: 0.35, bottom: 0.302),
+      OcrPositionedElement(text: 'Very', left: 0.71, top: 0.28, right: 0.76, bottom: 0.302),
+      OcrPositionedElement(text: 'Good', left: 0.766, top: 0.28, right: 0.83, bottom: 0.302),
+    ];
+
+    final parsed = TableDetectorService.buildGridFromOcrElements(
+      rowDividers: const [],
+      colDividers: const [],
+      hasDetectedRowLines: false,
+      hasDetectedColLines: false,
+      ocrElements: marksheetElems,
+    );
+    expect(
+      parsed.detectedHeaders,
+      ['Subjects', 'Total Marks', 'Marks Obtained', 'Grade', 'Remarks'],
+    );
+    expect(parsed.cells[0], ['Sub-1', '100', '80', 'A', 'Very Good']);
+    expect(parsed.cells[1], ['Sub-2', '100', '', '', 'Very Good']);
+    expect(TableDetectorService.isCoherentTableGrid(parsed), isTrue);
   });
 }
 

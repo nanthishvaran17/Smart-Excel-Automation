@@ -244,7 +244,9 @@ List<ScanSession> applySessionsFilter(
 }
 
 class FilesScreen extends ConsumerStatefulWidget {
-  const FilesScreen({super.key});
+  final int initialTab;
+
+  const FilesScreen({super.key, this.initialTab = 0});
 
   @override
   ConsumerState<FilesScreen> createState() => _FilesScreenState();
@@ -253,7 +255,7 @@ class FilesScreen extends ConsumerStatefulWidget {
 class _FilesScreenState extends ConsumerState<FilesScreen> {
   final _searchCtrl = TextEditingController();
   String _query = '';
-  int _tabIndex = 0; // 0 = Scanned Entries, 1 = Sheets & Drive
+  late int _tabIndex = widget.initialTab.clamp(0, 1); // 0 = Scanned Entries, 1 = Workbooks
   EntriesFilterState _entriesFilter = EntriesFilterState.empty;
   SessionsFilterState _sessionsFilter = SessionsFilterState.empty;
   int _reloadTick = 0;
@@ -807,15 +809,6 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                     showSelectedIcon: false,
                     segments: [
                       ButtonSegment(
-                        value: 0,
-                        label: Text(
-                          l10n.t('entries_tab'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        icon: const Icon(Icons.image_search_rounded),
-                      ),
-                      ButtonSegment(
                         value: 1,
                         label: Text(
                           l10n.t('workbooks_tab'),
@@ -823,6 +816,15 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                           overflow: TextOverflow.ellipsis,
                         ),
                         icon: const Icon(Icons.table_chart_outlined),
+                      ),
+                      ButtonSegment(
+                        value: 0,
+                        label: Text(
+                          l10n.t('entries_tab'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        icon: const Icon(Icons.receipt_long_outlined),
                       ),
                     ],
                     selected: {_tabIndex},
@@ -988,7 +990,27 @@ class _DrawerSectionLabel extends StatelessWidget {
   }
 }
 
-class _ScannedEntriesList extends ConsumerWidget {
+class _ProofImageCache {
+  static final Map<String, Uint8List?> _cache = {};
+
+  static Future<Uint8List?> load(
+    String path,
+    Future<Uint8List?> Function(String path) loader,
+  ) async {
+    if (path.isEmpty) return null;
+    if (_cache.containsKey(path)) return _cache[path];
+    final bytes = await loader(path);
+    if (_cache.length >= 80) {
+      _cache.remove(_cache.keys.first);
+    }
+    _cache[path] = bytes;
+    return bytes;
+  }
+
+  static Uint8List? peek(String path) => _cache[path];
+}
+
+class _ScannedEntriesList extends ConsumerStatefulWidget {
   final String query;
   final EntriesFilterState filter;
   final int reloadTick;
@@ -1004,13 +1026,74 @@ class _ScannedEntriesList extends ConsumerWidget {
   });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final storage = ref.watch(storageRepositoryProvider);
+  ConsumerState<_ScannedEntriesList> createState() =>
+      _ScannedEntriesListState();
+}
+
+class _ScannedEntriesListState extends ConsumerState<_ScannedEntriesList> {
+  Future<List<ScanResult>>? _resultsFuture;
+  String? _lastQuery;
+  int? _lastReloadTick;
+  int? _lastActiveLen;
+  int? _lastSessionLen;
+
+  void _ensureFuture(ScanWorkspaceState ws) {
+    final activeLen = ws.activeSessionResults.length;
+    final sessionLen = ws.sessions.length;
+    if (_resultsFuture == null ||
+        _lastQuery != widget.query ||
+        _lastReloadTick != widget.reloadTick ||
+        _lastActiveLen != activeLen ||
+        _lastSessionLen != sessionLen) {
+      _lastQuery = widget.query;
+      _lastReloadTick = widget.reloadTick;
+      _lastActiveLen = activeLen;
+      _lastSessionLen = sessionLen;
+      _resultsFuture =
+          ref.read(storageRepositoryProvider).searchResults(widget.query);
+    }
+  }
+
+  Future<bool> _confirmDeleteEntry(
+    BuildContext context,
+    ScanResult result,
+  ) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Remove Scanned Entry?'),
+        content: Text(
+          'Remove "${result.rowKey}" (${result.confirmedValue.isEmpty ? 'empty' : result.confirmedValue}) from scanned history?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final ws = ref.watch(workspaceProvider);
+    final scheme = Theme.of(context).colorScheme;
+    final l10n = AppLocalizations.of(context);
+    _ensureFuture(ws);
+
+    final sessionTitles = {
+      for (final s in ws.sessions) s.id: s.title,
+    };
 
     return FutureBuilder<List<ScanResult>>(
-      key: ValueKey('results_${query}_${ws.activeSessionResults.length}_$reloadTick'),
-      future: storage.searchResults(query),
+      future: _resultsFuture,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return EmptyStateView(
@@ -1018,7 +1101,10 @@ class _ScannedEntriesList extends ConsumerWidget {
             title: 'Could Not Load Entries',
             subtitle: '${snapshot.error}',
             action: FilledButton.tonalIcon(
-              onPressed: onMutated,
+              onPressed: () {
+                _lastReloadTick = null;
+                widget.onMutated();
+              },
               icon: const Icon(Icons.refresh_rounded),
               label: const Text('Retry'),
             ),
@@ -1028,13 +1114,13 @@ class _ScannedEntriesList extends ConsumerWidget {
           return const Center(child: CircularProgressIndicator());
         }
         final rawResults = snapshot.data!;
-        final results = applyEntriesFilter(rawResults, filter);
+        final results = applyEntriesFilter(rawResults, widget.filter);
 
         if (results.isEmpty) {
           return RefreshIndicator(
             onRefresh: () async {
               await ref.read(workspaceProvider.notifier).loadAll();
-              onMutated();
+              widget.onMutated();
             },
             child: ListView(
               children: [
@@ -1043,18 +1129,24 @@ class _ScannedEntriesList extends ConsumerWidget {
                   child: EmptyStateView(
                     icon: Icons.manage_search_rounded,
                     title: rawResults.isEmpty
-                        ? 'No Scanned Entries Yet'
+                        ? l10n.t('no_entries_yet')
                         : 'No Entries Match Filters',
                     subtitle: rawResults.isEmpty
-                        ? 'Scan any table, bill, form, or text to convert it into your sheet.'
+                        ? 'Scan any table, bill, form, or text to log verified entries here.'
                         : 'Adjust or clear your active filters from the filter sheet.',
-                    action: (filter.activeCount > 0 || query.isNotEmpty)
+                    action: (widget.filter.activeCount > 0 ||
+                            widget.query.isNotEmpty)
                         ? FilledButton.tonalIcon(
-                            onPressed: onResetFilters,
+                            onPressed: widget.onResetFilters,
                             icon: const Icon(Icons.filter_alt_off_rounded),
                             label: const Text('Clear Filters'),
                           )
-                        : null,
+                        : FilledButton.tonalIcon(
+                            onPressed: () =>
+                                ref.read(navIndexProvider.notifier).setIndex(1),
+                            icon: const Icon(Icons.document_scanner_outlined),
+                            label: Text(l10n.t('nav_scan')),
+                          ),
                   ),
                 ),
               ],
@@ -1062,22 +1154,98 @@ class _ScannedEntriesList extends ConsumerWidget {
           );
         }
 
+        final reviewCount = results
+            .where((r) => r.hasLowConfidenceDigits || r.overallConfidence < 0.78)
+            .length;
+
         return RefreshIndicator(
           onRefresh: () async {
             await ref.read(workspaceProvider.notifier).loadAll();
-            onMutated();
+            widget.onMutated();
           },
           child: ListView.separated(
             padding: const EdgeInsets.fromLTRB(
               AppTheme.s16,
-              AppTheme.s8,
+              AppTheme.s4,
               AppTheme.s16,
               AppTheme.s24,
             ),
-            itemCount: results.length,
+            itemCount: results.length + 1,
             separatorBuilder: (_, __) => const SizedBox(height: AppTheme.s8),
             itemBuilder: (context, index) {
-              final r = results[index];
+              if (index == 0) {
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: AppTheme.s4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            StatusPill(
+                              label:
+                                  '${results.length} ${results.length == 1 ? 'entry' : 'entries'}',
+                              color: scheme.primary,
+                              icon: Icons.receipt_long_rounded,
+                            ),
+                            if (reviewCount > 0)
+                              StatusPill(
+                                label: '$reviewCount review',
+                                color: AppTheme.danger,
+                                icon: Icons.warning_amber_rounded,
+                              ),
+                          ],
+                        ),
+                      ),
+                      if (ws.excelPreview != null)
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                          ),
+                          onPressed: () => showExcelWorkbookPreviewSheet(
+                            context,
+                            ws.excelPreview!,
+                          ),
+                          icon: const Icon(
+                            Icons.table_chart_rounded,
+                            size: 16,
+                          ),
+                          label: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 130),
+                            child: Text(
+                              ExcelService.cleanDisplayTitle(
+                                ws.excelPreview!.fileName,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                );
+              }
+
+              final r = results[index - 1];
+              final trimmedVal = r.confirmedValue.trim();
+              final isCompactValue = trimmedVal.isNotEmpty &&
+                  trimmedVal.length <= 12 &&
+                  !trimmedVal.contains('|');
+              final formattedLongVal = trimmedVal
+                  .split('|')
+                  .map((e) => e.trim())
+                  .where((e) => e.isNotEmpty)
+                  .join(' • ');
+              final valColor =
+                  r.hasLowConfidenceDigits ? AppTheme.danger : scheme.primary;
+              final sessionTitle = sessionTitles[r.sessionId];
+
               return Dismissible(
                 key: ValueKey(r.id),
                 direction: DismissDirection.endToStart,
@@ -1096,7 +1264,8 @@ class _ScannedEntriesList extends ConsumerWidget {
                     }
                     return false;
                   }
-                  return true;
+                  if (!context.mounted) return false;
+                  return _confirmDeleteEntry(context, r);
                 },
                 background: Container(
                   alignment: Alignment.centerRight,
@@ -1112,7 +1281,7 @@ class _ScannedEntriesList extends ConsumerWidget {
                     await ref
                         .read(workspaceProvider.notifier)
                         .deleteResultAndUndo(r);
-                    onMutated();
+                    widget.onMutated();
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
@@ -1121,7 +1290,7 @@ class _ScannedEntriesList extends ConsumerWidget {
                       );
                     }
                   } catch (e) {
-                    onMutated();
+                    widget.onMutated();
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
@@ -1134,11 +1303,12 @@ class _ScannedEntriesList extends ConsumerWidget {
                 },
                 child: SmartCard(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 12,
+                    horizontal: 12,
+                    vertical: 11,
                   ),
-                  onTap: () => _showProofSheet(context, ref, r),
+                  onTap: () => _showProofSheet(context, ref, r, sessionTitle),
                   child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
                       _ProofThumbnail(path: r.croppedImagePath),
                       const SizedBox(width: 12),
@@ -1154,36 +1324,114 @@ class _ScannedEntriesList extends ConsumerWidget {
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
+                            if (!isCompactValue &&
+                                formattedLongVal.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: scheme.surfaceContainerHighest
+                                      .withValues(alpha: 0.45),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  formattedLongVal,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                        color: scheme.onSurface
+                                            .withValues(alpha: 0.85),
+                                      ),
+                                ),
+                              ),
+                            ],
                             const SizedBox(height: 5),
-                            StatusPill(
-                              label:
-                                  'Col ${r.targetColumn} • ${(r.overallConfidence * 100).round()}%',
-                              color: r.hasLowConfidenceDigits
-                                  ? AppTheme.danger
-                                  : AppTheme.accent,
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (r.hasLowConfidenceDigits)
+                                  StatusPill(
+                                    label:
+                                        'Check • ${(r.overallConfidence * 100).round()}%',
+                                    color: AppTheme.danger,
+                                  )
+                                else
+                                  StatusPill(
+                                    label:
+                                        '${(r.overallConfidence * 100).round()}%',
+                                    color: AppTheme.accent,
+                                    icon: Icons.verified_outlined,
+                                  ),
+                                Text(
+                                  [
+                                    'Col ${r.targetColumn}',
+                                    if (r.excelRowIndex != null)
+                                      'R${r.excelRowIndex}',
+                                    if (sessionTitle != null &&
+                                        sessionTitle.trim().isNotEmpty)
+                                      sessionTitle.trim(),
+                                  ].join(' • '),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                                if (r.isEncryptedProof)
+                                  Icon(
+                                    Icons.lock_outline_rounded,
+                                    size: 13,
+                                    color: scheme.onSurface
+                                        .withValues(alpha: 0.55),
+                                  ),
+                              ],
                             ),
                           ],
                         ),
                       ),
-                      const SizedBox(width: AppTheme.s8),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 108),
-                        child: Text(
-                          r.confirmedValue,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.end,
-                          style: Theme.of(context)
-                              .textTheme
-                              .titleLarge
-                              ?.copyWith(
-                                fontWeight: FontWeight.w800,
-                                color: r.hasLowConfidenceDigits
-                                    ? AppTheme.danger
-                                    : AppTheme.primary,
-                              ),
+                      if (isCompactValue) ...[
+                        const SizedBox(width: 8),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 96),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: valColor.withValues(alpha: 0.11),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              trimmedVal,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.end,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleMedium
+                                  ?.copyWith(
+                                    fontWeight: FontWeight.w800,
+                                    color: valColor,
+                                  ),
+                            ),
+                          ),
                         ),
-                      ),
+                      ] else ...[
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          color: scheme.onSurface.withValues(alpha: 0.4),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -1199,15 +1447,25 @@ class _ScannedEntriesList extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     ScanResult result,
+    String? sessionTitle,
   ) {
     showMobileBottomSheet<void>(
       context: context,
       builder: (ctx) {
         final scheme = Theme.of(ctx).colorScheme;
         final trimmedVal = result.confirmedValue.trim();
-        final isShortVal = trimmedVal.length <= 14;
+        final isShortVal =
+            trimmedVal.length <= 14 && !trimmedVal.contains('|');
+        final pipeParts = trimmedVal.contains('|')
+            ? trimmedVal
+                .split('|')
+                .map((e) => e.trim())
+                .where((e) => e.isNotEmpty)
+                .toList()
+            : const <String>[];
         final valColor =
-            result.hasLowConfidenceDigits ? AppTheme.danger : AppTheme.primary;
+            result.hasLowConfidenceDigits ? AppTheme.danger : scheme.primary;
+        final cachedProof = _ProofImageCache.peek(result.croppedImagePath);
 
         return ConstrainedBox(
           constraints: BoxConstraints(
@@ -1288,29 +1546,67 @@ class _ScannedEntriesList extends ConsumerWidget {
                     width: double.infinity,
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: valColor.withValues(alpha: 0.10),
+                      color: valColor.withValues(alpha: 0.08),
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
-                        color: valColor.withValues(alpha: 0.25),
+                        color: valColor.withValues(alpha: 0.22),
                       ),
                     ),
-                    child: Text(
-                      trimmedVal,
-                      maxLines: 5,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(ctx).textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                            color: valColor,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          trimmedVal,
+                          maxLines: 5,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(ctx).textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: valColor,
+                              ),
+                        ),
+                        if (pipeParts.length > 1) ...[
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (var i = 0; i < pipeParts.length; i++)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: scheme.surface,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: scheme.outlineVariant,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    '${ExcelService.indexToColumnLetter(i)}: ${pipeParts[i]}',
+                                    style: Theme.of(ctx).textTheme.labelSmall,
+                                  ),
+                                ),
+                            ],
                           ),
+                        ],
+                      ],
                     ),
                   ),
                 ],
                 const SizedBox(height: AppTheme.s16),
                 if (result.croppedImagePath.isNotEmpty)
                   FutureBuilder<Uint8List?>(
-                    future: ref
-                        .read(imageProcessingServiceProvider)
-                        .loadProofImage(result.croppedImagePath),
+                    initialData: cachedProof,
+                    future: cachedProof != null
+                        ? null
+                        : _ProofImageCache.load(
+                            result.croppedImagePath,
+                            (p) => ref
+                                .read(imageProcessingServiceProvider)
+                                .loadProofImage(p),
+                          ),
                     builder: (context, snap) {
                       if (snap.hasData && snap.data != null) {
                         return Container(
@@ -1339,9 +1635,11 @@ class _ScannedEntriesList extends ConsumerWidget {
                     },
                   )
                 else
-                  const StatusPill(
-                    label: 'Table Scan Entry',
-                    color: AppTheme.primary,
+                  StatusPill(
+                    label: sessionTitle != null && sessionTitle.isNotEmpty
+                        ? sessionTitle
+                        : 'Table Scan Entry',
+                    color: scheme.primary,
                     icon: Icons.receipt_long_rounded,
                   ),
                 const SizedBox(height: AppTheme.s16),
@@ -1352,7 +1650,7 @@ class _ScannedEntriesList extends ConsumerWidget {
                     StatusPill(
                       label:
                           'Row ${result.excelRowIndex ?? '-'} • Col ${result.targetColumn}',
-                      color: AppTheme.primary,
+                      color: scheme.primary,
                       icon: Icons.table_rows_outlined,
                     ),
                     StatusPill(
@@ -1375,12 +1673,35 @@ class _ScannedEntriesList extends ConsumerWidget {
                   ],
                 ),
                 const SizedBox(height: AppTheme.s16),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.tonal(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('Close'),
-                  ),
+                Row(
+                  children: [
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.danger,
+                        side: BorderSide(
+                          color: AppTheme.danger.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      onPressed: () async {
+                        final ok = await _confirmDeleteEntry(ctx, result);
+                        if (!ok || !ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        await ref
+                            .read(workspaceProvider.notifier)
+                            .deleteResultAndUndo(result);
+                        widget.onMutated();
+                      },
+                      icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                      label: const Text('Remove'),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton.tonal(
+                        onPressed: () => Navigator.pop(ctx),
+                        child: const Text('Close'),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -1391,18 +1712,50 @@ class _ScannedEntriesList extends ConsumerWidget {
   }
 }
 
-class _ProofThumbnail extends ConsumerWidget {
+class _ProofThumbnail extends ConsumerStatefulWidget {
   final String path;
 
   const _ProofThumbnail({required this.path});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_ProofThumbnail> createState() => _ProofThumbnailState();
+}
+
+class _ProofThumbnailState extends ConsumerState<_ProofThumbnail> {
+  Future<Uint8List?>? _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _initFuture();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ProofThumbnail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.path != widget.path) {
+      _initFuture();
+    }
+  }
+
+  void _initFuture() {
+    if (widget.path.isEmpty || _ProofImageCache.peek(widget.path) != null) {
+      _future = null;
+      return;
+    }
+    _future = _ProofImageCache.load(
+      widget.path,
+      (p) => ref.read(imageProcessingServiceProvider).loadProofImage(p),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    if (path.isEmpty) {
+    if (widget.path.isEmpty) {
       return Container(
-        width: 54,
-        height: 54,
+        width: 50,
+        height: 50,
         decoration: BoxDecoration(
           color: scheme.primary.withValues(alpha: 0.1),
           borderRadius: BorderRadius.circular(12),
@@ -1411,31 +1764,65 @@ class _ProofThumbnail extends ConsumerWidget {
       );
     }
 
+    final cached = _ProofImageCache.peek(widget.path);
+    if (cached != null) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: Image.memory(
+          cached,
+          width: 50,
+          height: 50,
+          fit: BoxFit.cover,
+        ),
+      );
+    }
+
     return FutureBuilder<Uint8List?>(
-      future: ref.read(imageProcessingServiceProvider).loadProofImage(path),
+      future: _future,
       builder: (context, snap) {
         if (snap.hasData && snap.data != null) {
           return ClipRRect(
             borderRadius: BorderRadius.circular(12),
             child: Image.memory(
               snap.data!,
-              width: 54,
-              height: 54,
+              width: 50,
+              height: 50,
               fit: BoxFit.cover,
             ),
           );
         }
         return Container(
-          width: 54,
-          height: 54,
+          width: 50,
+          height: 50,
           decoration: BoxDecoration(
             color: scheme.surfaceContainerHighest,
             borderRadius: BorderRadius.circular(12),
           ),
-          child: const Icon(Icons.lock_outline_rounded),
+          child: const Icon(Icons.lock_outline_rounded, size: 20),
         );
       },
     );
+  }
+}
+
+String _formatRelativeSheetTime(DateTime date) {
+  final diff = DateTime.now().difference(date);
+  if (diff.inMinutes < 2) return 'Just now';
+  if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+  if (diff.inHours < 24) return '${diff.inHours}h ago';
+  if (diff.inDays == 1) return 'Yesterday';
+  if (diff.inDays < 7) return '${diff.inDays}d ago';
+  return '${date.day}/${date.month}';
+}
+
+IconData _modeIconForSession(ScanMode mode) {
+  switch (mode) {
+    case ScanMode.table:
+      return Icons.table_chart_rounded;
+    case ScanMode.document:
+      return Icons.description_outlined;
+    case ScanMode.singleValue:
+      return Icons.pin_outlined;
   }
 }
 
@@ -1452,37 +1839,377 @@ class _SheetsAndDriveTab extends ConsumerWidget {
     required this.onResetFilters,
   });
 
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final ws = ref.watch(workspaceProvider);
-    final preview = ws.excelPreview;
-    final googleCfg = ws.googleExcelConfig;
-    final policy = ws.activeSheetPolicy;
-    final scheme = Theme.of(context).colorScheme;
-    final filteredSessions = applySessionsFilter(sessions, filter, query);
-
-    return RefreshIndicator(
-      onRefresh: () => ref.read(workspaceProvider.notifier).loadAll(),
-      child: ListView(
+  Future<void> _showActiveWorkbookMenu(
+    BuildContext context,
+    WidgetRef ref,
+    ExcelWorkbookPreview preview,
+    ScanWorkspaceState ws,
+    dynamic policy,
+  ) async {
+    final action = await showMobileBottomSheet<String>(
+      context: context,
+      builder: (ctx) => Padding(
         padding: const EdgeInsets.fromLTRB(
           AppTheme.s16,
           AppTheme.s8,
           AppTheme.s16,
           AppTheme.s24,
         ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              preview.fileName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(ctx).textTheme.titleLarge,
+            ),
+            const SizedBox(height: AppTheme.s8),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.ios_share_rounded),
+              title: const Text('Share .xlsx Workbook'),
+              onTap: () => Navigator.pop(ctx, 'share'),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(
+                Icons.cloud_upload_outlined,
+                color: AppTheme.accent,
+              ),
+              title: const Text('Convert to Google Sheet (Drive)'),
+              onTap: () => Navigator.pop(ctx, 'gsheet'),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.picture_as_pdf_outlined),
+              title: const Text('Export A4 PDF'),
+              onTap: () => Navigator.pop(ctx, 'pdf'),
+            ),
+            if (ws.activeSession != null)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.table_rows_outlined),
+                title: const Text('Export CSV'),
+                onTap: () => Navigator.pop(ctx, 'csv'),
+              ),
+            if (policy != null)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.admin_panel_settings_outlined),
+                title: const Text('Sheet Access & Ownership'),
+                onTap: () => Navigator.pop(ctx, 'access'),
+              ),
+            const Divider(height: 12),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.content_paste_go_rounded),
+              title: const Text('Paste Text → Excel'),
+              onTap: () => Navigator.pop(ctx, 'paste'),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.compare_arrows_rounded),
+              title: const Text('Compare Two Sheets'),
+              onTap: () => Navigator.pop(ctx, 'compare'),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.call_merge_rounded),
+              title: const Text('Merge / Split Workbooks'),
+              onTap: () => Navigator.pop(ctx, 'merge'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (action == null || !context.mounted) return;
+    if (action == 'pdf') {
+      try {
+        final pdfSvc = ref.read(pdfReportServiceProvider);
+        final brand = ref.read(brandReportConfigProvider);
+        final bytes = await pdfSvc.buildSheetPdf(
+          title: preview.fileName,
+          sheetName: preview.activeSheet,
+          headers: preview.headers,
+          rows: preview.sampleRows,
+          accountEmail: ws.googleAccount?.email,
+          brand: brand,
+        );
+        await pdfSvc.shareOrPrintPdf(
+          bytes: bytes,
+          fileName: '${preview.fileName}.pdf',
+        );
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: AppTheme.danger,
+              content: Text('PDF export failed: $e'),
+            ),
+          );
+        }
+      }
+    } else if (action == 'csv' && ws.activeSession != null) {
+      try {
+        final path = await ref
+            .read(excelServiceProvider)
+            .exportResultsToCsv(
+              sessionTitle: ws.activeSession!.title,
+              results: ws.activeSessionResults,
+            );
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: AppTheme.accent,
+              content: Text('CSV exported to $path'),
+            ),
+          );
+        }
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: AppTheme.danger,
+              content: Text('CSV export failed: $e'),
+            ),
+          );
+        }
+      }
+    } else if (action == 'share') {
+      await shareExcelWorkbookSheet(context, ref, preview: preview);
+    } else if (action == 'gsheet') {
+      try {
+        await ref
+            .read(workspaceProvider.notifier)
+            .syncActiveWorkbookToGoogleDrive(convertToGoogleSheet: true);
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: AppTheme.accent,
+            content: Text('Converted Excel to Google Sheet in Drive!'),
+          ),
+        );
+      } on GoogleAuthException catch (e) {
+        if (!context.mounted) return;
+        if (e.requiresScopeAuthorization) {
+          await showGoogleDrivePickerSheet(context, ref);
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: AppTheme.danger,
+              content: Text(e.message),
+            ),
+          );
+        }
+      } catch (e) {
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.danger,
+            content: Text('$e'),
+          ),
+        );
+      }
+    } else if (action == 'access') {
+      await showSheetAccessDialog(context, ref);
+    } else if (action == 'paste') {
+      final updated = await showPasteTextToExcelSheet(context, ref, preview);
+      if (updated != null && context.mounted) {
+        await showExcelWorkbookPreviewSheet(context, updated);
+      }
+    } else if (action == 'compare') {
+      final updated = await showCompareTwoSheetsSheet(context, ref, preview);
+      if (updated != null && context.mounted) {
+        await showExcelWorkbookPreviewSheet(context, updated);
+      }
+    } else if (action == 'merge') {
+      final updated =
+          await showMergeOrSplitWorkbooksSheet(context, ref, preview);
+      if (updated != null && context.mounted) {
+        await showExcelWorkbookPreviewSheet(context, updated);
+      }
+    }
+  }
+
+  Future<void> _handleSessionAction(
+    BuildContext context,
+    WidgetRef ref,
+    ScanSession session,
+    String action,
+  ) async {
+    if (action == 'open') {
+      await ref.read(workspaceProvider.notifier).selectSession(session);
+      final loaded = ref.read(workspaceProvider).excelPreview;
+      if (loaded != null && context.mounted) {
+        await showExcelWorkbookPreviewSheet(context, loaded);
+      }
+      return;
+    }
+
+    if (action == 'scan') {
+      await ref.read(workspaceProvider.notifier).selectSession(session);
+      ref.read(navIndexProvider.notifier).setIndex(1);
+      return;
+    }
+
+    if (action == 'share') {
+      await ref.read(workspaceProvider.notifier).selectSession(session);
+      final loaded = ref.read(workspaceProvider).excelPreview;
+      if (loaded != null && context.mounted) {
+        await shareExcelWorkbookSheet(context, ref, preview: loaded);
+      } else if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: AppTheme.danger,
+            content: Text('Workbook file not ready to share yet.'),
+          ),
+        );
+      }
+      return;
+    }
+
+    if (action == 'delete') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Delete Sheet?'),
+          content: Text(
+            'Delete "${session.title}" and its saved session history? Your exported files stay untouched.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: AppTheme.danger),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Delete'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+      await ref.read(workspaceProvider.notifier).deleteSession(session.id);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Deleted ${session.title}')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final ws = ref.watch(workspaceProvider);
+    final preview = ws.excelPreview;
+    final googleCfg = ws.googleExcelConfig;
+    final policy = ws.activeSheetPolicy;
+    final filteredSessions = applySessionsFilter(sessions, filter, query);
+    final scheme = Theme.of(context).colorScheme;
+
+    return RefreshIndicator(
+      onRefresh: () => ref.read(workspaceProvider.notifier).loadAll(),
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s4,
+          AppTheme.s16,
+          AppTheme.s24,
+        ),
         children: [
+          // 1. Clean Top Workbook Actions Bar
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 11,
+                    ),
+                  ),
+                  onPressed: () => showCreateNewSheetBottomSheet(context, ref),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('New', maxLines: 1),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 11,
+                    ),
+                  ),
+                  onPressed: () => pickAndUploadExcelWorkbook(
+                    context,
+                    ref,
+                    activateOnCurrentSession: true,
+                  ),
+                  icon: const Icon(Icons.upload_file_rounded, size: 18),
+                  label: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('Upload', maxLines: 1),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 11,
+                    ),
+                  ),
+                  onPressed: () async {
+                    final outcome =
+                        await showGoogleDrivePickerSheet(context, ref);
+                    if (outcome != null && context.mounted) {
+                      await showExcelWorkbookPreviewSheet(
+                        context,
+                        outcome.preview,
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.add_to_drive_rounded, size: 18),
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      ws.googleAccount != null ? 'Drive' : 'Google',
+                      maxLines: 1,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppTheme.s12),
+
+          // 2. Active Workbook Hero Card
           SmartCard(
+            borderColor: preview != null
+                ? AppTheme.accent.withValues(alpha: 0.45)
+                : null,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (preview != null) ...[
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
                       Container(
-                        padding: const EdgeInsets.all(9),
+                        padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: AppTheme.accent.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(10),
+                          color: AppTheme.accent.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(12),
                         ),
                         child: const Icon(
                           Icons.table_chart_rounded,
@@ -1495,15 +2222,45 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              ExcelService.cleanDisplayTitle(preview.fileName),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleMedium,
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    ExcelService.cleanDisplayTitle(
+                                      preview.fileName,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style:
+                                        Theme.of(context).textTheme.titleMedium,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color:
+                                        AppTheme.accent.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: const Text(
+                                    'Active',
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppTheme.accent,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
+                            const SizedBox(height: 2),
                             Text(
                               '${preview.activeSheet} • ${preview.totalDataRows} rows • ${preview.headers.length} cols'
-                              '${googleCfg != null ? ' • Google Synced' : ''}',
+                              '${googleCfg != null ? ' • Synced' : ''}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.bodySmall,
@@ -1514,245 +2271,25 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                       IconButton(
                         tooltip: 'More Options',
                         icon: const Icon(Icons.more_horiz_rounded),
-                        onPressed: () async {
-                          final action = await showMobileBottomSheet<String>(
-                            context: context,
-                            builder: (ctx) => Padding(
-                              padding: const EdgeInsets.fromLTRB(
-                                AppTheme.s16,
-                                AppTheme.s8,
-                                AppTheme.s16,
-                                AppTheme.s24,
-                              ),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    preview.fileName,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: Theme.of(ctx).textTheme.titleLarge,
-                                  ),
-                                  const SizedBox(height: AppTheme.s8),
-                                  ListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    leading: const Icon(Icons.ios_share_rounded),
-                                    title: const Text('Share .xlsx Workbook'),
-                                    onTap: () => Navigator.pop(ctx, 'share'),
-                                  ),
-                                  ListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    leading: const Icon(
-                                      Icons.cloud_upload_outlined,
-                                      color: AppTheme.accent,
-                                    ),
-                                    title: const Text(
-                                      'Convert to Google Sheet (Drive)',
-                                    ),
-                                    onTap: () => Navigator.pop(ctx, 'gsheet'),
-                                  ),
-                                  ListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    leading: const Icon(
-                                      Icons.picture_as_pdf_outlined,
-                                    ),
-                                    title: const Text('Export A4 PDF'),
-                                    onTap: () => Navigator.pop(ctx, 'pdf'),
-                                  ),
-                                  if (ws.activeSession != null)
-                                    ListTile(
-                                      contentPadding: EdgeInsets.zero,
-                                      leading: const Icon(Icons.table_rows_outlined),
-                                      title: const Text('Export CSV'),
-                                      onTap: () => Navigator.pop(ctx, 'csv'),
-                                    ),
-                                  if (policy != null)
-                                    ListTile(
-                                      contentPadding: EdgeInsets.zero,
-                                      leading: const Icon(
-                                        Icons.admin_panel_settings_outlined,
-                                      ),
-                                      title: const Text('Sheet Access & Ownership'),
-                                      onTap: () => Navigator.pop(ctx, 'access'),
-                                    ),
-                                  const Divider(height: 12),
-                                  ListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    leading: const Icon(
-                                      Icons.content_paste_go_rounded,
-                                    ),
-                                    title: const Text('Paste Text → Excel'),
-                                    onTap: () => Navigator.pop(ctx, 'paste'),
-                                  ),
-                                  ListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    leading: const Icon(
-                                      Icons.compare_arrows_rounded,
-                                    ),
-                                    title: const Text('Compare Two Sheets'),
-                                    onTap: () => Navigator.pop(ctx, 'compare'),
-                                  ),
-                                  ListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    leading: const Icon(Icons.call_merge_rounded),
-                                    title: const Text('Merge / Split Workbooks'),
-                                    onTap: () => Navigator.pop(ctx, 'merge'),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                          if (action == null || !context.mounted) return;
-                          if (action == 'pdf') {
-                            try {
-                              final pdfSvc = ref.read(pdfReportServiceProvider);
-                              final brand = ref.read(brandReportConfigProvider);
-                              final bytes = await pdfSvc.buildSheetPdf(
-                                title: preview.fileName,
-                                sheetName: preview.activeSheet,
-                                headers: preview.headers,
-                                rows: preview.sampleRows,
-                                accountEmail: ws.googleAccount?.email,
-                                brand: brand,
-                              );
-                              await pdfSvc.shareOrPrintPdf(
-                                bytes: bytes,
-                                fileName: '${preview.fileName}.pdf',
-                              );
-                            } catch (e) {
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    backgroundColor: AppTheme.danger,
-                                    content: Text('PDF export failed: $e'),
-                                  ),
-                                );
-                              }
-                            }
-                          } else if (action == 'csv' &&
-                              ws.activeSession != null) {
-                            try {
-                              final path = await ref
-                                  .read(excelServiceProvider)
-                                  .exportResultsToCsv(
-                                    sessionTitle: ws.activeSession!.title,
-                                    results: ws.activeSessionResults,
-                                  );
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    backgroundColor: AppTheme.accent,
-                                    content: Text('CSV exported to $path'),
-                                  ),
-                                );
-                              }
-                            } catch (e) {
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    backgroundColor: AppTheme.danger,
-                                    content: Text('CSV export failed: $e'),
-                                  ),
-                                );
-                              }
-                            }
-                          } else if (action == 'share') {
-                            await shareExcelWorkbookSheet(
-                              context,
-                              ref,
-                              preview: preview,
-                            );
-                          } else if (action == 'gsheet') {
-                            try {
-                              await ref
-                                  .read(workspaceProvider.notifier)
-                                  .syncActiveWorkbookToGoogleDrive(
-                                    convertToGoogleSheet: true,
-                                  );
-                              if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  backgroundColor: AppTheme.accent,
-                                  content: Text(
-                                    'Converted Excel to Google Sheet in Drive!',
-                                  ),
-                                ),
-                              );
-                            } on GoogleAuthException catch (e) {
-                              if (!context.mounted) return;
-                              if (e.requiresScopeAuthorization) {
-                                await showGoogleDrivePickerSheet(context, ref);
-                              } else {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    backgroundColor: AppTheme.danger,
-                                    content: Text(e.message),
-                                  ),
-                                );
-                              }
-                            } catch (e) {
-                              if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  backgroundColor: AppTheme.danger,
-                                  content: Text('$e'),
-                                ),
-                              );
-                            }
-                          } else if (action == 'access') {
-                            await showSheetAccessDialog(context, ref);
-                          } else if (action == 'paste') {
-                            final updated = await showPasteTextToExcelSheet(
-                              context,
-                              ref,
-                              preview,
-                            );
-                            if (updated != null && context.mounted) {
-                              await showExcelWorkbookPreviewSheet(
-                                context,
-                                updated,
-                              );
-                            }
-                          } else if (action == 'compare') {
-                            final updated = await showCompareTwoSheetsSheet(
-                              context,
-                              ref,
-                              preview,
-                            );
-                            if (updated != null && context.mounted) {
-                              await showExcelWorkbookPreviewSheet(
-                                context,
-                                updated,
-                              );
-                            }
-                          } else if (action == 'merge') {
-                            final updated =
-                                await showMergeOrSplitWorkbooksSheet(
-                              context,
-                              ref,
-                              preview,
-                            );
-                            if (updated != null && context.mounted) {
-                              await showExcelWorkbookPreviewSheet(
-                                context,
-                                updated,
-                              );
-                            }
-                          }
-                        },
+                        onPressed: () => _showActiveWorkbookMenu(
+                          context,
+                          ref,
+                          preview,
+                          ws,
+                          policy,
+                        ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
                   if (preview.headers.isNotEmpty) ...[
+                    const SizedBox(height: 12),
                     _InlineSheetMiniPreview(
                       preview: preview,
                       onOpenFullEditor: () =>
                           showExcelWorkbookPreviewSheet(context, preview),
                     ),
-                    const SizedBox(height: 10),
                   ],
+                  const SizedBox(height: 12),
                   Row(
                     children: [
                       Expanded(
@@ -1773,6 +2310,22 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                         ),
                       ),
                       const SizedBox(width: 8),
+                      Expanded(
+                        flex: 2,
+                        child: FilledButton.tonalIcon(
+                          onPressed: () =>
+                              ref.read(navIndexProvider.notifier).setIndex(1),
+                          icon: const Icon(
+                            Icons.document_scanner_outlined,
+                            size: 17,
+                          ),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('Scan', maxLines: 1),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
                       IconButton.outlined(
                         tooltip: 'Share .xlsx',
                         onPressed: () => shareExcelWorkbookSheet(
@@ -1784,107 +2337,63 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
                 ] else ...[
-                  Text(
-                    'No Sheet Loaded',
-                    style: Theme.of(context).textTheme.titleMedium,
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: scheme.primary.withValues(alpha: 0.10),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Icon(
+                          Icons.table_view_rounded,
+                          color: scheme.primary,
+                          size: 22,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'No Active Sheet',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Tap New, Upload, or pick a saved sheet below to preview and edit cells.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Create a new sheet, upload an Excel file, or connect Google Drive.',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 12),
                 ],
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.tonalIcon(
-                        style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 10,
-                          ),
-                        ),
-                        onPressed: () =>
-                            showCreateNewSheetBottomSheet(context, ref),
-                        icon: const Icon(Icons.add_rounded, size: 17),
-                        label: const FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text('New', maxLines: 1),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 10,
-                          ),
-                        ),
-                        onPressed: () => pickAndUploadExcelWorkbook(
-                          context,
-                          ref,
-                          activateOnCurrentSession: true,
-                        ),
-                        icon: const Icon(Icons.upload_file_rounded, size: 17),
-                        label: const FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text('Upload', maxLines: 1),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 10,
-                          ),
-                        ),
-                        onPressed: () async {
-                          final outcome =
-                              await showGoogleDrivePickerSheet(context, ref);
-                          if (outcome != null && context.mounted) {
-                            await showExcelWorkbookPreviewSheet(
-                              context,
-                              outcome.preview,
-                            );
-                          }
-                        },
-                        icon: const Icon(Icons.add_to_drive_rounded, size: 17),
-                        label: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            ws.googleAccount != null ? 'Drive' : 'Google',
-                            maxLines: 1,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
               ],
             ),
           ),
+
           const SizedBox(height: AppTheme.s20),
           SectionHeader(
             title: 'Saved Sheets (${filteredSessions.length})',
-            trailing: Text(
-              'Tap any sheet to open',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+            trailing: filteredSessions.isNotEmpty
+                ? Text(
+                    'Tap to open',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  )
+                : null,
           ),
           const SizedBox(height: AppTheme.s8),
           if (filteredSessions.isEmpty)
             EmptyStateView(
               icon: Icons.folder_off_outlined,
-              title: 'No Matching Sheets',
-              subtitle: 'Clear your search or filter options.',
+              title: sessions.isEmpty ? 'No Saved Sheets Yet' : 'No Matching Sheets',
+              subtitle: sessions.isEmpty
+                  ? 'Create a new workbook or scan a table to save your first sheet.'
+                  : 'Clear your search or filter options.',
               action: (filter.activeCount > 0 || query.isNotEmpty)
                   ? FilledButton.tonalIcon(
                       onPressed: onResetFilters,
@@ -1897,37 +2406,31 @@ class _SheetsAndDriveTab extends ConsumerWidget {
             ...filteredSessions.map(
               (s) {
                 final isActive = ws.activeSession?.id == s.id;
+                final accentColor = isActive ? AppTheme.accent : scheme.primary;
+
                 return Padding(
                   padding: const EdgeInsets.only(bottom: AppTheme.s8),
                   child: SmartCard(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
                     borderColor:
                         isActive ? AppTheme.accent.withValues(alpha: 0.65) : null,
                     onTap: () async {
                       HapticFeedback.selectionClick();
-                      await ref.read(workspaceProvider.notifier).selectSession(s);
-                      final loadedPreview =
-                          ref.read(workspaceProvider).excelPreview;
-                      if (loadedPreview != null && context.mounted) {
-                        await showExcelWorkbookPreviewSheet(
-                          context,
-                          loadedPreview,
-                        );
-                      }
+                      await _handleSessionAction(context, ref, s, 'open');
                     },
                     child: Row(
                       children: [
-                        CircleAvatar(
-                          backgroundColor: (isActive
-                                  ? AppTheme.accent
-                                  : AppTheme.primary)
-                              .withValues(alpha: 0.14),
-                          child: Text(
-                            '${s.scannedCount}',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w800,
-                              color:
-                                  isActive ? AppTheme.accent : AppTheme.primary,
-                            ),
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: accentColor.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(
+                            _modeIconForSession(s.mode),
+                            color: accentColor,
+                            size: 21,
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -1971,30 +2474,88 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                                   ],
                                 ],
                               ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '${s.sheetName} • Col ${s.targetColumn} • ${s.scannedCount} scanned',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodySmall,
+                              const SizedBox(height: 3),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      '${s.sheetName} • Col ${s.targetColumn} • ${s.scannedCount} scanned • ${_formatRelativeSheetTime(s.updatedAt)}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style:
+                                          Theme.of(context).textTheme.bodySmall,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Icon(
+                                    s.isSynced
+                                        ? Icons.cloud_done_outlined
+                                        : Icons.offline_pin_outlined,
+                                    size: 14,
+                                    color: s.isSynced
+                                        ? AppTheme.accent
+                                        : scheme.onSurface
+                                            .withValues(alpha: 0.45),
+                                  ),
+                                ],
                               ),
                             ],
                           ),
                         ),
-                        IconButton(
-                          tooltip: 'Scan Into Sheet',
-                          onPressed: () async {
-                            HapticFeedback.selectionClick();
-                            await ref
-                                .read(workspaceProvider.notifier)
-                                .selectSession(s);
-                            ref.read(navIndexProvider.notifier).setIndex(1);
-                          },
+                        PopupMenuButton<String>(
+                          tooltip: 'Sheet Actions',
                           icon: Icon(
-                            Icons.document_scanner_outlined,
-                            color: scheme.primary,
-                            size: 20,
+                            Icons.more_vert_rounded,
+                            color: scheme.onSurface.withValues(alpha: 0.65),
                           ),
+                          onSelected: (action) =>
+                              _handleSessionAction(context, ref, s, action),
+                          itemBuilder: (ctx) => const [
+                            PopupMenuItem(
+                              value: 'open',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.edit_note_rounded),
+                                title: Text('Open Sheet Editor'),
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'scan',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading:
+                                    Icon(Icons.document_scanner_outlined),
+                                title: Text('Scan into Sheet'),
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'share',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.ios_share_rounded),
+                                title: Text('Share .xlsx'),
+                              ),
+                            ),
+                            PopupMenuDivider(),
+                            PopupMenuItem(
+                              value: 'delete',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(
+                                  Icons.delete_outline_rounded,
+                                  color: AppTheme.danger,
+                                ),
+                                title: Text(
+                                  'Delete Sheet',
+                                  style: TextStyle(color: AppTheme.danger),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -2020,9 +2581,10 @@ class _InlineSheetMiniPreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final visibleHeaders = preview.headers.take(6).toList();
+    final visibleHeaders = preview.headers.take(5).toList();
     final visibleRows = preview.sampleRows.take(4).toList();
     final colCount = visibleHeaders.length;
+    final extraCols = preview.headers.length - colCount;
     if (colCount == 0) return const SizedBox.shrink();
 
     return InkWell(
@@ -2031,7 +2593,9 @@ class _InlineSheetMiniPreview extends StatelessWidget {
       child: Container(
         width: double.infinity,
         decoration: BoxDecoration(
-          border: Border.all(color: scheme.outlineVariant),
+          border: Border.all(
+            color: scheme.outlineVariant.withValues(alpha: 0.8),
+          ),
           borderRadius: BorderRadius.circular(12),
           color: scheme.surface,
         ),
@@ -2039,101 +2603,167 @@ class _InlineSheetMiniPreview extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  minWidth: MediaQuery.sizeOf(context).width - 64,
-                ),
-                child: Table(
-                  defaultColumnWidth: const IntrinsicColumnWidth(),
-                  border: TableBorder.symmetric(
-                    inside: BorderSide(
-                      color: scheme.outlineVariant.withValues(alpha: 0.6),
-                      width: 0.7,
+            LayoutBuilder(
+              builder: (context, constraints) {
+                return SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minWidth: constraints.maxWidth,
                     ),
-                  ),
-                  children: [
-                    TableRow(
-                      decoration: BoxDecoration(
-                        color: scheme.primary.withValues(alpha: 0.10),
+                    child: Table(
+                      defaultColumnWidth: const IntrinsicColumnWidth(),
+                      columnWidths: const {
+                        0: FixedColumnWidth(32),
+                      },
+                      border: TableBorder.symmetric(
+                        inside: BorderSide(
+                          color: scheme.outlineVariant.withValues(alpha: 0.55),
+                          width: 0.7,
+                        ),
                       ),
                       children: [
-                        for (var i = 0; i < colCount; i++)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 7,
-                            ),
-                            child: Text(
-                              visibleHeaders[i].trim().isEmpty
-                                  ? 'Col ${ExcelService.indexToColumnLetter(i)}'
-                                  : visibleHeaders[i].trim(),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                                color: scheme.primary,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                    if (visibleRows.isEmpty)
-                      TableRow(
-                        children: [
-                          for (var i = 0; i < colCount; i++)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 8,
-                              ),
-                              child: Text(
-                                i == 0 ? 'No rows yet' : '',
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                            ),
-                        ],
-                      )
-                    else
-                      for (var r = 0; r < visibleRows.length; r++)
                         TableRow(
                           decoration: BoxDecoration(
-                            color: r.isOdd
-                                ? scheme.surfaceContainerHighest
-                                    .withValues(alpha: 0.25)
-                                : scheme.surface,
+                            color: scheme.primary.withValues(alpha: 0.08),
                           ),
                           children: [
-                            for (var c = 0; c < colCount; c++)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 7,
+                              ),
+                              child: Text(
+                                '#',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: scheme.onSurface
+                                      .withValues(alpha: 0.55),
+                                ),
+                              ),
+                            ),
+                            for (var i = 0; i < colCount; i++)
                               Padding(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 10,
                                   vertical: 7,
                                 ),
                                 child: Text(
-                                  c < visibleRows[r].length
-                                      ? visibleRows[r][c]
-                                      : '',
+                                  visibleHeaders[i].trim().isEmpty
+                                      ? ExcelService.indexToColumnLetter(i)
+                                      : visibleHeaders[i].trim(),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.bodySmall,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: scheme.primary,
+                                  ),
                                 ),
                               ),
                           ],
                         ),
-                  ],
-                ),
-              ),
+                        if (visibleRows.isEmpty)
+                          TableRow(
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 8,
+                                ),
+                                child: Text(
+                                  '1',
+                                  textAlign: TextAlign.center,
+                                  style: Theme.of(context).textTheme.labelSmall,
+                                ),
+                              ),
+                              for (var i = 0; i < colCount; i++)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 8,
+                                  ),
+                                  child: Text(
+                                    i == 0 ? 'No rows yet' : '',
+                                    style:
+                                        Theme.of(context).textTheme.bodySmall,
+                                  ),
+                                ),
+                            ],
+                          )
+                        else
+                          for (var r = 0; r < visibleRows.length; r++)
+                            TableRow(
+                              decoration: BoxDecoration(
+                                color: r.isOdd
+                                    ? scheme.surfaceContainerHighest
+                                        .withValues(alpha: 0.22)
+                                    : scheme.surface,
+                              ),
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 7,
+                                  ),
+                                  child: Text(
+                                    '${r + 1}',
+                                    textAlign: TextAlign.center,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelSmall
+                                        ?.copyWith(
+                                          color: scheme.onSurface
+                                              .withValues(alpha: 0.5),
+                                        ),
+                                  ),
+                                ),
+                                for (var c = 0; c < colCount; c++)
+                                  Builder(
+                                    builder: (context) {
+                                      final cellVal = c < visibleRows[r].length
+                                          ? visibleRows[r][c]
+                                          : '';
+                                      final isNumeric = double.tryParse(
+                                            cellVal.replaceAll(',', '').trim(),
+                                          ) !=
+                                          null;
+                                      return Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 7,
+                                        ),
+                                        child: Text(
+                                          cellVal,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          textAlign: isNumeric
+                                              ? TextAlign.end
+                                              : TextAlign.start,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodySmall,
+                                        ),
+                                      );
+                                    },
+                                  ),
+                              ],
+                            ),
+                      ],
+                    ),
+                  ),
+                );
+              },
             ),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
               decoration: BoxDecoration(
-                color: scheme.surfaceContainerHighest.withValues(alpha: 0.35),
+                color: scheme.surfaceContainerHighest.withValues(alpha: 0.30),
                 border: Border(
                   top: BorderSide(
-                    color: scheme.outlineVariant.withValues(alpha: 0.6),
+                    color: scheme.outlineVariant.withValues(alpha: 0.55),
                   ),
                 ),
               ),
@@ -2141,9 +2771,12 @@ class _InlineSheetMiniPreview extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      preview.sampleRows.length > 4
-                          ? '+ ${preview.sampleRows.length - 4} more rows'
-                          : 'Tap preview to edit cells',
+                      [
+                        preview.totalDataRows > visibleRows.length
+                            ? 'Showing ${visibleRows.length} of ${preview.totalDataRows} rows'
+                            : 'Tap preview to edit cells',
+                        if (extraCols > 0) '+$extraCols cols',
+                      ].join(' • '),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.labelSmall,
@@ -2151,7 +2784,7 @@ class _InlineSheetMiniPreview extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    'Full View →',
+                    'Edit Grid →',
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,

@@ -273,37 +273,42 @@ class TableDetectorService {
       }
     }
     final meanLuma = sampleCount == 0 ? 180.0 : lumaSum / sampleCount;
+    final isDarkCanvas = meanLuma < 125.0;
     final darkCutoff = math.min(115, (meanLuma * 0.62).round());
+    final lightCutoff =
+        math.max(165, (meanLuma + 75.0).round().clamp(165, 225));
 
-    final rowDarkRatio = List<double>.filled(h, 0.0);
-    final colDarkRatio = List<double>.filled(w, 0.0);
+    final rowLineRatio = List<double>.filled(h, 0.0);
+    final colLineRatio = List<double>.filled(w, 0.0);
 
     for (var y = 0; y < h; y++) {
-      var dark = 0;
+      var hits = 0;
       for (var x = 0; x < w; x++) {
-        if (gray.getPixel(x, y).r < darkCutoff) dark++;
+        final v = gray.getPixel(x, y).r;
+        if (isDarkCanvas ? v > lightCutoff : v < darkCutoff) hits++;
       }
-      rowDarkRatio[y] = dark / w;
+      rowLineRatio[y] = hits / w;
     }
 
     for (var x = 0; x < w; x++) {
-      var dark = 0;
+      var hits = 0;
       for (var y = 0; y < h; y++) {
-        if (gray.getPixel(x, y).r < darkCutoff) dark++;
+        final v = gray.getPixel(x, y).r;
+        if (isDarkCanvas ? v > lightCutoff : v < darkCutoff) hits++;
       }
-      colDarkRatio[x] = dark / h;
+      colLineRatio[x] = hits / h;
     }
 
     final rows = _extractLinePeaks(
-      rowDarkRatio,
-      threshold: 0.62,
-      minGap: h ~/ 18,
+      rowLineRatio,
+      threshold: 0.50,
+      minGap: math.max(6, h ~/ 42),
       maxThickness: math.max(12, h ~/ 40),
     ).where((pos) => pos >= 0.03 && pos <= 0.97).toList();
     final cols = _extractLinePeaks(
-      colDarkRatio,
-      threshold: 0.62,
-      minGap: w ~/ 12,
+      colLineRatio,
+      threshold: 0.36,
+      minGap: math.max(10, w ~/ 18),
       maxThickness: math.max(12, w ~/ 40),
     ).where((pos) => pos >= 0.03 && pos <= 0.97).toList();
 
@@ -385,8 +390,8 @@ class TableDetectorService {
     // Step 1: Group elements into row bands and merge normal word spaces inside
     // each row into cell phrases so multi-word cells don't fracture into extra columns.
     final medianH = _medianLineHeight(items);
-    final rowTol = math.max(0.014, medianH * 0.60);
-    final wordSpaceTol = math.max(0.014, medianH * 0.90);
+    final rowTol = math.max(0.012, medianH * 0.55);
+    final wordSpaceTol = math.max(0.008, medianH * 0.55);
 
     final byY = [...items]..sort((a, b) => a.centerY.compareTo(b.centerY));
     final rowBands = <List<OcrPositionedElement>>[];
@@ -555,7 +560,7 @@ class TableDetectorService {
     // Structural fallback: if row 0 is short label-like words (zero numbers/codes/dates)
     // while rows below contain numeric, date, or ID-code data, treat row 0 as headers.
     if (dataRows.isNotEmpty &&
-        nonEmpty.length >= 2 &&
+        nonEmpty.length >= math.max(2, (row.length * 0.6).ceil()) &&
         numCount == 0 &&
         !hasCodeValue &&
         !hasDateValue &&
@@ -803,7 +808,9 @@ class TableDetectorService {
         .where((r) => r.where((c) => c.trim().isNotEmpty).length >= 2)
         .length;
     if (grid.detectedHeaders.isEmpty && multiCellRows < 2) return false;
-    if (grid.colCount >= 4 && multiCellRows * 2 < nonEmptyRows.length) {
+    if (grid.colCount >= 4 &&
+        multiCellRows * 3 < nonEmptyRows.length &&
+        !(grid.detectedHeaders.length >= 3 && multiCellRows >= 2)) {
       return false;
     }
     return true;

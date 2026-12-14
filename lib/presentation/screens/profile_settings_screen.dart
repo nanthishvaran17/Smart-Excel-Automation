@@ -179,6 +179,17 @@ class ProfileSettingsScreen extends ConsumerWidget {
                       .read(appSettingsProvider.notifier)
                       .setLargeFontAccessibility(v),
                 ),
+                const Divider(indent: 62),
+                ListTile(
+                  leading: const _SettingsIconBadge(
+                    icon: Icons.help_outline_rounded,
+                    color: Color(0xFF10B981),
+                  ),
+                  title: const Text('How to Use (3 Easy Steps)'),
+                  subtitle: const Text('Quick starter guide for new users'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => _showQuickGuideSheet(context),
+                ),
               ],
             ),
           ),
@@ -417,6 +428,88 @@ class ProfileSettingsScreen extends ConsumerWidget {
             label: Text(l10n.t('logout')),
           ),
         ],
+      ),
+    );
+  }
+
+  void _showQuickGuideSheet(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    showMobileBottomSheet<void>(
+      context: context,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'How to Use Smart Excel',
+              style: Theme.of(ctx).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 12),
+            for (final step in const [
+              (
+                num: '1',
+                title: 'Pick or Create Excel',
+                desc: 'Tap Switch on Home or open Sheets to create a new workbook or load from Google Drive.',
+              ),
+              (
+                num: '2',
+                title: 'Scan Camera or Gallery',
+                desc: 'Open Scan, point at any table, bill, or handwritten list, or pick a photo directly.',
+              ),
+              (
+                num: '3',
+                title: 'Edit & Share',
+                desc: 'Tap any cell in the Sheet Editor to edit, clean columns, export PDF, or share .xlsx.',
+              ),
+            ])
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    CircleAvatar(
+                      radius: 14,
+                      backgroundColor: scheme.primary.withValues(alpha: 0.14),
+                      child: Text(
+                        step.num,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 13,
+                          color: scheme.primary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            step.title,
+                            style: Theme.of(ctx).textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            step.desc,
+                            style: Theme.of(ctx).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

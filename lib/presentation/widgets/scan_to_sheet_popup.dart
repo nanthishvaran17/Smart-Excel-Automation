@@ -1207,14 +1207,17 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                       (widget.sourceImageBytes ?? widget.proofBytes) != null;
                   if (hasKey && !hasImage) return const SizedBox.shrink();
                   return Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.only(bottom: 10),
                     child: Container(
-                      padding: const EdgeInsets.all(12),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
                       decoration: BoxDecoration(
-                        color: AppTheme.warning.withValues(alpha: 0.10),
-                        borderRadius: BorderRadius.circular(14),
+                        color: AppTheme.warning.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: AppTheme.warning.withValues(alpha: 0.45),
+                          color: AppTheme.warning.withValues(alpha: 0.30),
                         ),
                       ),
                       child: Row(
@@ -1222,19 +1225,24 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                           const Icon(
                             Icons.auto_awesome_rounded,
                             color: AppTheme.warning,
-                            size: 20,
+                            size: 18,
                           ),
-                          const SizedBox(width: 10),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               hasKey
-                                  ? 'Tap AI Read to extract Tamil handwriting & phone numbers accurately.'
-                                  : 'Offline OCR cannot read handwritten Tamil scripts. Setup a free Gemini AI key to read Tamil names & phone numbers cleanly.',
+                                  ? 'Tap AI Read for handwriting & Tamil.'
+                                  : 'Add Gemini key for handwritten Tamil.',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ),
                           const SizedBox(width: 6),
                           TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
                             onPressed: _isSaving
                                 ? null
                                 : () async {

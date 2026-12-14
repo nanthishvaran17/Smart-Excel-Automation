@@ -1453,13 +1453,6 @@ class _ExcelWorkbookEditorSheetState
               ),
             ),
             IconButton(
-              tooltip: 'Visual Charts',
-              onPressed: _isBusy
-                  ? null
-                  : () => showExcelChartsSheet(context, preview: _preview),
-              icon: const Icon(Icons.bar_chart_rounded, size: 20),
-            ),
-            IconButton(
               tooltip: 'Ask Sheet AI (Copilot)',
               onPressed: _isBusy
                   ? null

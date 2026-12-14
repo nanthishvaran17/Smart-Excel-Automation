@@ -81,24 +81,24 @@ class HomeScreen extends ConsumerWidget {
             AppTheme.s24,
           ),
           children: [
-            // Hero Quick Scan CTA (clean, high-focus first-time user card)
+            // Hero Quick Scan CTA (guided 3-step clarity for first-time users)
             Container(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   colors: [
                     scheme.primary,
-                    Color.lerp(scheme.primary, Colors.black, 0.22) ??
+                    Color.lerp(scheme.primary, Colors.black, 0.24) ??
                         scheme.primary,
                   ],
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
                 ),
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(24),
                 boxShadow: [
                   BoxShadow(
-                    color: scheme.primary.withValues(alpha: 0.20),
-                    blurRadius: 16,
-                    offset: const Offset(0, 6),
+                    color: scheme.primary.withValues(alpha: 0.22),
+                    blurRadius: 18,
+                    offset: const Offset(0, 8),
                   ),
                 ],
               ),
@@ -110,7 +110,7 @@ class HomeScreen extends ConsumerWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Container(
-                        padding: const EdgeInsets.all(10),
+                        padding: const EdgeInsets.all(11),
                         decoration: BoxDecoration(
                           color: Colors.white.withValues(alpha: 0.16),
                           borderRadius: BorderRadius.circular(14),
@@ -130,7 +130,7 @@ class HomeScreen extends ConsumerWidget {
                               l10n.t('scan_to_excel'),
                               style: const TextStyle(
                                 color: Colors.white,
-                                fontSize: 21,
+                                fontSize: 22,
                                 fontWeight: FontWeight.w800,
                                 letterSpacing: -0.3,
                               ),
@@ -141,7 +141,7 @@ class HomeScreen extends ConsumerWidget {
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.84),
+                                color: Colors.white.withValues(alpha: 0.86),
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -181,7 +181,7 @@ class HomeScreen extends ConsumerWidget {
                           color: Colors.white.withValues(alpha: 0.90),
                         ),
                   ),
-                  const SizedBox(height: AppTheme.s16),
+                  const SizedBox(height: 16),
                   SizedBox(
                     width: double.infinity,
                     child: FilledButton.icon(
@@ -203,8 +203,9 @@ class HomeScreen extends ConsumerWidget {
             ),
             const SizedBox(height: AppTheme.s16),
 
-            // Active Excel File Card (Use, Switch, or Share in 1 tap)
+            // Active Excel File Card (single clean destination & action card)
             SmartCard(
+              padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -237,7 +238,7 @@ class HomeScreen extends ConsumerWidget {
                             Text(
                               preview != null
                                   ? '${preview.activeSheet} • ${preview.totalDataRows} rows ready'
-                                  : 'Create a sheet or start scanning',
+                                  : 'Create a sheet or start scanning directly',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.bodySmall,
@@ -252,7 +253,7 @@ class HomeScreen extends ConsumerWidget {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 14),
                   if (preview != null)
                     Row(
                       children: [
@@ -301,32 +302,9 @@ class HomeScreen extends ConsumerWidget {
                 ],
               ),
             ),
-            const SizedBox(height: AppTheme.s12),
-
-            // Compact 2-Action Bar (low clutter, easy thumb reach)
-            Row(
-              children: [
-                _QuickModeTile(
-                  icon: Icons.add_box_outlined,
-                  label: l10n.t('new_excel'),
-                  color: AppTheme.accent,
-                  onTap: () => _showQuickCreateSheetDialog(context, ref),
-                ),
-                const SizedBox(width: 10),
-                _QuickModeTile(
-                  icon: Icons.folder_copy_outlined,
-                  label: '${l10n.t('saved_sheets')} (${workspace.sessions.length})',
-                  color: scheme.primary,
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    ref.read(navIndexProvider.notifier).setIndex(2);
-                  },
-                ),
-              ],
-            ),
             const SizedBox(height: AppTheme.s20),
 
-            // One-Tap Global Document Packs
+            // One-Tap Starter Templates
             SectionHeader(
               title: l10n.t('document_packs'),
               trailing: TextButton.icon(
@@ -340,7 +318,7 @@ class HomeScreen extends ConsumerWidget {
             ),
             const SizedBox(height: AppTheme.s8),
             SizedBox(
-              height: 106,
+              height: 120,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 itemCount: DocumentPack.builtInPacks.length,
@@ -554,53 +532,5 @@ class HomeScreen extends ConsumerWidget {
         ),
       );
     }
-  }
-}
-
-class _QuickModeTile extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final Color color;
-  final VoidCallback onTap;
-
-  const _QuickModeTile({
-    required this.icon,
-    required this.label,
-    required this.color,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Expanded(
-      child: SmartCard(
-        onTap: onTap,
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
-        child: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.11),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(icon, color: color, size: 20),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                label,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 13,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
   }
 }

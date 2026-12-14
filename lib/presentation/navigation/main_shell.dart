@@ -70,7 +70,7 @@ class _MainShellState extends ConsumerState<MainShell>
               children: [
                 const HomeScreen(),
                 index == 1 ? const ScanScreen() : const SizedBox.shrink(),
-                const FilesScreen(),
+                const FilesScreen(initialTab: 1),
                 const ProfileSettingsScreen(),
               ],
             ),

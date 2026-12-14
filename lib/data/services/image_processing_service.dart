@@ -165,10 +165,11 @@ class ImageProcessingService {
       );
     }
 
-    // 1. Estimate brightness & sharpness before enhancement
+    // 1. Estimate brightness, sharpness, and whether canvas is dark-background (white text on blue/dark)
     final brightness = _estimateBrightness(decoded);
     final sharpness = _estimateSharpness(decoded);
     final skew = autoDeskew ? _estimateSkewDegrees(decoded) : 0.0;
+    final isDarkCanvas = _isDarkBackgroundDocument(decoded);
 
     var working = decoded;
 
@@ -177,9 +178,9 @@ class ImageProcessingService {
       working = img.copyRotate(working, angle: -skew);
     }
 
-    // 3. Auto-fix low light gently without clipping crisp black text
+    // 3. Auto-fix low light gently on light-paper photos; keep dark-canvas UI/tables unclipped
     var enhanced = false;
-    if (autoFixLowLight && brightness < 0.40) {
+    if (!isDarkCanvas && autoFixLowLight && brightness < 0.40) {
       working = img.adjustColor(
         working,
         brightness: 1.20,
@@ -187,7 +188,7 @@ class ImageProcessingService {
         gamma: 0.85,
       );
       enhanced = true;
-    } else {
+    } else if (!isDarkCanvas) {
       working = img.adjustColor(working, contrast: 1.06);
       enhanced = true;
     }
@@ -236,9 +237,9 @@ class ImageProcessingService {
     final ocrNormalized = _normalizePaperForOcr(cropped);
 
     final enhancedJpg = Uint8List.fromList(img.encodeJpg(working, quality: 92));
-    final croppedJpg = Uint8List.fromList(img.encodeJpg(cropped, quality: 94));
+    final croppedJpg = Uint8List.fromList(img.encodeJpg(cropped, quality: 95));
     final ocrPaperJpg =
-        Uint8List.fromList(img.encodeJpg(ocrNormalized, quality: 94));
+        Uint8List.fromList(img.encodeJpg(ocrNormalized, quality: 97));
 
     return ProcessedScanImage(
       enhancedBytes: enhancedJpg,
@@ -254,9 +255,43 @@ class ImageProcessingService {
     );
   }
 
+  static bool _isDarkBackgroundDocument(img.Image src) {
+    final w = src.width;
+    final h = src.height;
+    if (w < 8 || h < 8) return false;
+    final stepX = math.max(1, w ~/ 48);
+    final stepY = math.max(1, h ~/ 48);
+    final samples = <double>[];
+    for (var y = 0; y < h; y += stepY) {
+      for (var x = 0; x < w; x += stepX) {
+        final px = src.getPixel(x, y);
+        samples.add(0.299 * px.r + 0.587 * px.g + 0.114 * px.b);
+      }
+    }
+    if (samples.isEmpty) return false;
+    samples.sort();
+    final medianBg = samples[samples.length ~/ 2];
+    final p97 = samples[((samples.length - 1) * 0.97).round()];
+    return medianBg < 120.0 && p97 > medianBg + 40.0;
+  }
+
   /// Normalizes uneven shadows and faint pen ink into crisp white-paper
-  /// grayscale without breaking thin digit loops (`8`, `9`, `4`, `1`).
-  static img.Image _normalizePaperForOcr(img.Image src) {
+  /// grayscale without breaking thin digit loops (`8`, `9`, `4`, `1`), and
+  /// cleanly inverts dark-background / white-text screenshots or reports.
+  static img.Image _normalizePaperForOcr(img.Image rawSrc) {
+    var src = rawSrc;
+    final rawMin = math.min(src.width, src.height);
+    final rawMax = math.max(src.width, src.height);
+    // Upscale low-resolution screenshots before inverting/normalizing so thin glyphs (`80`, `A`, `O`) stay sharp.
+    if (rawMin >= 16 && rawMin < 900 && rawMax < 1500) {
+      final scale = (2000 / rawMax).clamp(1.4, 2.5);
+      src = img.copyResize(
+        src,
+        width: (src.width * scale).round(),
+        height: (src.height * scale).round(),
+        interpolation: img.Interpolation.cubic,
+      );
+    }
     final w = src.width;
     final h = src.height;
     if (w < 16 || h < 16) return src;
@@ -292,21 +327,28 @@ class ImageProcessingService {
       }
     }
 
-    // Dark-mode UI screenshots (light text on dark canvas): invert cleanly so OCR sees dark text on white.
+    // Dark-mode / colored-background UI & reports (light text on dark canvas):
+    // invert onto pure white background with dark crisp text.
     if (allSamples.isNotEmpty) {
       allSamples.sort();
       final medianBg = allSamples[allSamples.length ~/ 2];
-      final p92 = allSamples[((allSamples.length - 1) * 0.92).round()];
-      if (medianBg < 85.0 && p92 > medianBg + 35.0) {
+      final p97 = allSamples[((allSamples.length - 1) * 0.97).round()];
+      if (medianBg < 120.0 && p97 > medianBg + 40.0) {
         final darkOut = img.Image(width: w, height: h);
-        final span = math.max(30.0, p92 - medianBg);
+        final bgFloor = medianBg + (p97 - medianBg) * 0.20;
+        final span = math.max(28.0, p97 - bgFloor);
         for (var y = 0; y < h; y++) {
           for (var x = 0; x < w; x++) {
             final px = src.getPixel(x, y);
             final luma = 0.299 * px.r + 0.587 * px.g + 0.114 * px.b;
-            final norm = ((luma - medianBg) / span).clamp(0.0, 1.0);
-            final val = (255.0 * (1.0 - norm)).round().clamp(0, 255);
-            darkOut.setPixelRgb(x, y, val, val, val);
+            if (luma <= bgFloor) {
+              darkOut.setPixelRgb(x, y, 255, 255, 255);
+            } else {
+              final norm = ((luma - bgFloor) / span).clamp(0.0, 1.0);
+              final boosted = math.pow(norm, 0.82).toDouble();
+              final val = (255.0 * (1.0 - boosted)).round().clamp(0, 255);
+              darkOut.setPixelRgb(x, y, val, val, val);
+            }
           }
         }
         return darkOut;

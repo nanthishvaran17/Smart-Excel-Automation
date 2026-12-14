@@ -567,6 +567,27 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             }
             return;
           }
+          var targetSheetOverride = session.sheetName;
+          final existingPreview = ws.excelPreview;
+          if (_autoBatchConfig == null &&
+              existingPreview != null &&
+              _hasHeaderMismatchForAutoSave(existingPreview, finalGrid)) {
+            final newTab = _nextCleanTabName(
+              existingPreview,
+              finalGrid.detectedHeaders,
+            );
+            final newHeaders = [
+              for (var c = 0; c < finalGrid.colCount; c++)
+                c < finalGrid.detectedHeaders.length &&
+                        finalGrid.detectedHeaders[c].trim().isNotEmpty
+                    ? finalGrid.detectedHeaders[c].trim()
+                    : 'Col ${c + 1}',
+            ];
+            final updatedPreview = await ref
+                .read(workspaceProvider.notifier)
+                .addSheetTabAndSelect(tabName: newTab, headers: newHeaders);
+            targetSheetOverride = updatedPreview.activeSheet;
+          }
           final colTypes = TableDetectorService.inferColumnTypes(finalGrid);
           final mapping = <int, ColumnRule>{
             for (var c = 0; c < finalGrid.colCount; c++)
@@ -586,6 +607,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                 keyColIndex:
                     (_autoBatchConfig?.matchByKey ?? false) ? 0 : null,
                 matchExistingByKey: _autoBatchConfig?.matchByKey ?? false,
+                overrideSheetName: targetSheetOverride,
               );
           _lastAutoTableSignature = tableSig;
           HapticFeedback.heavyImpact();
@@ -598,7 +620,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               }
               _autoStatusIsSuccess = true;
               _autoStatusMessage =
-                  'Saved $written rows to ${session.sheetName} ✓';
+                  'Saved $written rows to $targetSheetOverride ✓';
             });
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
@@ -1052,6 +1074,64 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     }
     score += res.overallConfidence * 2.0;
     return score;
+  }
+
+  bool _hasHeaderMismatchForAutoSave(
+    ExcelWorkbookPreview preview,
+    DetectedTableGrid grid,
+  ) {
+    if (preview.totalDataRows == 0) return false;
+    final existingHeaders = preview.headers
+        .where((h) => h.trim().isNotEmpty)
+        .map((h) => h.trim().toLowerCase())
+        .toList();
+    if (existingHeaders.isEmpty) return false;
+    final scannedHeaders = grid.detectedHeaders
+        .where((h) => h.trim().isNotEmpty)
+        .map((h) => h.trim().toLowerCase())
+        .toList();
+    if (scannedHeaders.isEmpty) return false;
+
+    bool isGeneric(String h) =>
+        RegExp(r'^col(?:umn)?\s*[a-z0-9]+$').hasMatch(h) ||
+        const {'value', 'notes', 'details', 'label', 'item'}.contains(h);
+
+    var compatible = 0;
+    var mismatch = 0;
+    final checkCount = scannedHeaders.length < existingHeaders.length
+        ? scannedHeaders.length
+        : existingHeaders.length;
+    for (var i = 0; i < checkCount; i++) {
+      final a = existingHeaders[i];
+      final b = scannedHeaders[i];
+      if (isGeneric(a) || isGeneric(b)) continue;
+      final wordsA = a.split(RegExp(r'[^a-z0-9]+')).where((w) => w.length >= 2).toSet();
+      final wordsB = b.split(RegExp(r'[^a-z0-9]+')).where((w) => w.length >= 2).toSet();
+      if (a == b || a.contains(b) || b.contains(a) || wordsA.intersection(wordsB).isNotEmpty) {
+        compatible++;
+      } else {
+        mismatch++;
+      }
+    }
+    return mismatch > 0 && mismatch >= compatible;
+  }
+
+  String _nextCleanTabName(
+    ExcelWorkbookPreview preview,
+    List<String> detectedHeaders,
+  ) {
+    final joined = detectedHeaders.join(' ').toLowerCase();
+    final base = joined.contains('phone')
+        ? 'Phone_List'
+        : 'Scan_${DateTime.now().month}_${DateTime.now().day}';
+    final used = preview.sheetNames.map((s) => s.toLowerCase()).toSet();
+    var candidate = base;
+    var suffix = 2;
+    while (used.contains(candidate.toLowerCase())) {
+      candidate = '${base}_$suffix';
+      suffix++;
+    }
+    return candidate;
   }
 
   bool _canAutoSaveTableGrid(DetectedTableGrid grid) {
@@ -1897,7 +1977,11 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                                 ),
                               ),
                             )
-                          : _OfflinePreviewBackdrop(darkHallMode: _darkHallMode),
+                          : _OfflinePreviewBackdrop(
+                              darkHallMode: _darkHallMode,
+                              onPickGallery:
+                                  _isProcessing ? null : _pickFromGallery,
+                            ),
             ),
 
             // 2. Tap-to-Focus + Single Clean Adjustable Scan Frame
@@ -2050,7 +2134,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                                       ? ExcelService.cleanDisplayTitle(
                                           ws.excelPreview!.fileName,
                                         )
-                                      : 'Quick Sheet',
+                                      : 'Pick Sheet',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
@@ -2059,6 +2143,12 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
+                              ),
+                              const SizedBox(width: 2),
+                              const Icon(
+                                Icons.keyboard_arrow_down_rounded,
+                                size: 16,
+                                color: Colors.white70,
                               ),
                             ],
                           ),
@@ -2438,7 +2528,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                       child: _DockActionTile(
                         icon: Icons.science_outlined,
                         label: l10n.t('demo_sample'),
-                        color: Colors.amberAccent,
+                        color: Colors.white70,
                         onTap: _isProcessing
                             ? null
                             : () => _captureAndProcess(
@@ -2532,8 +2622,12 @@ class _DockActionTile extends StatelessWidget {
 
 class _OfflinePreviewBackdrop extends StatelessWidget {
   final bool darkHallMode;
+  final VoidCallback? onPickGallery;
 
-  const _OfflinePreviewBackdrop({required this.darkHallMode});
+  const _OfflinePreviewBackdrop({
+    required this.darkHallMode,
+    this.onPickGallery,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -2541,8 +2635,8 @@ class _OfflinePreviewBackdrop extends StatelessWidget {
       decoration: BoxDecoration(
         gradient: LinearGradient(
           colors: darkHallMode
-              ? const [Color(0xFF0F172A), Color(0xFF1E293B)]
-              : const [Color(0xFF1E293B), Color(0xFF334155)],
+              ? const [Color(0xFF0B1120), Color(0xFF1E293B)]
+              : const [Color(0xFF0F172A), Color(0xFF1E293B)],
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
         ),
@@ -2550,15 +2644,15 @@ class _OfflinePreviewBackdrop extends StatelessWidget {
       child: Center(
         child: Container(
           width: 268,
-          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 22),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
           decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.94),
-            borderRadius: BorderRadius.circular(22),
+            color: Colors.white.withValues(alpha: 0.95),
+            borderRadius: BorderRadius.circular(24),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.22),
-                blurRadius: 20,
-                offset: const Offset(0, 8),
+                color: Colors.black.withValues(alpha: 0.25),
+                blurRadius: 24,
+                offset: const Offset(0, 10),
               ),
             ],
           ),
@@ -2574,7 +2668,7 @@ class _OfflinePreviewBackdrop extends StatelessWidget {
                 child: const Icon(
                   Icons.document_scanner_rounded,
                   color: AppTheme.accent,
-                  size: 34,
+                  size: 32,
                 ),
               ),
               const SizedBox(height: 12),
@@ -2586,9 +2680,9 @@ class _OfflinePreviewBackdrop extends StatelessWidget {
                   fontSize: 17,
                 ),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 4),
               const Text(
-                'Pick from Gallery below or tap Capture when camera is ready.',
+                'Point camera at your sheet or pick a photo directly.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: Colors.black54,
@@ -2596,6 +2690,22 @@ class _OfflinePreviewBackdrop extends StatelessWidget {
                   height: 1.35,
                 ),
               ),
+              if (onPickGallery != null) ...[
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppTheme.accent,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(0, 42),
+                    ),
+                    onPressed: onPickGallery,
+                    icon: const Icon(Icons.photo_library_outlined, size: 18),
+                    label: const Text('Choose Photo'),
+                  ),
+                ),
+              ],
             ],
           ),
         ),

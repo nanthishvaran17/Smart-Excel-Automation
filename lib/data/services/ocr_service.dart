@@ -187,7 +187,7 @@ class OcrService {
       final maxDim = math.max(working.width, working.height);
       var modified = needsBake;
       if (minDim < 900 && maxDim < 1500) {
-        final scale = (1800 / maxDim).clamp(1.25, 2.0);
+        final scale = (2000 / maxDim).clamp(1.4, 2.5);
         working = img.copyResize(
           working,
           width: (working.width * scale).round(),
@@ -197,7 +197,7 @@ class OcrService {
         modified = true;
       }
       final outBytes = modified
-          ? Uint8List.fromList(img.encodeJpg(working, quality: 94))
+          ? Uint8List.fromList(img.encodeJpg(working, quality: 97))
           : imageBytes;
       return (bytes: outBytes, width: working.width, height: working.height);
     } catch (_) {
@@ -220,7 +220,7 @@ class OcrService {
       ..sort();
     final medianH = heights.isEmpty ? 0.025 : heights[heights.length ~/ 2];
     final rowTol = math.max(0.012, medianH * 0.55);
-    final colGapThreshold = math.max(0.024, medianH * 1.45);
+    final colGapThreshold = math.max(0.016, medianH * 1.15);
 
     valid.sort((a, b) => a.centerY.compareTo(b.centerY));
     final rows = <List<OcrPositionedElement>>[];
@@ -299,10 +299,72 @@ class OcrService {
           for (final line in block.lines) {
             final txt = line.text.trim();
             if (txt.isEmpty) continue;
-            final box = line.boundingBox;
             final c = line.confidence ?? 0.9;
             confSum += c;
             confCount++;
+
+            if (line.elements.length >= 2) {
+              final lineH =
+                  ((line.boundingBox.bottom - line.boundingBox.top) / imgH)
+                      .abs();
+              final splitGap = math.max(0.014, lineH * 0.78);
+              final sortedEls = [...line.elements]..sort(
+                  (a, b) => a.boundingBox.left.compareTo(b.boundingBox.left),
+                );
+              var segText = sortedEls.first.text.trim();
+              var segLeft = (sortedEls.first.boundingBox.left / imgW).clamp(0.0, 1.0);
+              var segTop = (sortedEls.first.boundingBox.top / imgH).clamp(0.0, 1.0);
+              var segRight = (sortedEls.first.boundingBox.right / imgW).clamp(0.0, 1.0);
+              var segBottom = (sortedEls.first.boundingBox.bottom / imgH).clamp(0.0, 1.0);
+              for (var i = 1; i < sortedEls.length; i++) {
+                final el = sortedEls[i];
+                final elLeft = (el.boundingBox.left / imgW).clamp(0.0, 1.0);
+                final elRight = (el.boundingBox.right / imgW).clamp(0.0, 1.0);
+                final elTop = (el.boundingBox.top / imgH).clamp(0.0, 1.0);
+                final elBottom = (el.boundingBox.bottom / imgH).clamp(0.0, 1.0);
+                if (elLeft - segRight >= splitGap && segText.isNotEmpty) {
+                  lineBoxes.add(
+                    OcrPositionedElement(
+                      text: segText,
+                      left: segLeft,
+                      top: segTop,
+                      right: segRight,
+                      bottom: segBottom,
+                      confidence: c,
+                    ),
+                  );
+                  segText = el.text.trim();
+                  segLeft = elLeft;
+                  segTop = elTop;
+                  segRight = elRight;
+                  segBottom = elBottom;
+                } else {
+                  if (el.text.trim().isNotEmpty) {
+                    segText = segText.isEmpty
+                        ? el.text.trim()
+                        : '$segText ${el.text.trim()}';
+                  }
+                  segRight = math.max(segRight, elRight);
+                  segTop = math.min(segTop, elTop);
+                  segBottom = math.max(segBottom, elBottom);
+                }
+              }
+              if (segText.isNotEmpty) {
+                lineBoxes.add(
+                  OcrPositionedElement(
+                    text: segText,
+                    left: segLeft,
+                    top: segTop,
+                    right: segRight,
+                    bottom: segBottom,
+                    confidence: c,
+                  ),
+                );
+              }
+              continue;
+            }
+
+            final box = line.boundingBox;
             lineBoxes.add(
               OcrPositionedElement(
                 text: txt,
