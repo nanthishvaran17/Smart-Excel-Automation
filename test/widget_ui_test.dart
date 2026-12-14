@@ -55,7 +55,7 @@ void main() {
   }
 
   testWidgets(
-      'ProfileSettingsScreen switches English/Tamil, White/Dark theme, and Color Palettes',
+      'ProfileSettingsScreen stays clean top-level and switches theme smoothly via Appearance sheet',
       (tester) async {
     await tester.pumpWidget(
       const ProviderScope(
@@ -68,32 +68,44 @@ void main() {
     expect(find.text('GENERAL'), findsOneWidget);
     expect(find.text('SCANNER'), findsOneWidget);
     expect(find.text('SECURITY & DATA'), findsOneWidget);
-    expect(find.text('White'), findsOneWidget);
-    expect(find.text('Deep Teal'), findsOneWidget);
+    // Top-level Settings stays clean without inline color chip clutter
+    expect(find.text('White • Royal Blue'), findsOneWidget);
+    expect(find.text('Deep Teal'), findsNothing);
     expect(find.text('Large Text'), findsOneWidget);
     expect(find.text('Quick Save'), findsOneWidget);
     expect(find.text('OneDrive'), findsNothing);
     expect(find.text('Grace & Moderation Rules'), findsNothing);
 
-    final element = tester.element(find.byType(ProfileSettingsScreen));
-    final container = ProviderScope.containerOf(element);
-    container.read(localeProvider.notifier).toggleLanguage();
-    container.read(themeModeProvider.notifier).setThemeMode(ThemeMode.dark);
-    container
-        .read(colorPaletteProvider.notifier)
-        .setPalette(AppColorPalette.tealAmber);
+    // Tap Theme row to open Telegram/Blinkit Appearance & Theme sheet
+    await tester.tap(find.text('Theme'));
+    await tester.pumpAndSettle();
+    expect(find.text('Appearance & Theme'), findsOneWidget);
+    expect(find.text('Blinkit Fresh'), findsOneWidget);
+    expect(find.text('Telegram Blue'), findsOneWidget);
+
+    await tester.tap(find.text('Dark'));
+    await tester.tap(find.text('Blinkit Fresh'));
     await tester.pumpAndSettle();
 
+    final element = tester.element(find.byType(ProfileSettingsScreen));
+    final container = ProviderScope.containerOf(element);
+    expect(container.read(themeModeProvider), ThemeMode.dark);
+    expect(container.read(colorPaletteProvider), AppColorPalette.blinkitFresh);
+
+    // Close Appearance sheet, toggle Tamil, and test quick AppBar Sun/Moon button
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+
+    container.read(localeProvider.notifier).toggleLanguage();
+    await tester.pumpAndSettle();
     expect(find.text('கணக்கு & அமைப்புகள்'), findsOneWidget);
     expect(find.text('பொது'), findsOneWidget);
     expect(find.text('ஸ்கேனர்'), findsOneWidget);
     expect(find.text('பாதுகாப்பு & தரவு'), findsOneWidget);
     expect(find.text('பெரிய எழுத்து'), findsOneWidget);
     expect(find.text('விரைவு சேமிப்பு'), findsOneWidget);
-    expect(container.read(themeModeProvider), ThemeMode.dark);
-    expect(container.read(colorPaletteProvider), AppColorPalette.tealAmber);
 
-    container.read(themeModeProvider.notifier).setThemeMode(ThemeMode.light);
+    await tester.tap(find.byIcon(Icons.light_mode_rounded));
     await tester.pumpAndSettle();
     expect(container.read(themeModeProvider), ThemeMode.light);
   });

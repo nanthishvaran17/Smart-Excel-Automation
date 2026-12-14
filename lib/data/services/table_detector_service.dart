@@ -145,7 +145,8 @@ class TableDetectorService {
           rowConf.add(0.90);
         } else {
           hasNonEmpty = true;
-          rowText.add(items.map((e) => e.text).join(' ').trim());
+          final rawCell = items.map((e) => e.text).join(' ').trim();
+          rowText.add(OcrService.cleanDigitLookalikes(rawCell));
           final avg = items.map((e) => e.confidence).reduce((a, b) => a + b) /
               items.length;
           rowConf.add(double.parse(avg.toStringAsFixed(2)));
@@ -164,7 +165,7 @@ class TableDetectorService {
       confidences.removeAt(0);
     }
 
-    return DetectedTableGrid(
+    final baseGrid = DetectedTableGrid(
       rowDividers: resolvedRows,
       colDividers: resolvedCols,
       cells: cells.isEmpty ? [List.filled(cCount, '')] : cells,
@@ -172,6 +173,9 @@ class TableDetectorService {
           confidences.isEmpty ? [List.filled(cCount, 0.0)] : confidences,
       detectedHeaders: headers,
     );
+    return headers.isEmpty && cells.isNotEmpty
+        ? predictSemanticHeadersAndRelations(baseGrid)
+        : baseGrid;
   }
 
   /// Infers general column value types (`idCode`, `number`, `date`, `text`)
@@ -195,6 +199,10 @@ class TableDetectorService {
         final upper = val.toUpperCase();
         if (RegExp(r'^\d{1,4}[/\-.]\d{1,2}[/\-.]\d{2,4}$').hasMatch(val)) {
           dateHits++;
+        } else if (RegExp(r'^\+?\d{8,15}$').hasMatch(val.replaceAll(RegExp(r'[\s\-]'), ''))) {
+          // Keep 8-15 digit phone/account numbers as exact text IDs so Excel
+          // never turns them into scientific notation (`9.78E+09`).
+          idHits++;
         } else if (double.tryParse(val.replaceAll(',', '')) != null) {
           numHits++;
         } else if (RegExp(r'^[A-Z]{1,6}[-_]?\d{2,10}$').hasMatch(upper) ||
@@ -407,6 +415,12 @@ class TableDetectorService {
         joined.contains('category') ||
         joined.contains('customer') ||
         joined.contains('phone') ||
+        joined.contains('mobile') ||
+        joined.contains('contact') ||
+        joined.contains('number') ||
+        joined.contains('place') ||
+        joined.contains('relation') ||
+        joined.contains('address') ||
         joined.contains('email') ||
         joined.contains('city') ||
         joined.contains('status') ||
@@ -697,6 +711,171 @@ class TableDetectorService {
         (_) => List<double>.filled(colCount, 0.90),
       ),
     );
+  }
+
+  /// Analyzes cell patterns per column to automatically predict semantic headers
+  /// & relationships (e.g., `Name`, `Phone Number`, `Place / Relation`, `Amount / Mark`,
+  /// `Date`, `ID / Reg No`) and clean OCR digit lookalikes across cells.
+  static DetectedTableGrid predictSemanticHeadersAndRelations(
+    DetectedTableGrid grid,
+  ) {
+    if (grid.cells.isEmpty) return grid;
+
+    final cleanedCells = grid.cells
+        .map(
+          (row) => row.map((c) => OcrService.cleanDigitLookalikes(c)).toList(),
+        )
+        .toList();
+
+    final colCount = cleanedCells.fold<int>(
+      grid.colCount,
+      (prev, r) => r.length > prev ? r.length : prev,
+    );
+    if (colCount <= 0) return grid.copyWith(cells: cleanedCells);
+
+    final hasExistingMeaningfulHeaders = grid.detectedHeaders.isNotEmpty &&
+        grid.detectedHeaders.any((h) {
+          final t = h.trim();
+          if (t.isEmpty) return false;
+          if (RegExp(r'^(?:scan\s*)?col(?:umn)?\s*[A-Z0-9]+$', caseSensitive: false)
+              .hasMatch(t)) {
+            return false;
+          }
+          return !_looksLikeGarbledToken(t);
+        });
+
+    if (hasExistingMeaningfulHeaders) {
+      return grid.copyWith(cells: cleanedCells);
+    }
+
+    final roles = <String>[];
+    var seenPhoneCol = false;
+    var textColRank = 0;
+
+    // First pass: detect concrete pattern columns (Phone, Serial, Date, ID, Number).
+    final colKinds = <String>[];
+    for (var c = 0; c < colCount; c++) {
+      final values = <String>[
+        for (final r in cleanedCells)
+          if (c < r.length && r[c].trim().isNotEmpty) r[c].trim(),
+      ];
+      if (values.isEmpty) {
+        colKinds.add('empty');
+        continue;
+      }
+      var phoneHits = 0;
+      var dateHits = 0;
+      var idHits = 0;
+      var numHits = 0;
+      var serialHits = 0;
+
+      for (final v in values) {
+        final compactPhone = v.replaceAll(RegExp(r'[\s\-()/]'), '');
+        if (RegExp(r'^\+?\d{8,14}$').hasMatch(compactPhone)) {
+          phoneHits++;
+        } else if (RegExp(r'^\d{1,4}[/\-.]\d{1,2}[/\-.]\d{2,4}$').hasMatch(v)) {
+          dateHits++;
+        } else if (RegExp(r'^\d{1,3}$').hasMatch(v)) {
+          serialHits++;
+          numHits++;
+        } else if (double.tryParse(v.replaceAll(RegExp(r'[,₹$%]'), '')) != null) {
+          numHits++;
+        } else if (RegExp(r'^[A-Z]{1,6}[-_/]?\d{2,10}$', caseSensitive: false)
+                .hasMatch(v) ||
+            RegExp(r'^\d{2,4}[A-Z]{1,5}\d{2,6}$', caseSensitive: false)
+                .hasMatch(v)) {
+          idHits++;
+        }
+      }
+
+      final threshold = (values.length / 2).ceil();
+      if (phoneHits >= threshold) {
+        colKinds.add('phone');
+        seenPhoneCol = true;
+      } else if (dateHits >= threshold) {
+        colKinds.add('date');
+      } else if (idHits >= threshold) {
+        colKinds.add('id');
+      } else if (c == 0 && serialHits >= threshold && colCount >= 3) {
+        colKinds.add('serial');
+      } else if (numHits >= threshold) {
+        colKinds.add('number');
+      } else {
+        colKinds.add('text');
+      }
+    }
+
+    var textSeenAfterPhone = false;
+    for (var c = 0; c < colCount; c++) {
+      final kind = colKinds[c];
+      switch (kind) {
+        case 'phone':
+          roles.add('Phone Number');
+          textSeenAfterPhone = true;
+          break;
+        case 'serial':
+          roles.add('S.No');
+          break;
+        case 'date':
+          roles.add('Date');
+          break;
+        case 'id':
+          roles.add('ID / Reg No');
+          break;
+        case 'number':
+          roles.add('Amount / Mark');
+          break;
+        case 'empty':
+          roles.add('Notes');
+          break;
+        default:
+          if (seenPhoneCol) {
+            if (textSeenAfterPhone) {
+              roles.add('Place / Relation');
+            } else {
+              roles.add(textColRank == 0 ? 'Name' : 'Details');
+            }
+          } else {
+            roles.add(textColRank == 0 ? 'Name / Item' : 'Relation / Notes');
+          }
+          textColRank++;
+          break;
+      }
+    }
+
+    return grid.copyWith(
+      cells: cleanedCells,
+      detectedHeaders: roles,
+    );
+  }
+
+  /// Heuristic detector for offline Latin OCR noise on non-Latin/handwritten pages
+  /// (e.g. `ifloosl`, single garbled fragment with very few extracted rows).
+  static bool isLikelyGarbledOrSparseOcr(DetectedTableGrid grid) {
+    final nonEmptyCells = [
+      for (final row in grid.cells)
+        for (final cell in row)
+          if (cell.trim().isNotEmpty) cell.trim(),
+    ];
+    if (nonEmptyCells.isEmpty) return true;
+    if (nonEmptyCells.length <= 2) return true;
+    final garbledCount = nonEmptyCells.where(_looksLikeGarbledToken).length;
+    return garbledCount * 2 >= nonEmptyCells.length;
+  }
+
+  static bool _looksLikeGarbledToken(String raw) {
+    final t = raw.trim();
+    if (t.isEmpty) return false;
+    if (RegExp(r'^[\d\s.,+\-/()]+$').hasMatch(t)) return false;
+    // Mixed digits inside random lowercase Latin letters (classic Tamil/handwriting misread).
+    if (RegExp(r'^(?=.*\d)(?=.*[a-z])[a-z0-9.]{5,}$').hasMatch(t)) return true;
+    // Unusual consonant/vowel clusters or double-letter gibberish like `ifloosl`
+    if (t.length >= 5 &&
+        RegExp(r'^[a-z]+$').hasMatch(t) &&
+        RegExp(r'(oo[a-z]{2,}l|^[bcdfghjklmnpqrstvwxyz]{4,})').hasMatch(t)) {
+      return true;
+    }
+    return false;
   }
 
   /// Provides a clean editable general table sample for quick testing.

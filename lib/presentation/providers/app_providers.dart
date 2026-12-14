@@ -10,6 +10,7 @@ import '../../core/theme/app_theme.dart';
 import '../../data/datasources/local_database.dart';
 import '../../data/repositories/local_storage_repository.dart';
 import '../../data/repositories/sync_backup_repository.dart';
+import '../../data/services/ai_vision_ocr_service.dart';
 import '../../data/services/auth_security_service.dart';
 import '../../data/services/excel_automation_service.dart';
 import '../../data/services/excel_service.dart';
@@ -61,6 +62,10 @@ final tableDetectorServiceProvider = Provider<TableDetectorService>((ref) {
 
 final ocrServiceProvider = Provider<OcrService>((ref) {
   return OcrService(ref.watch(validationEngineProvider));
+});
+
+final aiVisionOcrServiceProvider = Provider<AiVisionOcrService>((ref) {
+  return AiVisionOcrService(ref.watch(authSecurityServiceProvider));
 });
 
 final excelServiceProvider = Provider<ExcelService>((ref) {
@@ -166,6 +171,7 @@ class AppSettingsState {
   final bool encryptProofImages;
   final bool autoSyncOnWifi;
   final bool largeFontAccessibility;
+  final bool useAiVisionOcr;
   final ExcelFormattingOptions excelFormatting;
 
   const AppSettingsState({
@@ -177,6 +183,7 @@ class AppSettingsState {
     this.encryptProofImages = true,
     this.autoSyncOnWifi = true,
     this.largeFontAccessibility = false,
+    this.useAiVisionOcr = true,
     this.excelFormatting = const ExcelFormattingOptions(),
   });
 
@@ -189,6 +196,7 @@ class AppSettingsState {
     bool? encryptProofImages,
     bool? autoSyncOnWifi,
     bool? largeFontAccessibility,
+    bool? useAiVisionOcr,
     ExcelFormattingOptions? excelFormatting,
   }) {
     return AppSettingsState(
@@ -202,6 +210,7 @@ class AppSettingsState {
       autoSyncOnWifi: autoSyncOnWifi ?? this.autoSyncOnWifi,
       largeFontAccessibility:
           largeFontAccessibility ?? this.largeFontAccessibility,
+      useAiVisionOcr: useAiVisionOcr ?? this.useAiVisionOcr,
       excelFormatting: excelFormatting ?? this.excelFormatting,
     );
   }
@@ -234,6 +243,9 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
 
   void setLargeFontAccessibility(bool v) =>
       state = state.copyWith(largeFontAccessibility: v);
+
+  void setUseAiVisionOcr(bool v) =>
+      state = state.copyWith(useAiVisionOcr: v);
 
   void setExcelFormatting(ExcelFormattingOptions opts) =>
       state = state.copyWith(excelFormatting: opts);

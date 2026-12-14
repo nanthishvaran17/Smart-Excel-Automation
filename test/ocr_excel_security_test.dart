@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:smart_mark_scan/data/datasources/local_database.dart';
 import 'package:smart_mark_scan/data/repositories/local_storage_repository.dart';
+import 'package:smart_mark_scan/data/services/ai_vision_ocr_service.dart';
 import 'package:smart_mark_scan/data/services/auth_security_service.dart';
 import 'package:smart_mark_scan/data/services/excel_service.dart';
 import 'package:smart_mark_scan/data/services/ocr_service.dart';
@@ -431,4 +432,117 @@ void main() {
     expect(headerCell.cellStyle?.isBold, isTrue);
     expect(headerCell.cellStyle?.leftBorder.borderStyle, BorderStyle.Thin);
   });
+
+  test('OcrService.cleanDigitLookalikes repairs noisy phone digits while keeping alphanumeric IDs intact', () {
+    expect(OcrService.cleanDigitLookalikes('84y0251663.'), '8490251663');
+    expect(OcrService.cleanDigitLookalikes('97889l1421,'), '9788911421');
+    expect(OcrService.cleanDigitLookalikes('21CS101'), '21CS101');
+    expect(OcrService.cleanDigitLookalikes('INV-101'), 'INV-101');
+    expect(OcrService.cleanDigitLookalikes('சந்திரேசன்'), 'சந்திரேசன்');
+  });
+
+  test('TableDetectorService predicts semantic Name / Phone Number / Place headers and preserves phones as idCode', () {
+    const rawGrid = DetectedTableGrid(
+      rowDividers: [0.1, 0.4, 0.7, 0.95],
+      colDividers: [0.05, 0.14, 0.42, 0.74, 0.95],
+      detectedHeaders: [],
+      cells: [
+        ['1', 'சந்திரேசன்', '9788911421', 'ஈசர்'],
+        ['2', 'நந்தா', '8344282168', 'ஏமூர்'],
+        ['3', 'தீர்த்தமலை துரை', '84y0251663.', ''],
+      ],
+      cellConfidences: [
+        [0.95, 0.95, 0.95, 0.95],
+        [0.95, 0.95, 0.95, 0.95],
+        [0.95, 0.95, 0.88, 0.95],
+      ],
+    );
+
+    final predicted = TableDetectorService.predictSemanticHeadersAndRelations(rawGrid);
+    expect(predicted.detectedHeaders, ['S.No', 'Name', 'Phone Number', 'Place / Relation']);
+    expect(predicted.cells[2][2], '8490251663');
+
+    final colTypes = TableDetectorService.inferColumnTypes(predicted);
+    expect(colTypes[2], ColumnValueType.idCode);
+
+    expect(
+      TableDetectorService.isLikelyGarbledOrSparseOcr(
+        const DetectedTableGrid(
+          rowDividers: [0.1, 0.5],
+          colDividers: [0.1, 0.4, 0.7],
+          detectedHeaders: ['ifloosl', '', ''],
+          cells: [
+            ['', '', '84y0251663.'],
+          ],
+          cellConfidences: [
+            [0.5, 0.5, 0.6],
+          ],
+        ),
+      ),
+      isTrue,
+    );
+    expect(TableDetectorService.isLikelyGarbledOrSparseOcr(predicted), isFalse);
+  });
+
+  test('AiVisionOcrService extracts handwritten Tamil notebook table cleanly from Gemini API response', () async {
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      server.listen((req) async {
+        expect(req.method, 'POST');
+        await req.drain<void>();
+        final payload = jsonEncode({
+          'candidates': [
+            {
+              'content': {
+                'parts': [
+                  {
+                    'text': jsonEncode({
+                      'headers': ['S.No', 'Name', 'Phone Number', 'Place / Relation'],
+                      'rows': [
+                        ['1', 'சந்திரேசன்', '9788911421', 'ஈசர்'],
+                        ['3', 'தீர்த்தமலை துரை', '8940251663', ''],
+                        ['8', 'ருத்திரயன்', '9443948976 / 9486070925', 'கலெக்டர் ஆபீஸ்'],
+                        ['9', 'மாரியப்பன்', '9524405654 / 9597130980', 'சேலம்'],
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        });
+        req.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..add(utf8.encode(payload));
+        await req.response.close();
+      });
+
+      final aiSvc = AiVisionOcrService(
+        AuthSecurityService(),
+        geminiBaseUriOverride: Uri.parse('http://127.0.0.1:${server.port}/v1beta'),
+      );
+
+      final grid = await aiSvc.extractStructuredTableWithAi(
+        imageBytes: Uint8List.fromList([1, 2, 3, 4]),
+        overrideApiKey: 'AIzaTestDummyKey123',
+        hintContext: 'Phone Book',
+      );
+
+      expect(grid.detectedHeaders, ['S.No', 'Name', 'Phone Number', 'Place / Relation']);
+      expect(grid.cells.length, 4);
+      expect(grid.cells[0], ['1', 'சந்திரேசன்', '9788911421', 'ஈசர்']);
+      expect(grid.cells[2][2], '9443948976 / 9486070925');
+      expect(grid.cells[3][3], 'சேலம்');
+
+      final ocrResult = AiVisionOcrService.gridToOcrResult(grid);
+      expect(ocrResult.extractedKeyValues['Name'], 'சந்திரேசன்');
+      expect(ocrResult.extractedKeyValues['Phone Number'], '9788911421');
+      expect(ocrResult.extractedLines.length, 4);
+    }, _DirectHttpOverrides());
+  });
 }
+
+class _DirectHttpOverrides extends HttpOverrides {}

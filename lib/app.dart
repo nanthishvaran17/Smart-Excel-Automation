@@ -36,6 +36,8 @@ class SmartMarkScanApp extends ConsumerWidget {
       themeMode: themeMode,
       theme: AppTheme.light(palette: palette),
       darkTheme: AppTheme.dark(palette: palette),
+      themeAnimationDuration: const Duration(milliseconds: 380),
+      themeAnimationCurve: Curves.easeInOutCubic,
       builder: (context, child) {
         final isDark = Theme.of(context).brightness == Brightness.dark;
         final overlayStyle = SystemUiOverlayStyle(

@@ -13,6 +13,7 @@ import '../../domain/entities/scanning.dart';
 import '../../domain/entities/templates.dart';
 import '../providers/app_providers.dart';
 import '../screens/table_editor_screen.dart';
+import 'ai_vision_setup_sheet.dart';
 import 'excel_power_sheets.dart';
 import 'excel_preview_sheet.dart';
 import 'google_drive_picker_sheet.dart';
@@ -889,6 +890,70 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
               ],
             ),
             const SizedBox(height: 12),
+
+            if (_isTableScan &&
+                TableDetectorService.isLikelyGarbledOrSparseOcr(
+                  widget.tableGrid!,
+                ))
+              FutureBuilder<bool>(
+                future:
+                    ref.read(aiVisionOcrServiceProvider).hasConfiguredApiKey(),
+                builder: (context, snap) {
+                  if (snap.data == true) return const SizedBox.shrink();
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: AppTheme.warning.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: AppTheme.warning.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.auto_awesome_rounded,
+                            color: AppTheme.warning,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Handwritten or Tamil text looks unclear offline. Setup AI Vision OCR for accurate names & numbers.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          TextButton(
+                            onPressed: _isSaving
+                                ? null
+                                : () async {
+                                    final saved = await showAiVisionSetupSheet(
+                                      context,
+                                      ref,
+                                    );
+                                    if (saved && context.mounted) {
+                                      setState(() {});
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        const SnackBar(
+                                          content: Text(
+                                            'AI Vision OCR saved! Re-scan this image for Tamil & handwriting accuracy.',
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                  },
+                            child: const Text('Setup AI'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
 
             // 1. Compact Destination Summary Card (expandable on demand)
             SmartCard(

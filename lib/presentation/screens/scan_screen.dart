@@ -11,6 +11,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
 import '../../core/widgets/empty_state_view.dart';
 import '../../core/widgets/top_pull_down_drawer.dart';
+import '../../data/services/ai_vision_ocr_service.dart';
 import '../../data/services/excel_service.dart';
 import '../../data/services/image_processing_service.dart';
 import '../../data/services/ocr_service.dart';
@@ -345,65 +346,91 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         if (isSample) {
           finalGrid = TableDetectorService.defaultSampleGrid();
         } else {
-          // Send crisp un-altered frame first so camera edge text is never cropped out;
-          // fall back to contrast-enhanced frame if needed.
-          final primaryBytes = rawBytes;
-          final secondaryBytes = processed.enhancedBytes;
-          final ocrSvc = ref.read(ocrServiceProvider);
-
-          List<OcrPositionedElement> tableElements = const [];
-          try {
-            tableElements =
-                await ocrSvc.recognizeTableElementsFromBytes(primaryBytes);
-          } catch (_) {
-            tableElements = const [];
+          DetectedTableGrid? aiGrid;
+          if (settings.useAiVisionOcr) {
+            final aiSvc = ref.read(aiVisionOcrServiceProvider);
+            if (await aiSvc.hasConfiguredApiKey()) {
+              try {
+                aiGrid = await aiSvc.extractStructuredTableWithAi(
+                  imageBytes:
+                      fromUploadedImage ? rawBytes : processed.croppedRegionBytes,
+                  hintContext: ws.excelPreview?.headers.join(', '),
+                );
+              } catch (_) {
+                aiGrid = null;
+              }
+            }
           }
-          if (tableElements.isEmpty) {
+
+          if (aiGrid != null &&
+              aiGrid.cells.any((r) => r.any((c) => c.trim().isNotEmpty))) {
+            finalGrid = aiGrid;
+          } else {
+            // Send crisp un-altered frame first so camera edge text is never cropped out;
+            // fall back to contrast-enhanced frame if needed.
+            final primaryBytes = rawBytes;
+            final secondaryBytes = processed.enhancedBytes;
+            final ocrSvc = ref.read(ocrServiceProvider);
+
+            List<OcrPositionedElement> tableElements = const [];
             try {
               tableElements =
-                  await ocrSvc.recognizeTableElementsFromBytes(secondaryBytes);
+                  await ocrSvc.recognizeTableElementsFromBytes(primaryBytes);
             } catch (_) {
               tableElements = const [];
             }
-          }
+            if (tableElements.isEmpty) {
+              try {
+                tableElements =
+                    await ocrSvc.recognizeTableElementsFromBytes(secondaryBytes);
+              } catch (_) {
+                tableElements = const [];
+              }
+            }
 
-          finalGrid = await ref
-              .read(tableDetectorServiceProvider)
-              .detectTableGridWithOcr(
-                primaryBytes,
-                ocrElements: tableElements,
-              );
+            finalGrid = await ref
+                .read(tableDetectorServiceProvider)
+                .detectTableGridWithOcr(
+                  primaryBytes,
+                  ocrElements: tableElements,
+                );
 
-          if (!TableDetectorService.isCoherentTableGrid(finalGrid)) {
-            OcrRecognitionResult? fallbackOcr;
-            try {
-              fallbackOcr = await ocrSvc.recognizeFromBytes(
-                imageBytes: primaryBytes,
-                valueType: session.valueType,
-              );
-              if (fallbackOcr.rawText.trim().isEmpty &&
-                  fallbackOcr.extractedLines.isEmpty) {
+            if (!TableDetectorService.isCoherentTableGrid(finalGrid)) {
+              OcrRecognitionResult? fallbackOcr;
+              try {
                 fallbackOcr = await ocrSvc.recognizeFromBytes(
-                  imageBytes: secondaryBytes,
+                  imageBytes: primaryBytes,
                   valueType: session.valueType,
                 );
+                if (fallbackOcr.rawText.trim().isEmpty &&
+                    fallbackOcr.extractedLines.isEmpty) {
+                  fallbackOcr = await ocrSvc.recognizeFromBytes(
+                    imageBytes: secondaryBytes,
+                    valueType: session.valueType,
+                  );
+                }
+              } catch (_) {
+                fallbackOcr = null;
               }
-            } catch (_) {
-              fallbackOcr = null;
-            }
-            if (fallbackOcr != null &&
-                (fallbackOcr.extractedLines.isNotEmpty ||
-                    fallbackOcr.extractedKeyValues.isNotEmpty ||
-                    fallbackOcr.filteredValue.trim().isNotEmpty)) {
-              final structured =
-                  TableDetectorService.buildStructuredGridFromOcrResult(
-                fallbackOcr,
-              );
-              if (structured.cells.any((r) => r.any((c) => c.trim().isNotEmpty))) {
-                finalGrid = structured;
+              if (fallbackOcr != null &&
+                  (fallbackOcr.extractedLines.isNotEmpty ||
+                      fallbackOcr.extractedKeyValues.isNotEmpty ||
+                      fallbackOcr.filteredValue.trim().isNotEmpty)) {
+                final structured =
+                    TableDetectorService.buildStructuredGridFromOcrResult(
+                  fallbackOcr,
+                );
+                if (structured.cells
+                    .any((r) => r.any((c) => c.trim().isNotEmpty))) {
+                  finalGrid = structured;
+                }
               }
             }
           }
+
+          finalGrid = TableDetectorService.predictSemanticHeadersAndRelations(
+            finalGrid,
+          );
 
           final hasAnyExtractedCell = finalGrid.cells
               .any((r) => r.any((c) => c.trim().isNotEmpty));
@@ -500,31 +527,50 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
           fromUploadedImage ? rawBytes : processed.croppedRegionBytes;
 
       OcrRecognitionResult? ocr;
-      try {
-        ocr = await ref.read(ocrServiceProvider).recognizeFromBytes(
+      if (!isSample && mode != ScanMode.singleValue && settings.useAiVisionOcr) {
+        final aiSvc = ref.read(aiVisionOcrServiceProvider);
+        if (await aiSvc.hasConfiguredApiKey()) {
+          try {
+            final aiGrid = await aiSvc.extractStructuredTableWithAi(
               imageBytes: primaryOcrBytes,
-              valueType: session.valueType,
-              ocrCorrections: corrections,
-              knownKeys: knownKeys,
+              hintContext: ws.excelPreview?.headers.join(', '),
             );
-        if (ocr.filteredValue.isEmpty && ocr.rawText.isEmpty) {
-          final fallbackBytes = primaryOcrBytes == rawBytes
-              ? processed.enhancedBytes
-              : rawBytes;
-          final fullPageOcr =
-              await ref.read(ocrServiceProvider).recognizeFromBytes(
-                    imageBytes: fallbackBytes,
-                    valueType: session.valueType,
-                    ocrCorrections: corrections,
-                    knownKeys: knownKeys,
-                  );
-          if (fullPageOcr.filteredValue.isNotEmpty ||
-              fullPageOcr.rawText.isNotEmpty) {
-            ocr = fullPageOcr;
+            if (aiGrid.cells.any((r) => r.any((c) => c.trim().isNotEmpty))) {
+              ocr = AiVisionOcrService.gridToOcrResult(aiGrid);
+            }
+          } catch (_) {
+            ocr = null;
           }
         }
-      } catch (_) {
-        ocr = null;
+      }
+
+      if (ocr == null) {
+        try {
+          ocr = await ref.read(ocrServiceProvider).recognizeFromBytes(
+                imageBytes: primaryOcrBytes,
+                valueType: session.valueType,
+                ocrCorrections: corrections,
+                knownKeys: knownKeys,
+              );
+          if (ocr.filteredValue.isEmpty && ocr.rawText.isEmpty) {
+            final fallbackBytes = primaryOcrBytes == rawBytes
+                ? processed.enhancedBytes
+                : rawBytes;
+            final fullPageOcr =
+                await ref.read(ocrServiceProvider).recognizeFromBytes(
+                      imageBytes: fallbackBytes,
+                      valueType: session.valueType,
+                      ocrCorrections: corrections,
+                      knownKeys: knownKeys,
+                    );
+            if (fullPageOcr.filteredValue.isNotEmpty ||
+                fullPageOcr.rawText.isNotEmpty) {
+              ocr = fullPageOcr;
+            }
+          }
+        } catch (_) {
+          ocr = null;
+        }
       }
 
       if (ocr == null || (ocr.filteredValue.isEmpty && ocr.rawText.isEmpty)) {

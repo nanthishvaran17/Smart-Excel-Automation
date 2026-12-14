@@ -8,6 +8,16 @@ enum AppColorPalette {
     primary: Color(0xFF1D4ED8),
     accent: Color(0xFF10B981),
   ),
+  telegramSky(
+    label: 'Telegram Blue',
+    primary: Color(0xFF2AABEE),
+    accent: Color(0xFF229ED9),
+  ),
+  blinkitFresh(
+    label: 'Blinkit Fresh',
+    primary: Color(0xFF0C831F),
+    accent: Color(0xFFF8CB46),
+  ),
   tealAmber(
     label: 'Deep Teal',
     primary: Color(0xFF0F766E),
