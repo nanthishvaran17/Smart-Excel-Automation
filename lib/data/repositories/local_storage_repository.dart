@@ -120,8 +120,8 @@ class SqliteStorageRepository implements LocalStorageRepository {
         : await db.query(
             'scan_results',
             where:
-                'LOWER(row_key) LIKE ? OR LOWER(row_label) LIKE ? OR LOWER(confirmed_value) LIKE ? OR LOWER(raw_ocr_text) LIKE ?',
-            whereArgs: [q, q, q, q],
+                'LOWER(row_key) LIKE ? OR LOWER(row_label) LIKE ? OR LOWER(confirmed_value) LIKE ? OR LOWER(raw_ocr_text) LIKE ? OR LOWER(extra_column_values_json) LIKE ?',
+            whereArgs: [q, q, q, q, q],
             orderBy: 'scanned_at DESC',
           );
     return rows.map(_mapResult).toList();

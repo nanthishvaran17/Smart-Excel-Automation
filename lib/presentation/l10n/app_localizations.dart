@@ -77,7 +77,7 @@ class AppLocalizations {
     'voice_confirm': 'Voice',
     'low_conf_warning': 'Highlighted characters have lower OCR confidence — quick check recommended.',
     'files_title': 'Sheets & Scanned Entries',
-    'search_hint': 'Search scanned entries or sheets...',
+    'search_hint': 'Search entries or sheets...',
     'filter_options': 'Filter & Sort',
     'reset': 'Reset',
     'apply_filters': 'Apply Filters',
