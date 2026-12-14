@@ -1602,6 +1602,26 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                   const SizedBox(height: 8),
                   SizedBox(
                     width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        final updated = await showPasteTextToExcelSheet(
+                          context,
+                          ref,
+                          preview,
+                        );
+                        if (updated != null && context.mounted) {
+                          await showExcelWorkbookPreviewSheet(context, updated);
+                        }
+                      },
+                      icon: const Icon(Icons.content_paste_go_rounded, size: 18),
+                      label: const Text('Paste WhatsApp / SMS Text → Excel'),
+                    ),
+                  ),
+                ],
+                if (preview != null) ...[
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
                     child: FilledButton.tonalIcon(
                       onPressed: () async {
                         try {

@@ -408,8 +408,233 @@ class ExcelAutomationService {
   }
 
   // ---------------------------------------------------------------------------
-  // #1 Auto-Formula & Column Summary Engine
+  // #1 Auto-Formula & Column Summary Engine + Mobile Formula Evaluator
   // ---------------------------------------------------------------------------
+
+  bool _isSummaryTotalRow(List<String> row) {
+    final first = row.isNotEmpty ? row.first.trim().toUpperCase() : '';
+    if (first == 'SUM' ||
+        first == 'AVERAGE' ||
+        first == 'COUNT' ||
+        first == 'MIN' ||
+        first == 'MAX' ||
+        first == 'GRAND TOTAL' ||
+        first == 'TOTAL') {
+      return row.any((c) => RegExp(r'^=\s*(SUM|AVERAGE|AVG|COUNT|MIN|MAX)\(', caseSensitive: false).hasMatch(c.trim()));
+    }
+    return false;
+  }
+
+  /// Evaluates any `=FORMULA` cells (`SUM`, `AVERAGE`, `COUNT`, `MIN`, `MAX`,
+  /// `B2*C2`, etc.) across [preview.sampleRows] for live display & totals.
+  List<List<String>> evaluateSheetValues(ExcelWorkbookPreview preview) {
+    if (preview.sampleRows.isEmpty) return const [];
+    final rowIdxLookup = <int, List<String>>{};
+    for (var i = 0; i < preview.sampleRows.length; i++) {
+      final oneBasedExcelRow = (i < preview.sampleRowSheetIndices.length
+              ? preview.sampleRowSheetIndices[i]
+              : (preview.headerRowIndex + 1 + i)) +
+          1;
+      rowIdxLookup[oneBasedExcelRow] = preview.sampleRows[i];
+    }
+
+    final cache = <String, String>{};
+    String evalCell(int oneBasedRow, int colIdx, Set<String> visiting) {
+      final key = '$oneBasedRow:$colIdx';
+      if (cache.containsKey(key)) return cache[key]!;
+      final row = rowIdxLookup[oneBasedRow];
+      if (row == null || colIdx < 0 || colIdx >= row.length) return '';
+      final raw = row[colIdx].trim();
+      if (!raw.startsWith('=') || raw.length <= 1) {
+        cache[key] = raw;
+        return raw;
+      }
+      if (!visiting.add(key)) return raw;
+      try {
+        final evaluated = _evaluateFormulaExpr(
+          raw.substring(1).trim(),
+          rowIdxLookup: rowIdxLookup,
+          evalCell: evalCell,
+          visiting: visiting,
+        );
+        cache[key] = evaluated ?? raw;
+        return cache[key]!;
+      } finally {
+        visiting.remove(key);
+      }
+    }
+
+    return List<List<String>>.generate(preview.sampleRows.length, (r) {
+      final excelOneBased = (r < preview.sampleRowSheetIndices.length
+              ? preview.sampleRowSheetIndices[r]
+              : (preview.headerRowIndex + 1 + r)) +
+          1;
+      final row = preview.sampleRows[r];
+      return List<String>.generate(
+        row.length,
+        (c) => evalCell(excelOneBased, c, <String>{}),
+      );
+    });
+  }
+
+  String? _evaluateFormulaExpr(
+    String expr, {
+    required Map<int, List<String>> rowIdxLookup,
+    required String Function(int oneBasedRow, int colIdx, Set<String> visiting)
+        evalCell,
+    required Set<String> visiting,
+  }) {
+    if (visiting.length > 8) return null;
+
+    // 1. Expand range functions: SUM(C2:C10), AVERAGE(...), COUNT(...), MIN(...), MAX(...)
+    final expanded = expr.replaceAllMapped(
+      RegExp(
+        r'\b(SUM|AVERAGE|AVG|COUNTA|COUNT|MIN|MAX)\s*\(\s*([A-Za-z]+\d+\s*:\s*[A-Za-z]+\d+)\s*\)',
+        caseSensitive: false,
+      ),
+      (m) {
+        final fn = m.group(1)!.toUpperCase();
+        final rangeParts = m.group(2)!.split(':');
+        final start = _parseCellRef(rangeParts[0].trim());
+        final end = _parseCellRef(rangeParts[1].trim());
+        if (start == null || end == null) return '0';
+
+        final vals = <double>[];
+        var nonEmpty = 0;
+        final minR = start.row < end.row ? start.row : end.row;
+        final maxR = start.row > end.row ? start.row : end.row;
+        final minC = start.col < end.col ? start.col : end.col;
+        final maxC = start.col > end.col ? start.col : end.col;
+
+        for (var r = minR; r <= maxR; r++) {
+          for (var c = minC; c <= maxC; c++) {
+            final s = evalCell(r, c, visiting);
+            if (s.trim().isNotEmpty) nonEmpty++;
+            final n = tryParseFlexibleNumber(s);
+            if (n != null && n.isFinite) vals.add(n);
+          }
+        }
+        final out = switch (fn) {
+          'SUM' => vals.fold<double>(0, (a, b) => a + b),
+          'AVERAGE' || 'AVG' =>
+            vals.isEmpty ? 0.0 : vals.reduce((a, b) => a + b) / vals.length,
+          'COUNT' => vals.length.toDouble(),
+          'COUNTA' => nonEmpty.toDouble(),
+          'MIN' => vals.isEmpty ? 0.0 : vals.reduce((a, b) => a < b ? a : b),
+          'MAX' => vals.isEmpty ? 0.0 : vals.reduce((a, b) => a > b ? a : b),
+          _ => 0.0,
+        };
+        return out.toString();
+      },
+    );
+
+    // 2. Replace standalone single-cell references like B2 or C14
+    final withValues = expanded.replaceAllMapped(
+      RegExp(r'\b([A-Za-z]{1,3})(\d{1,5})\b'),
+      (m) {
+        final col = ExcelService.columnLetterToIndex(m.group(1)!);
+        final row = int.tryParse(m.group(2)!) ?? 0;
+        final v = evalCell(row, col, visiting);
+        final num = tryParseFlexibleNumber(v);
+        return (num ?? 0).toString();
+      },
+    );
+
+    final numResult = _evalArithmeticExpr(withValues);
+    if (numResult == null || !numResult.isFinite) return null;
+    return formatCompactNumber(numResult);
+  }
+
+  ({int row, int col})? _parseCellRef(String ref) {
+    final m = RegExp(r'^([A-Za-z]{1,3})(\d{1,5})$').firstMatch(ref);
+    if (m == null) return null;
+    final col = ExcelService.columnLetterToIndex(m.group(1)!);
+    final row = int.tryParse(m.group(2)!);
+    if (row == null) return null;
+    return (row: row, col: col);
+  }
+
+  double? _evalArithmeticExpr(String raw) {
+    final tokens = <String>[];
+    final s = raw.replaceAll(' ', '');
+    var i = 0;
+    while (i < s.length) {
+      final ch = s[i];
+      if ('+-*/()'.contains(ch)) {
+        // Unary minus at start or after operator / '('
+        if (ch == '-' &&
+            (tokens.isEmpty || '+-*/('.contains(tokens.last))) {
+          final start = i;
+          i++;
+          while (i < s.length && RegExp(r'[0-9.]').hasMatch(s[i])) {
+            i++;
+          }
+          tokens.add(s.substring(start, i));
+          continue;
+        }
+        tokens.add(ch);
+        i++;
+      } else if (RegExp(r'[0-9.]').hasMatch(ch)) {
+        final start = i;
+        while (i < s.length && RegExp(r'[0-9.]').hasMatch(s[i])) {
+          i++;
+        }
+        tokens.add(s.substring(start, i));
+      } else {
+        return null;
+      }
+    }
+    if (tokens.isEmpty) return null;
+
+    var pos = 0;
+    late final double? Function() parseExpr;
+
+    double? parseFactor() {
+      if (pos >= tokens.length) return null;
+      final t = tokens[pos];
+      if (t == '(') {
+        pos++;
+        final inner = parseExpr();
+        if (pos < tokens.length && tokens[pos] == ')') pos++;
+        return inner;
+      }
+      pos++;
+      return double.tryParse(t);
+    }
+
+    double? parseTerm() {
+      final first = parseFactor();
+      if (first == null) return null;
+      var acc = first;
+      while (pos < tokens.length && (tokens[pos] == '*' || tokens[pos] == '/')) {
+        final op = tokens[pos++];
+        final right = parseFactor();
+        if (right == null) return null;
+        if (op == '*') {
+          acc = acc * right;
+        } else {
+          acc = right == 0 ? 0 : acc / right;
+        }
+      }
+      return acc;
+    }
+
+    parseExpr = () {
+      final first = parseTerm();
+      if (first == null) return null;
+      var acc = first;
+      while (pos < tokens.length && (tokens[pos] == '+' || tokens[pos] == '-')) {
+        final op = tokens[pos++];
+        final right = parseTerm();
+        if (right == null) return null;
+        acc = op == '+' ? acc + right : acc - right;
+      }
+      return acc;
+    };
+
+    final res = parseExpr();
+    return pos == tokens.length ? res : null;
+  }
 
   List<ColumnSummaryStats> computeColumnSummaries(ExcelWorkbookPreview preview) {
     final colCount = preview.headers.isNotEmpty
@@ -417,6 +642,7 @@ class ExcelAutomationService {
         : (preview.sampleRows.isNotEmpty ? preview.sampleRows.first.length : 0);
     if (colCount == 0) return const [];
 
+    final evaluatedRows = evaluateSheetValues(preview);
     final stats = <ColumnSummaryStats>[];
     for (var c = 0; c < colCount; c++) {
       var nonEmpty = 0;
@@ -428,7 +654,9 @@ class ExcelAutomationService {
       final seen = <String>{};
       var dupes = 0;
 
-      for (final row in preview.sampleRows) {
+      for (var r = 0; r < evaluatedRows.length; r++) {
+        if (_isSummaryTotalRow(preview.sampleRows[r])) continue;
+        final row = evaluatedRows[r];
         final raw = c < row.length ? row[c].trim() : '';
         if (raw.isEmpty) {
           empty++;
@@ -1233,8 +1461,11 @@ class ExcelAutomationService {
 
     final groups = <String, List<double>>{};
     final counts = <String, int>{};
+    final evaluatedRows = evaluateSheetValues(preview);
 
-    for (final row in preview.sampleRows) {
+    for (var r = 0; r < evaluatedRows.length; r++) {
+      if (_isSummaryTotalRow(preview.sampleRows[r])) continue;
+      final row = evaluatedRows[r];
       if (row.every((c) => c.trim().isEmpty)) continue;
       final catRaw =
           groupColIndex < row.length ? row[groupColIndex].trim() : '';
@@ -1339,15 +1570,17 @@ class ExcelAutomationService {
     int? sortColumnIndex,
     PreviewSortOrder sortOrder = PreviewSortOrder.original,
     Set<int>? onlyFlaggedRowIndices,
+    List<List<String>>? overrideDisplayRows,
   }) {
     final q = searchQuery.trim().toLowerCase();
+    final sourceRows = overrideDisplayRows ?? preview.sampleRows;
     final matched = <({List<String> row, int sheetIdx})>[];
 
-    for (var r = 0; r < preview.sampleRows.length; r++) {
+    for (var r = 0; r < sourceRows.length; r++) {
       if (onlyFlaggedRowIndices != null && !onlyFlaggedRowIndices.contains(r)) {
         continue;
       }
-      final row = preview.sampleRows[r];
+      final row = sourceRows[r];
       if (q.isNotEmpty && !row.any((c) => c.toLowerCase().contains(q))) {
         continue;
       }
@@ -1385,7 +1618,7 @@ class ExcelAutomationService {
     List<List<String>>? overrideRows,
     int maxRows = 25,
   }) {
-    final rows = overrideRows ?? preview.sampleRows;
+    final rows = overrideRows ?? evaluateSheetValues(preview);
     final stats = computeColumnSummaries(preview);
     final numericCols = stats.where((s) => s.hasNumericData).toList();
     final buf = StringBuffer()
@@ -1453,5 +1686,201 @@ class ExcelAutomationService {
       flush: true,
     );
     return path;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Row & Column Structure Ops + Smart Mobile Auto-Fill + Clipboard Text->Rows
+  // ---------------------------------------------------------------------------
+
+  Future<ExcelWorkbookPreview> deleteRowAt({
+    required String filePath,
+    required String sheetName,
+    required int sheetRowIndex,
+  }) async {
+    await _mutateWorkbook(
+      filePath: filePath,
+      sheetName: sheetName,
+      transform: (book, resolvedSheet, sheet, headerIdx) {
+        final rows = _sheetToTextMatrix(sheet);
+        if (sheetRowIndex <= headerIdx || sheetRowIndex >= rows.length) return;
+        rows.removeAt(sheetRowIndex);
+        _rewriteSheetRows(book, resolvedSheet, rows);
+      },
+    );
+    return _excelService.inspectWorkbook(filePath, preferredSheet: sheetName);
+  }
+
+  Future<ExcelWorkbookPreview> duplicateRowAt({
+    required String filePath,
+    required String sheetName,
+    required int sheetRowIndex,
+  }) async {
+    await _mutateWorkbook(
+      filePath: filePath,
+      sheetName: sheetName,
+      transform: (book, resolvedSheet, sheet, headerIdx) {
+        final rows = _sheetToTextMatrix(sheet);
+        if (sheetRowIndex <= headerIdx || sheetRowIndex >= rows.length) return;
+        final clone = List<String>.from(rows[sheetRowIndex]);
+        rows.insert(sheetRowIndex + 1, clone);
+        _rewriteSheetRows(book, resolvedSheet, rows);
+      },
+    );
+    return _excelService.inspectWorkbook(filePath, preferredSheet: sheetName);
+  }
+
+  Future<ExcelWorkbookPreview> addColumnToSheet({
+    required String filePath,
+    required String sheetName,
+    required String headerName,
+    String defaultValue = '',
+  }) async {
+    final cleanHeader = headerName.trim();
+    if (cleanHeader.isEmpty) {
+      throw ArgumentError('Column header cannot be empty.');
+    }
+    await _mutateWorkbook(
+      filePath: filePath,
+      sheetName: sheetName,
+      transform: (book, resolvedSheet, sheet, headerIdx) {
+        final rows = _sheetToTextMatrix(sheet);
+        final nextCol = rows.fold<int>(0, (p, r) => r.length > p ? r.length : p);
+        sheet.updateCell(
+          CellIndex.indexByColumnRow(columnIndex: nextCol, rowIndex: headerIdx),
+          TextCellValue(cleanHeader),
+        );
+        if (defaultValue.trim().isNotEmpty) {
+          final type = tryParseFlexibleNumber(defaultValue) != null
+              ? ColumnValueType.number
+              : ColumnValueType.text;
+          for (var r = headerIdx + 1; r < rows.length; r++) {
+            if (rows[r].every((c) => c.trim().isEmpty)) continue;
+            sheet.updateCell(
+              CellIndex.indexByColumnRow(columnIndex: nextCol, rowIndex: r),
+              ExcelService.toTypedCellValue(defaultValue, type),
+            );
+          }
+        }
+      },
+    );
+    return _excelService.inspectWorkbook(filePath, preferredSheet: sheetName);
+  }
+
+  /// Auto-suggests Today's Date (`YYYY-MM-DD`) or Next Serial/ID (`INV-103`, `4`)
+  /// when opening Add Row so users don't type repetitive IDs & dates.
+  String suggestNextValueForColumn(
+    ExcelWorkbookPreview preview,
+    int colIndex,
+  ) {
+    final header = colIndex < preview.headers.length
+        ? preview.headers[colIndex].trim().toLowerCase()
+        : '';
+    if (header.contains('date')) {
+      final now = DateTime.now();
+      return '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    }
+
+    final existing = <String>[
+      for (final row in preview.sampleRows)
+        if (colIndex < row.length && row[colIndex].trim().isNotEmpty)
+          row[colIndex].trim(),
+    ];
+    if (existing.isEmpty) {
+      if (header == 's.no' || header == 'sno' || header == 'sl.no' || header == '#') {
+        return '1';
+      }
+      return '';
+    }
+
+    final isIdOrSerial = header == 'id' ||
+        header.contains('sno') ||
+        header.contains('s.no') ||
+        header.contains('inv') ||
+        header.contains('bill') ||
+        header.contains('code') ||
+        header.contains('ref') ||
+        header.contains('reg');
+    if (!isIdOrSerial) return '';
+
+    final last = existing.last;
+    final m = RegExp(r'^(.*?)(\d+)$').firstMatch(last);
+    if (m == null) return '';
+    final prefix = m.group(1)!;
+    final numPart = m.group(2)!;
+    final nextNum = (int.tryParse(numPart) ?? 0) + 1;
+    final padded = nextNum.toString().padLeft(numPart.length, '0');
+    return '$prefix$padded';
+  }
+
+  /// Returns top distinct recurring values in [colIndex] as quick-tap chips
+  /// (e.g. `Paid`, `Pending`, `Food`, `Travel`).
+  List<String> suggestTopChoicesForColumn(
+    ExcelWorkbookPreview preview,
+    int colIndex, {
+    int limit = 5,
+  }) {
+    final header = colIndex < preview.headers.length
+        ? preview.headers[colIndex].trim().toLowerCase()
+        : '';
+    final counts = <String, int>{};
+    for (var r = 0; r < preview.sampleRows.length; r++) {
+      if (_isSummaryTotalRow(preview.sampleRows[r])) continue;
+      final val = colIndex < preview.sampleRows[r].length
+          ? preview.sampleRows[r][colIndex].trim()
+          : '';
+      if (val.isEmpty || val.startsWith('=')) continue;
+      counts[val] = (counts[val] ?? 0) + 1;
+    }
+
+    final recurring = counts.entries
+        .where((e) => e.value >= 2 || counts.length <= 6)
+        .toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final out = recurring.map((e) => e.key).take(limit).toList();
+    if (out.isEmpty && header.contains('status')) {
+      return const ['Paid', 'Pending', 'Completed'];
+    }
+    return out;
+  }
+
+  /// Parses multi-line WhatsApp / SMS / Email / Tab-separated text into clean
+  /// tabular rows ready to append into Excel (`Tab`, `|`, `,`, ` - `, `: `, or `Item Amount`).
+  List<List<String>> parseTextBlockToRows(String rawText) {
+    final lines = rawText
+        .replaceAll('\r\n', '\n')
+        .replaceAll('\r', '\n')
+        .split('\n')
+        .map((l) => l.replaceFirst(RegExp(r'^\s*(?:[-*•]+|\d+[.)])\s+'), '').trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+    if (lines.isEmpty) return const [];
+
+    final rows = <List<String>>[];
+    for (final line in lines) {
+      if (line.contains('\t')) {
+        rows.add(line.split('\t').map((c) => c.trim()).toList());
+      } else if (line.contains('|')) {
+        rows.add(line.split('|').map((c) => c.trim()).toList());
+      } else if (line.contains(',')) {
+        rows.add(line.split(',').map((c) => c.trim()).toList());
+      } else if (line.contains(' - ')) {
+        rows.add(line.split(RegExp(r'\s+-\s+')).map((c) => c.trim()).toList());
+      } else if (line.contains(': ')) {
+        rows.add(line.split(RegExp(r':\s+')).map((c) => c.trim()).toList());
+      } else {
+        final trailingAmt = RegExp(
+          r'^(.+?)\s+[₹$€£]?\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)$',
+        ).firstMatch(line);
+        if (trailingAmt != null) {
+          rows.add([
+            trailingAmt.group(1)!.trim(),
+            trailingAmt.group(2)!.replaceAll(',', ''),
+          ]);
+        } else {
+          rows.add([line]);
+        }
+      }
+    }
+    return rows;
   }
 }

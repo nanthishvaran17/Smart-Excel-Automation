@@ -28,19 +28,31 @@ class _SplashOnboardingScreenState
   void initState() {
     super.initState();
     _splashTimer = Timer(const Duration(milliseconds: 900), () async {
-      if (!mounted) return;
-      await ref.read(authProvider.notifier).restoreSession();
-      if (!mounted) return;
-      final auth = ref.read(authProvider);
-      if (auth.isAuthenticated) {
-        await ref.read(workspaceProvider.notifier).loadAll();
+      try {
         if (!mounted) return;
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute(builder: (_) => const MainShell()),
-        );
-        return;
+        await ref
+            .read(authProvider.notifier)
+            .restoreSession()
+            .timeout(const Duration(seconds: 4));
+        if (!mounted) return;
+        final auth = ref.read(authProvider);
+        if (auth.isAuthenticated) {
+          await ref
+              .read(workspaceProvider.notifier)
+              .loadAll()
+              .timeout(const Duration(seconds: 6));
+          if (!mounted) return;
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute(builder: (_) => const MainShell()),
+          );
+          return;
+        }
+      } catch (_) {
+        // Fall through cleanly to onboarding/login if session restore stalls or fails.
       }
-      setState(() => _showSplash = false);
+      if (mounted) {
+        setState(() => _showSplash = false);
+      }
     });
   }
 

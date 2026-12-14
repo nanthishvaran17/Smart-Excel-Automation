@@ -140,6 +140,219 @@ class _ExcelWorkbookEditorSheetState
     }
   }
 
+  Future<void> _showRowActionsSheet({
+    required int displayRowNumber,
+    required int sheetRowIndex,
+  }) async {
+    final action = await showMobileBottomSheet<String>(
+      context: context,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Row $displayRowNumber Actions',
+              style: Theme.of(ctx).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 8),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.copy_all_rounded, color: AppTheme.primary),
+              title: const Text('Duplicate Row Below'),
+              subtitle: const Text('Clone this row for quick repeat entry'),
+              onTap: () => Navigator.pop(ctx, 'duplicate'),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.delete_outline_rounded, color: AppTheme.danger),
+              title: const Text('Delete Row'),
+              onTap: () => Navigator.pop(ctx, 'delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (action == null || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _isBusy = true);
+    try {
+      final updated = action == 'duplicate'
+          ? await ref
+              .read(workspaceProvider.notifier)
+              .duplicateSheetRow(sheetRowIndex)
+          : await ref
+              .read(workspaceProvider.notifier)
+              .deleteSheetRow(sheetRowIndex);
+      if (mounted) {
+        setState(() => _preview = updated);
+        messenger.showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.accent,
+            content: Text(
+              action == 'duplicate'
+                  ? 'Duplicated Row $displayRowNumber'
+                  : 'Deleted Row $displayRowNumber',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(backgroundColor: AppTheme.danger, content: Text('$e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  Future<void> _addColumnDialog() async {
+    final hdrCtrl = TextEditingController();
+    final defCtrl = TextEditingController();
+    final ok = await showMobileBottomSheet<bool>(
+      context: context,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Add New Column',
+              style: Theme.of(ctx).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: hdrCtrl,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Column Header (e.g. Discount, Remarks)',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: defCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Default Value for Existing Rows (Optional)',
+              ),
+            ),
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: () => Navigator.pop(ctx, true),
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('Add Column'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    final header = hdrCtrl.text.trim();
+    final defVal = defCtrl.text.trim();
+    hdrCtrl.dispose();
+    defCtrl.dispose();
+    if (ok != true || header.isEmpty || !mounted) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _isBusy = true);
+    try {
+      final updated = await ref
+          .read(workspaceProvider.notifier)
+          .addColumnToActiveSheet(header, defaultValue: defVal);
+      if (mounted) setState(() => _preview = updated);
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(backgroundColor: AppTheme.danger, content: Text('$e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  Future<void> _addNewTabDialog() async {
+    final tabCtrl = TextEditingController(
+      text: 'Tab_${_preview.sheetNames.length + 1}',
+    );
+    final ok = await showMobileBottomSheet<bool>(
+      context: context,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          AppTheme.s24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Add Worksheet Tab',
+              style: Theme.of(ctx).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: tabCtrl,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'New Tab Name (e.g. Feb_2026, Branch_2)',
+              ),
+            ),
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: () => Navigator.pop(ctx, true),
+                icon: const Icon(Icons.tab_rounded),
+                label: const Text('Create Tab'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    final name = tabCtrl.text.trim();
+    tabCtrl.dispose();
+    if (ok != true || name.isEmpty || !mounted) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _isBusy = true);
+    try {
+      final updated = await ref
+          .read(workspaceProvider.notifier)
+          .addSheetTabAndSelect(
+            tabName: name,
+            headers: _preview.headers,
+          );
+      if (mounted) setState(() => _preview = updated);
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(backgroundColor: AppTheme.danger, content: Text('$e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
   Future<void> _editCellDialog({
     required int rowIndex,
     required int colIndex,
@@ -238,12 +451,22 @@ class _ExcelWorkbookEditorSheetState
     final colCount = _preview.headers.isNotEmpty
         ? _preview.headers.length
         : (_preview.sampleRows.isNotEmpty ? _preview.sampleRows.first.length : 3);
-    final ctrls = List.generate(colCount, (_) => TextEditingController());
+    final autoSvc = ref.read(excelAutomationServiceProvider);
+    final ctrls = List.generate(
+      colCount,
+      (c) => TextEditingController(
+        text: autoSvc.suggestNextValueForColumn(_preview, c),
+      ),
+    );
+    final choicesPerCol = List.generate(
+      colCount,
+      (c) => autoSvc.suggestTopChoicesForColumn(_preview, c),
+    );
     final confirmed = await showMobileBottomSheet<bool>(
       context: context,
       builder: (dCtx) => ConstrainedBox(
         constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(dCtx).height * 0.78,
+          maxHeight: MediaQuery.sizeOf(dCtx).height * 0.80,
         ),
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(
@@ -283,6 +506,22 @@ class _ExcelWorkbookEditorSheetState
                         : 'Column ${ExcelService.indexToColumnLetter(c)}',
                   ),
                 ),
+                if (choicesPerCol[c].isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: choicesPerCol[c]
+                        .map(
+                          (choice) => ActionChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(choice, style: const TextStyle(fontSize: 12)),
+                            onPressed: () => ctrls[c].text = choice,
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ],
                 if (c < colCount - 1) const SizedBox(height: 10),
               ],
               const SizedBox(height: 16),
@@ -572,6 +811,8 @@ class _ExcelWorkbookEditorSheetState
         ? _preview.headers.length
         : (_preview.sampleRows.isNotEmpty ? _preview.sampleRows.first.length : 0);
     final autoSvc = ref.read(excelAutomationServiceProvider);
+    final excelSvc = ref.read(excelServiceProvider);
+    final evaluatedRows = autoSvc.evaluateSheetValues(_preview);
     final summaries = autoSvc.computeColumnSummaries(_preview);
     final numericStats = summaries.where((s) => s.hasNumericData).toList();
     final audit = autoSvc.auditSheetCells(_preview);
@@ -581,6 +822,7 @@ class _ExcelWorkbookEditorSheetState
       sortColumnIndex: _sortCol,
       sortOrder: _sortOrder,
       onlyFlaggedRowIndices: _onlyIssues ? audit.flaggedRowIndices : null,
+      overrideDisplayRows: evaluatedRows,
     );
 
     return ConstrainedBox(
@@ -632,31 +874,76 @@ class _ExcelWorkbookEditorSheetState
                   ],
                 ),
               ),
+              if (excelSvc.canUndo)
+                IconButton(
+                  tooltip: 'Undo last edit',
+                  onPressed: _isBusy
+                      ? null
+                      : () async {
+                          setState(() => _isBusy = true);
+                          try {
+                            final u = await ref
+                                .read(workspaceProvider.notifier)
+                                .undoActiveWorkbookEdit();
+                            if (mounted && u != null) {
+                              setState(() => _preview = u);
+                            }
+                          } finally {
+                            if (mounted) setState(() => _isBusy = false);
+                          }
+                        },
+                  icon: const Icon(Icons.undo_rounded, size: 20),
+                ),
+              if (excelSvc.canRedo)
+                IconButton(
+                  tooltip: 'Redo edit',
+                  onPressed: _isBusy
+                      ? null
+                      : () async {
+                          setState(() => _isBusy = true);
+                          try {
+                            final u = await ref
+                                .read(workspaceProvider.notifier)
+                                .redoActiveWorkbookEdit();
+                            if (mounted && u != null) {
+                              setState(() => _preview = u);
+                            }
+                          } finally {
+                            if (mounted) setState(() => _isBusy = false);
+                          }
+                        },
+                  icon: const Icon(Icons.redo_rounded, size: 20),
+                ),
               IconButton(
                 onPressed: _isBusy ? null : () => Navigator.pop(context),
                 icon: const Icon(Icons.close_rounded),
               ),
             ],
           ),
-          if (_preview.sheetNames.length > 1) ...[
-            const SizedBox(height: 8),
-            SizedBox(
-              height: 36,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: _preview.sheetNames.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 6),
-                itemBuilder: (_, idx) {
-                  final tab = _preview.sheetNames[idx];
-                  return ChoiceChip(
-                    label: Text(tab),
-                    selected: tab == _preview.activeSheet,
-                    onSelected: _isBusy ? null : (_) => _switchTab(tab),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 36,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: _preview.sheetNames.length + 1,
+              separatorBuilder: (_, __) => const SizedBox(width: 6),
+              itemBuilder: (_, idx) {
+                if (idx == _preview.sheetNames.length) {
+                  return ActionChip(
+                    avatar: const Icon(Icons.add_rounded, size: 16),
+                    label: const Text('Tab'),
+                    onPressed: _isBusy ? null : _addNewTabDialog,
                   );
-                },
-              ),
+                }
+                final tab = _preview.sheetNames[idx];
+                return ChoiceChip(
+                  label: Text(tab),
+                  selected: tab == _preview.activeSheet,
+                  onSelected: _isBusy ? null : (_) => _switchTab(tab),
+                );
+              },
             ),
-          ],
+          ),
           const SizedBox(height: 8),
           // #10 In-sheet Search, Sort & Conditional Issues Filter
           if (colCount > 0) ...[
@@ -846,11 +1133,20 @@ class _ExcelWorkbookEditorSheetState
                                   : scheme.surface,
                             ),
                             children: [
-                              _ExcelCellBox(
-                                text: '${r + 1}',
-                                isRowNumber: true,
-                                width: 42,
-                                alignCenter: true,
+                              InkWell(
+                                onTap: _isBusy
+                                    ? null
+                                    : () => _showRowActionsSheet(
+                                          displayRowNumber: r + 1,
+                                          sheetRowIndex:
+                                              filtered.sheetRowIndices[r],
+                                        ),
+                                child: _ExcelCellBox(
+                                  text: '${r + 1}',
+                                  isRowNumber: true,
+                                  width: 42,
+                                  alignCenter: true,
+                                ),
                               ),
                               for (var c = 0; c < colCount; c++)
                                 () {
@@ -860,9 +1156,16 @@ class _ExcelWorkbookEditorSheetState
                                   final issue = origIdx >= 0
                                       ? audit.cellIssues['$origIdx:$c']
                                       : null;
-                                  final cellVal = c < filtered.rows[r].length
+                                  final displayVal = c < filtered.rows[r].length
                                       ? filtered.rows[r][c]
                                       : '';
+                                  final rawEditableVal = (origIdx >= 0 &&
+                                          origIdx < _preview.sampleRows.length &&
+                                          c < _preview.sampleRows[origIdx].length)
+                                      ? _preview.sampleRows[origIdx][c]
+                                      : displayVal;
+                                  final isFormulaCell =
+                                      rawEditableVal.trim().startsWith('=');
                                   final tintColor = switch (issue) {
                                     CellIssueType.blank ||
                                     CellIssueType.negative ||
@@ -870,7 +1173,9 @@ class _ExcelWorkbookEditorSheetState
                                       AppTheme.danger.withValues(alpha: 0.12),
                                     CellIssueType.duplicate =>
                                       AppTheme.warning.withValues(alpha: 0.16),
-                                    null => null,
+                                    null => isFormulaCell
+                                        ? AppTheme.accent.withValues(alpha: 0.08)
+                                        : null,
                                   };
                                   return InkWell(
                                     onTap: _isBusy
@@ -886,7 +1191,7 @@ class _ExcelWorkbookEditorSheetState
                                             _editCellDialog(
                                               rowIndex: sheetRowIdx,
                                               colIndex: c,
-                                              currentValue: cellVal,
+                                              currentValue: rawEditableVal,
                                               title:
                                                   'Edit $colHeader (Row ${r + 1})',
                                             );
@@ -894,7 +1199,10 @@ class _ExcelWorkbookEditorSheetState
                                     child: Container(
                                       color: tintColor,
                                       child: _ExcelCellBox(
-                                        text: cellVal,
+                                        text: isFormulaCell &&
+                                                displayVal != rawEditableVal
+                                            ? 'fx $displayVal'
+                                            : displayVal,
                                         minWidth: 100,
                                       ),
                                     ),
@@ -938,6 +1246,7 @@ class _ExcelWorkbookEditorSheetState
                     onPressed: _isBusy
                         ? null
                         : () async {
+                            final messenger = ScaffoldMessenger.of(context);
                             final res = await showMagicCleanSheet(
                               context,
                               ref,
@@ -945,7 +1254,7 @@ class _ExcelWorkbookEditorSheetState
                             );
                             if (res == null || !mounted) return;
                             setState(() => _preview = res.preview);
-                            ScaffoldMessenger.of(context).showSnackBar(
+                            messenger.showSnackBar(
                               SnackBar(
                                 backgroundColor: AppTheme.accent,
                                 content: Text(
@@ -965,6 +1274,7 @@ class _ExcelWorkbookEditorSheetState
                     onPressed: _isBusy
                         ? null
                         : () async {
+                            final messenger = ScaffoldMessenger.of(context);
                             final res = await showBulkFillAndReplaceSheet(
                               context,
                               ref,
@@ -972,7 +1282,7 @@ class _ExcelWorkbookEditorSheetState
                             );
                             if (res == null || !mounted) return;
                             setState(() => _preview = res.preview);
-                            ScaffoldMessenger.of(context).showSnackBar(
+                            messenger.showSnackBar(
                               SnackBar(
                                 backgroundColor: AppTheme.accent,
                                 content: Text(
@@ -1015,6 +1325,29 @@ class _ExcelWorkbookEditorSheetState
                               setState(() => _preview = updated);
                             }
                           },
+                  ),
+                  const SizedBox(width: 6),
+                  ActionChip(
+                    avatar: const Icon(Icons.content_paste_go_rounded, size: 17),
+                    label: const Text('Paste Text'),
+                    onPressed: _isBusy
+                        ? null
+                        : () async {
+                            final updated = await showPasteTextToExcelSheet(
+                              context,
+                              ref,
+                              _preview,
+                            );
+                            if (updated != null && mounted) {
+                              setState(() => _preview = updated);
+                            }
+                          },
+                  ),
+                  const SizedBox(width: 6),
+                  ActionChip(
+                    avatar: const Icon(Icons.view_column_outlined, size: 17),
+                    label: const Text('+ Column'),
+                    onPressed: _isBusy ? null : _addColumnDialog,
                   ),
                   const SizedBox(width: 6),
                   ActionChip(

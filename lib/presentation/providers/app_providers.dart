@@ -551,8 +551,13 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     final results = active == null
         ? <ScanResult>[]
         : await storage.getResultsForSession(active.id);
-    final googleAccount =
-        await ref.read(googleAuthServiceProvider).tryAutoSilentSignIn();
+    GoogleAccountSession? googleAccount;
+    try {
+      googleAccount =
+          await ref.read(googleAuthServiceProvider).tryAutoSilentSignIn();
+    } catch (_) {
+      googleAccount = null;
+    }
     var googleCfg = await ref.read(googleSheetsServiceProvider).loadSavedConfig();
     if (googleCfg != null &&
         googleAccount != null &&
@@ -2051,6 +2056,113 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
         );
     state = state.copyWith(excelPreview: res.preview);
     return res;
+  }
+
+  Future<ExcelWorkbookPreview> deleteSheetRow(int sheetRowIndex) async {
+    final active = _requireEditablePreview();
+    final updated = await ref
+        .read(excelAutomationServiceProvider)
+        .deleteRowAt(
+          filePath: active.filePath,
+          sheetName: active.activeSheet,
+          sheetRowIndex: sheetRowIndex,
+        );
+    state = state.copyWith(excelPreview: updated);
+    return updated;
+  }
+
+  Future<ExcelWorkbookPreview> duplicateSheetRow(int sheetRowIndex) async {
+    final active = _requireEditablePreview();
+    final updated = await ref
+        .read(excelAutomationServiceProvider)
+        .duplicateRowAt(
+          filePath: active.filePath,
+          sheetName: active.activeSheet,
+          sheetRowIndex: sheetRowIndex,
+        );
+    state = state.copyWith(excelPreview: updated);
+    return updated;
+  }
+
+  Future<ExcelWorkbookPreview> addColumnToActiveSheet(
+    String headerName, {
+    String defaultValue = '',
+  }) async {
+    final active = _requireEditablePreview();
+    final updated = await ref
+        .read(excelAutomationServiceProvider)
+        .addColumnToSheet(
+          filePath: active.filePath,
+          sheetName: active.activeSheet,
+          headerName: headerName,
+          defaultValue: defaultValue,
+        );
+    state = state.copyWith(excelPreview: updated);
+    return updated;
+  }
+
+  Future<({int addedCount, ExcelWorkbookPreview preview})>
+      appendBatchRowsToActiveSheet(List<List<String>> rows) async {
+    final active = _requireEditablePreview();
+    final nonEmpty = rows.where((r) => r.any((c) => c.trim().isNotEmpty)).toList();
+    if (nonEmpty.isEmpty) {
+      return (addedCount: 0, preview: active);
+    }
+    final maxCols = nonEmpty.fold<int>(
+      active.headers.length,
+      (p, r) => r.length > p ? r.length : p,
+    );
+    final mapping = <int, ColumnRule>{};
+    for (var c = 0; c < maxCols; c++) {
+      final header = c < active.headers.length && active.headers[c].trim().isNotEmpty
+          ? active.headers[c].trim()
+          : 'Column ${ExcelService.indexToColumnLetter(c)}';
+      final isNumeric = nonEmpty.any(
+        (r) =>
+            c < r.length &&
+            ExcelAutomationService.tryParseFlexibleNumber(r[c]) != null,
+      );
+      mapping[c] = ColumnRule(
+        excelColumnLetter: ExcelService.indexToColumnLetter(c),
+        headerName: header,
+        valueType: isNumeric ? ColumnValueType.number : ColumnValueType.text,
+      );
+    }
+    final excelSvc = ref.read(excelServiceProvider);
+    final written = await excelSvc.writeTableRows(
+      filePath: active.filePath,
+      sheetName: active.activeSheet,
+      tableRows: nonEmpty,
+      columnMapping: mapping,
+    );
+    final updated = await excelSvc.inspectWorkbook(
+      active.filePath,
+      preferredSheet: active.activeSheet,
+    );
+    state = state.copyWith(excelPreview: updated);
+    return (addedCount: written, preview: updated);
+  }
+
+  Future<ExcelWorkbookPreview?> undoActiveWorkbookEdit() async {
+    final entry = await ref.read(excelServiceProvider).undoLastWrite();
+    if (entry == null) return null;
+    final updated = await ref.read(excelServiceProvider).inspectWorkbook(
+          entry.filePath,
+          preferredSheet: entry.sheetName,
+        );
+    state = state.copyWith(excelPreview: updated);
+    return updated;
+  }
+
+  Future<ExcelWorkbookPreview?> redoActiveWorkbookEdit() async {
+    final entry = await ref.read(excelServiceProvider).redoLastWrite();
+    if (entry == null) return null;
+    final updated = await ref.read(excelServiceProvider).inspectWorkbook(
+          entry.filePath,
+          preferredSheet: entry.sheetName,
+        );
+    state = state.copyWith(excelPreview: updated);
+    return updated;
   }
 }
 

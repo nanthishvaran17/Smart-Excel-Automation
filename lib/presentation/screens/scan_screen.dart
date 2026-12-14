@@ -22,6 +22,7 @@ import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
 import '../widgets/excel_power_sheets.dart';
 import '../widgets/scan_to_sheet_popup.dart';
+import 'setup_screen.dart';
 import 'template_designer_screen.dart';
 
 class _QueuedBatchScan {
@@ -1201,21 +1202,29 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                                   Positioned(
                                     left: 8,
                                     top: 6,
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 3,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black.withValues(alpha: 0.72),
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: Text(
-                                        ws.excelPreview?.activeSheet ?? 'Sheet1',
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w700,
+                                    right: 34,
+                                    child: Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 3,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: Colors.black.withValues(alpha: 0.72),
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                        child: Text(
+                                          ws.excelPreview != null
+                                              ? '${ExcelService.cleanDisplayTitle(ws.excelPreview!.fileName)} • ${ws.excelPreview!.activeSheet}'
+                                              : 'Sheet1',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -1328,8 +1337,12 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  const Icon(
-                                    Icons.grid_on_rounded,
+                                  Icon(
+                                    switch (session?.mode ?? ScanMode.table) {
+                                      ScanMode.table => Icons.grid_on_rounded,
+                                      ScanMode.document => Icons.article_outlined,
+                                      ScanMode.singleValue => Icons.pin_rounded,
+                                    },
                                     size: 15,
                                     color: AppTheme.accent,
                                   ),
@@ -1347,6 +1360,55 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                                     Icons.keyboard_arrow_down_rounded,
                                     size: 16,
                                     color: Colors.white70,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(20),
+                            onTap: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => const SetupScreen(),
+                                ),
+                              );
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 7,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.55),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.table_chart_outlined,
+                                    size: 14,
+                                    color: Colors.white70,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(maxWidth: 110),
+                                    child: Text(
+                                      ws.excelPreview != null
+                                          ? ExcelService.cleanDisplayTitle(
+                                              ws.excelPreview!.fileName,
+                                            )
+                                          : 'Choose Sheet',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
                                   ),
                                 ],
                               ),

@@ -448,6 +448,8 @@ Grand Total 422.00
     expect(find.text('Clean'), findsOneWidget);
     expect(find.text('Pivot'), findsOneWidget);
     expect(find.text('Voice Row'), findsOneWidget);
+    expect(find.text('Paste Text'), findsOneWidget);
+    expect(find.text('+ Column'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     await tester.ensureVisible(find.text('Done'));
@@ -463,5 +465,88 @@ Grand Total 422.00
     );
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
+  });
+
+  test('#11 Formula evaluator resolves nested =B2*C2 + =SUM(D2:D3) & WhatsApp text parser + row/col ops',
+      () async {
+    final tmp = await Directory.systemTemp.createTemp('sms_formula_eval_');
+    addTearDown(() => tmp.delete(recursive: true));
+
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tmp);
+    final autoSvc =
+        ExcelAutomationService(excelSvc, documentsDirectoryProvider: () async => tmp);
+
+    final path = await excelSvc.createNewWorkbook(
+      title: 'Invoices',
+      sheetName: 'Sales',
+      headers: ['InvNo', 'Qty', 'Price', 'Status'],
+      initialRows: [
+        ['INV-101', '2', '50', 'Paid'],
+        ['INV-102', '4', '100', 'Paid'],
+      ],
+    );
+
+    final withCalc = await autoSvc.addCalculatedFormulaColumn(
+      filePath: path,
+      sheetName: 'Sales',
+      newColumnHeader: 'Total',
+      operation: CalculatedColumnFormula.multiply,
+      colAIndex: 1,
+      colBIndex: 2,
+    );
+    final withSum = await autoSvc.addFormulaTotalRow(
+      filePath: path,
+      sheetName: 'Sales',
+      numericColumnIndices: [4],
+      kind: FormulaSummaryKind.sum,
+    );
+
+    final evaluated = autoSvc.evaluateSheetValues(withSum);
+    expect(evaluated[0][4], '100');
+    expect(evaluated[1][4], '400');
+    expect(evaluated[2][4], '500');
+
+    // Summary stats ignore the SUM total row so it doesn't double-count 500 + 500 = 1000
+    final stats = autoSvc.computeColumnSummaries(withSum);
+    expect(stats[4].sum, 500);
+    expect(stats[4].numericCount, 2);
+
+    // Smart auto-ID + recurring choice suggestions
+    expect(autoSvc.suggestNextValueForColumn(withCalc, 0), 'INV-103');
+    expect(autoSvc.suggestTopChoicesForColumn(withCalc, 3), contains('Paid'));
+
+    // Duplicate & delete row + add column
+    final duped = await autoSvc.duplicateRowAt(
+      filePath: path,
+      sheetName: 'Sales',
+      sheetRowIndex: 1,
+    );
+    expect(duped.totalDataRows, 4);
+    final deleted = await autoSvc.deleteRowAt(
+      filePath: path,
+      sheetName: 'Sales',
+      sheetRowIndex: 2,
+    );
+    expect(deleted.totalDataRows, 3);
+    final withDisc = await autoSvc.addColumnToSheet(
+      filePath: path,
+      sheetName: 'Sales',
+      headerName: 'Remarks',
+      defaultValue: 'OK',
+    );
+    expect(withDisc.headers, contains('Remarks'));
+
+    // Multi-format WhatsApp / SMS text -> rows parser
+    final parsed = autoSvc.parseTextBlockToRows('''
+• Milk - 64
+2. Coffee, 2, 180
+Sugar\t3\t120
+Rice ₹320
+''');
+    expect(parsed.length, 4);
+    expect(parsed[0], ['Milk', '64']);
+    expect(parsed[1], ['Coffee', '2', '180']);
+    expect(parsed[2], ['Sugar', '3', '120']);
+    expect(parsed[3], ['Rice', '320']);
   });
 }

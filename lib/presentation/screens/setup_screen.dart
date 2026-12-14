@@ -7,7 +7,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
 import '../../core/widgets/top_pull_down_drawer.dart';
-import '../../data/services/excel_automation_service.dart';
 import '../../data/services/excel_service.dart';
 import '../../data/services/google_sheets_service.dart';
 import '../../domain/entities/governance.dart';
@@ -15,6 +14,7 @@ import '../../domain/entities/scanning.dart';
 import '../../domain/entities/templates.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
+import '../widgets/excel_power_sheets.dart';
 import '../widgets/excel_preview_sheet.dart';
 import '../widgets/google_drive_picker_sheet.dart';
 import '../widgets/sheet_access_dialog.dart';
@@ -595,121 +595,8 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
   }
 
   Future<void> _createNewSheetDialog() async {
-    final titleCtrl = TextEditingController(
-      text: ExcelService.defaultSheetBaseName(),
-    );
-    final tabCtrl = TextEditingController(text: 'Sheet1');
-    final headersCtrl = TextEditingController(text: 'ID, Item, Amount, Date');
-
-    final confirmed = await showMobileBottomSheet<bool>(
-      context: context,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppTheme.s16,
-          AppTheme.s8,
-          AppTheme.s16,
-          AppTheme.s24,
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.add_box_outlined, color: AppTheme.primary),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'Create New Sheet',
-                      style: Theme.of(ctx).textTheme.titleLarge,
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: () => Navigator.pop(ctx, false),
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Text(
-                'Quick Real-Life Templates',
-                style: Theme.of(ctx).textTheme.titleSmall,
-              ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: ExcelTemplatePreset.presets
-                    .map(
-                      (preset) => ActionChip(
-                        label: Text(preset.label),
-                        onPressed: () {
-                          titleCtrl.text = preset.defaultFileName;
-                          tabCtrl.text = preset.defaultTabName;
-                          headersCtrl.text = preset.headers.join(', ');
-                        },
-                      ),
-                    )
-                    .toList(),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: titleCtrl,
-                decoration: const InputDecoration(labelText: 'Sheet Name'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: tabCtrl,
-                decoration: const InputDecoration(labelText: 'Tab Name'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: headersCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Columns (comma separated)',
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => Navigator.pop(ctx, false),
-                      child: const Text('Cancel'),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    flex: 2,
-                    child: FilledButton.icon(
-                      onPressed: () => Navigator.pop(ctx, true),
-                      icon: const Icon(Icons.check_rounded),
-                      label: const Text('Create Sheet'),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-
-    if (confirmed == true && mounted) {
-      final headers = headersCtrl.text
-          .split(',')
-          .map((e) => e.trim())
-          .where((e) => e.isNotEmpty)
-          .toList();
-      final preview = await ref
-          .read(workspaceProvider.notifier)
-          .createNewSheetWorkbook(
-            title: titleCtrl.text.trim(),
-            sheetName: tabCtrl.text.trim(),
-            headers: headers,
-          );
-      if (!mounted) return;
+    final preview = await showCreateNewSheetBottomSheet(context, ref);
+    if (preview != null && mounted) {
       setState(() {
         _excelPath = preview.filePath;
         _sheetName = preview.activeSheet;

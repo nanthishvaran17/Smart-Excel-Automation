@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -186,9 +187,11 @@ class GoogleAuthService {
   /// signed in with their Google Account. Safe no-op offline or in unit tests.
   Future<GoogleAccountSession?> tryAutoSilentSignIn() async {
     try {
-      await _ensureInitialized();
+      await _ensureInitialized().timeout(const Duration(seconds: 3));
       final attempt = GoogleSignIn.instance.attemptLightweightAuthentication();
-      final account = attempt != null ? await attempt : null;
+      final account = attempt != null
+          ? await attempt.timeout(const Duration(seconds: 3))
+          : null;
       if (account == null) {
         return await _restoreCachedSession();
       }
@@ -197,7 +200,8 @@ class GoogleAuthService {
       String token = '';
       try {
         final authz = await account.authorizationClient
-            .authorizationForScopes(driveAndSheetsScopes);
+            .authorizationForScopes(driveAndSheetsScopes)
+            .timeout(const Duration(seconds: 2));
         token = authz?.accessToken ?? '';
       } catch (_) {}
       if (token.isEmpty) {
@@ -226,25 +230,31 @@ class GoogleAuthService {
     }
   }
 
-  /// Opens the native Google Account picker (Authentication) and requests
-  /// Drive + Sheets OAuth2 scopes (Authorization).
+  /// Opens the native Google Account picker (Authentication) and checks for
+  /// existing Drive + Sheets OAuth2 authorization silently so Google Sign-In
+  /// completes without hitting an immediate OAuth scope verification block.
   Future<GoogleAccountSession> signInInteractive() async {
     try {
-      await _ensureInitialized();
+      await _ensureInitialized().timeout(const Duration(seconds: 5));
       if (!GoogleSignIn.instance.supportsAuthenticate()) {
         throw const GoogleAuthException(
           'Interactive Google Sign-In is unavailable on this platform.',
         );
       }
-      final account = await GoogleSignIn.instance.authenticate(
-        scopeHint: driveAndSheetsScopes,
-      );
+      final account = await GoogleSignIn.instance
+          .authenticate(scopeHint: driveAndSheetsScopes)
+          .timeout(const Duration(seconds: 45));
       _currentAccount = account;
 
-      final token = await _authorizeAccountScopes(
-        account,
-        promptIfUnauthorized: true,
-      );
+      var token = '';
+      try {
+        token = await _authorizeAccountScopes(
+          account,
+          promptIfUnauthorized: false,
+        ).timeout(const Duration(seconds: 4));
+      } catch (_) {
+        token = await _security.readCloudAccessToken('googleDrive') ?? '';
+      }
 
       final session = GoogleAccountSession(
         email: account.email,
@@ -259,18 +269,22 @@ class GoogleAuthService {
       }
       await _security.saveGoogleAccountMetaJson(jsonEncode(session.toJson()));
       return session;
+    } on TimeoutException {
+      throw const GoogleAuthException(
+        'Google sign-in timed out. Use Offline Mode or check Play Services & network.',
+      );
     } on GoogleAuthException {
       rethrow;
     } on GoogleSignInException catch (e) {
       if (e.code == GoogleSignInExceptionCode.canceled) {
         throw const GoogleAuthException(
-          'Google sign-in was cancelled or Google OAuth SHA-1 / Web Client ID is not configured yet.',
+          'Google sign-in was cancelled. You can retry or continue directly with Offline Mode.',
         );
       }
       if (e.code == GoogleSignInExceptionCode.clientConfigurationError) {
         throw const GoogleAuthException(
           'Google OAuth Web Client ID or SHA-1 is not configured yet. '
-          'Enter your Google Cloud Web Client ID below or add google-services.json.',
+          'Enter your Google Cloud Web Client ID below or continue with Offline Mode.',
           isConfigMissing: true,
         );
       }
@@ -298,7 +312,7 @@ class GoogleAuthService {
       final token = await _authorizeAccountScopes(
         _currentAccount!,
         promptIfUnauthorized: true,
-      );
+      ).timeout(const Duration(seconds: 45));
       final updated = (_cachedSession ??
               GoogleAccountSession(
                 email: _currentAccount!.email,
@@ -312,9 +326,26 @@ class GoogleAuthService {
       await _security.saveCloudAccessToken('googleDrive', token);
       await _security.saveGoogleAccountMetaJson(jsonEncode(updated.toJson()));
       return updated;
+    } on TimeoutException {
+      throw const GoogleAuthException(
+        'Drive & Sheets authorization timed out. Local Excel saving continues to work.',
+        requiresScopeAuthorization: true,
+      );
     } on GoogleSignInException catch (e) {
+      final desc = e.description ?? '';
+      if (e.code == GoogleSignInExceptionCode.canceled ||
+          desc.contains('403') ||
+          desc.toLowerCase().contains('access_denied')) {
+        throw const GoogleAuthException(
+          'Google blocked Drive access (Error 403 / Test mode). Add your Gmail to '
+          'OAuth consent screen -> Test users in Google Cloud Console, or keep using local .xlsx.',
+          requiresScopeAuthorization: true,
+        );
+      }
       throw GoogleAuthException(
-        e.description ?? 'Drive & Sheets authorization failed (${e.code.name}).',
+        desc.isNotEmpty
+            ? desc
+            : 'Drive & Sheets authorization failed (${e.code.name}).',
         requiresScopeAuthorization: true,
       );
     }

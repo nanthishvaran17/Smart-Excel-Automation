@@ -84,10 +84,18 @@ class ImageProcessingService {
     required bool autoSharpen,
     required bool autoDeskew,
   }) {
-    final decoded = img.decodeImage(sourceBytes);
-    if (decoded == null) {
+    final decodedRaw = img.decodeImage(sourceBytes);
+    if (decodedRaw == null) {
       throw ArgumentError('Unable to decode captured image bytes.');
     }
+
+    // Downscale oversized photos early to prevent 32-bit RAM spikes and freezes
+    const maxDim = 1600;
+    final decoded = (decodedRaw.width > maxDim || decodedRaw.height > maxDim)
+        ? (decodedRaw.width >= decodedRaw.height
+            ? img.copyResize(decodedRaw, width: maxDim)
+            : img.copyResize(decodedRaw, height: maxDim))
+        : decodedRaw;
 
     // 1. Estimate brightness & sharpness before enhancement
     final brightness = _estimateBrightness(decoded);

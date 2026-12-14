@@ -1655,3 +1655,273 @@ Future<ExcelWorkbookPreview?> showMergeOrSplitWorkbooksSheet(
     ),
   ).whenComplete(titleCtrl.dispose);
 }
+
+// -----------------------------------------------------------------------------
+// Paste WhatsApp / SMS / Clipboard Text -> Structured Excel Rows
+// -----------------------------------------------------------------------------
+
+Future<ExcelWorkbookPreview?> showPasteTextToExcelSheet(
+  BuildContext context,
+  WidgetRef ref,
+  ExcelWorkbookPreview preview,
+) {
+  final autoSvc = ref.read(excelAutomationServiceProvider);
+  final textCtrl = TextEditingController();
+  var busy = false;
+
+  return showMobileBottomSheet<ExcelWorkbookPreview?>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setS) {
+        final parsedRows = autoSvc.parseTextBlockToRows(textCtrl.text);
+        return SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s8,
+            AppTheme.s16,
+            AppTheme.s24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.content_paste_go_rounded, color: AppTheme.accent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Paste Text → Excel Rows',
+                      style: Theme.of(ctx).textTheme.titleLarge,
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: busy ? null : () => Navigator.pop(ctx),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              Text(
+                'Paste WhatsApp, SMS, CSV, or tabular text. Each line auto-splits into Excel columns.',
+                style: Theme.of(ctx).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton.tonalIcon(
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          final clip = await Clipboard.getData('text/plain');
+                          if (clip?.text != null && clip!.text!.isNotEmpty) {
+                            textCtrl.text = clip.text!;
+                            setS(() {});
+                          }
+                        },
+                  icon: const Icon(Icons.content_paste_rounded, size: 18),
+                  label: const Text('Paste from Clipboard'),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: textCtrl,
+                maxLines: 5,
+                onChanged: (_) => setS(() {}),
+                decoration: const InputDecoration(
+                  labelText: 'Multi-line Text / Notes / List',
+                  hintText: 'Milk - 64\nBread - 45\nCoffee, 2, 180',
+                ),
+              ),
+              if (parsedRows.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  'Detected ${parsedRows.length} rows preview:',
+                  style: Theme.of(ctx).textTheme.titleSmall,
+                ),
+                const SizedBox(height: 6),
+                for (final r in parsedRows.take(5))
+                  Text(
+                    '• ${r.join(' | ')}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(ctx).textTheme.bodySmall,
+                  ),
+              ],
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: busy || parsedRows.isEmpty
+                      ? null
+                      : () async {
+                          setS(() => busy = true);
+                          try {
+                            final res = await ref
+                                .read(workspaceProvider.notifier)
+                                .appendBatchRowsToActiveSheet(parsedRows);
+                            if (ctx.mounted) {
+                              ScaffoldMessenger.of(ctx).showSnackBar(
+                                SnackBar(
+                                  backgroundColor: AppTheme.accent,
+                                  content: Text(
+                                    'Added ${res.addedCount} rows into ${preview.activeSheet}!',
+                                  ),
+                                ),
+                              );
+                              Navigator.pop(ctx, res.preview);
+                            }
+                          } catch (e) {
+                            setS(() => busy = false);
+                            if (ctx.mounted) {
+                              ScaffoldMessenger.of(ctx).showSnackBar(
+                                SnackBar(
+                                  backgroundColor: AppTheme.danger,
+                                  content: Text('$e'),
+                                ),
+                              );
+                            }
+                          }
+                        },
+                  icon: const Icon(Icons.playlist_add_check_rounded),
+                  label: Text(
+                    busy
+                        ? 'Importing...'
+                        : 'Add ${parsedRows.length} Rows to Excel',
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    ),
+  ).whenComplete(textCtrl.dispose);
+}
+
+// -----------------------------------------------------------------------------
+// Shared Template-Powered New Sheet Creator (used by Home & Setup screens)
+// -----------------------------------------------------------------------------
+
+Future<ExcelWorkbookPreview?> showCreateNewSheetBottomSheet(
+  BuildContext context,
+  WidgetRef ref,
+) async {
+  final titleCtrl = TextEditingController(
+    text: ExcelService.defaultSheetBaseName(),
+  );
+  final tabCtrl = TextEditingController(text: 'Sheet1');
+  final headersCtrl = TextEditingController(text: 'ID, Item, Amount, Date');
+
+  final confirmed = await showMobileBottomSheet<bool>(
+    context: context,
+    builder: (ctx) => Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppTheme.s16,
+        AppTheme.s8,
+        AppTheme.s16,
+        AppTheme.s24,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.add_box_outlined, color: AppTheme.primary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Create New Sheet',
+                    style: Theme.of(ctx).textTheme.titleLarge,
+                  ),
+                ),
+                IconButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Quick Real-Life Templates',
+              style: Theme.of(ctx).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: ExcelTemplatePreset.presets
+                  .map(
+                    (preset) => ActionChip(
+                      label: Text(preset.label),
+                      onPressed: () {
+                        titleCtrl.text = preset.defaultFileName;
+                        tabCtrl.text = preset.defaultTabName;
+                        headersCtrl.text = preset.headers.join(', ');
+                      },
+                    ),
+                  )
+                  .toList(),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: titleCtrl,
+              decoration: const InputDecoration(labelText: 'Sheet Name'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: tabCtrl,
+              decoration: const InputDecoration(labelText: 'Tab Name'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: headersCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Columns (comma separated)',
+              ),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('Cancel'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 2,
+                  child: FilledButton.icon(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    icon: const Icon(Icons.check_rounded),
+                    label: const Text('Create Sheet'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  try {
+    if (confirmed != true) return null;
+    final headers = headersCtrl.text
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    return await ref.read(workspaceProvider.notifier).createNewSheetWorkbook(
+          title: titleCtrl.text.trim(),
+          sheetName: tabCtrl.text.trim(),
+          headers: headers,
+        );
+  } finally {
+    titleCtrl.dispose();
+    tabCtrl.dispose();
+    headersCtrl.dispose();
+  }
+}
