@@ -455,6 +455,9 @@ class TableDetectorService {
       return true;
     }
 
+    final hasMostlyGarbled = nonEmpty.every(_looksLikeGarbledToken);
+    if (hasMostlyGarbled) return false;
+
     // Structural fallback: if row 0 is short label-like words (zero numbers/codes/dates)
     // while rows below contain numeric, date, or ID-code data, treat row 0 as headers.
     if (dataRows.isNotEmpty &&
@@ -462,7 +465,7 @@ class TableDetectorService {
         numCount == 0 &&
         !hasCodeValue &&
         !hasDateValue &&
-        nonEmpty.every((c) => c.length <= 28)) {
+        nonEmpty.every((c) => c.length <= 28 && !_looksLikeGarbledToken(c))) {
       final dataHasStructuredValues = dataRows.any(
         (r) => r.any((cell) {
           final t = cell.trim();
@@ -863,16 +866,32 @@ class TableDetectorService {
     return garbledCount * 2 >= nonEmptyCells.length;
   }
 
+  /// Checks raw multiline OCR output for Latin gibberish produced when reading
+  /// handwritten Tamil or non-Latin scripts offline.
+  static bool isLikelyGarbledRawText(String rawText) {
+    final tokens = rawText
+        .split(RegExp(r'\s+'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (tokens.length <= 1) return true;
+    final garbled = tokens.where(_looksLikeGarbledToken).length;
+    return garbled >= 2 || garbled * 3 >= tokens.length;
+  }
+
   static bool _looksLikeGarbledToken(String raw) {
     final t = raw.trim();
     if (t.isEmpty) return false;
     if (RegExp(r'^[\d\s.,+\-/()]+$').hasMatch(t)) return false;
     // Mixed digits inside random lowercase Latin letters (classic Tamil/handwriting misread).
-    if (RegExp(r'^(?=.*\d)(?=.*[a-z])[a-z0-9.]{5,}$').hasMatch(t)) return true;
-    // Unusual consonant/vowel clusters or double-letter gibberish like `ifloosl`
+    if (RegExp(r'^(?=.*\d)(?=.*[a-z])[a-z0-9.)(]{5,}$').hasMatch(t)) {
+      return true;
+    }
+    // Unusual consonant/vowel clusters or gibberish like `ifloosl`, `hiesro`, `qsqnl`
     if (t.length >= 5 &&
-        RegExp(r'^[a-z]+$').hasMatch(t) &&
-        RegExp(r'(oo[a-z]{2,}l|^[bcdfghjklmnpqrstvwxyz]{4,})').hasMatch(t)) {
+        RegExp(r'^[a-zA-Z=.)(]+$').hasMatch(t) &&
+        RegExp(r'(oo[a-z]+l|floo|^[bcdfghjklmnpqrstvwxyz]{3,}|[bcdfghjklmnpqrstvwxyz]{4,}|[=)])')
+            .hasMatch(t.toLowerCase())) {
       return true;
     }
     return false;

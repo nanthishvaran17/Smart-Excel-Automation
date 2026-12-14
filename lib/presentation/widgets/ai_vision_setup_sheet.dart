@@ -60,7 +60,7 @@ Future<bool> showAiVisionSetupSheet(
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Reads handwritten Tamil, English, phone notebooks, and bills cleanly into columns like Name, Phone Number & Place / Relation. Falls back offline automatically if no internet is available.',
+                    'Reads handwritten Tamil, English, phone notebooks, and bills cleanly into columns like Name, Phone Number & Place / Relation. Get a free Gemini key at aistudio.google.com/apikey — falls back offline if no internet.',
                     style: Theme.of(ctx).textTheme.bodySmall,
                   ),
                   const SizedBox(height: 12),

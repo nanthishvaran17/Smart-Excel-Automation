@@ -573,6 +573,17 @@ class OcrService {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return '';
 
+    // Collapse space-broken phone numbers like `gs244056 54` -> `9524405654`
+    // or `90902918 62` -> `9090291862`.
+    final noSpaceCandidate = trimmed.replaceAll(' ', '');
+    if (trimmed.contains(' ') &&
+        RegExp(r'^[+\dA-Za-z()\[\].,\-]{8,16}$').hasMatch(noSpaceCandidate)) {
+      final joinedClean = _cleanSingleDigitToken(noSpaceCandidate);
+      if (RegExp(r'^\+?\d{8,14}$').hasMatch(joinedClean)) {
+        return joinedClean;
+      }
+    }
+
     // Never mutate multi-word prose sentences unless they are isolated phone/number runs.
     if (trimmed.contains(' ') && !RegExp(r'^[\d\s.\-+()/]{7,}$').hasMatch(trimmed)) {
       return trimmed
@@ -581,13 +592,17 @@ class OcrService {
           .join(' ');
     }
 
+    return _cleanSingleDigitToken(trimmed);
+  }
+
+  static String _cleanSingleDigitToken(String trimmed) {
     var candidate = trimmed.replaceAll(RegExp(r'[.,;:]+$'), '');
     if (candidate.isEmpty) return trimmed;
 
-    // Preserve structured ID / Reg codes (e.g., INV-101, 21CS101, TN01AB1234).
-    final upper = candidate.toUpperCase();
-    if (RegExp(r'^[A-Z]{2,5}[-_/]?\d{2,10}$').hasMatch(upper) ||
-        RegExp(r'^\d{2,4}[A-Z]{2,5}\d{2,6}$').hasMatch(upper)) {
+    // Preserve structured uppercase ID / Reg codes (e.g., INV-101, CS301, 21CS101, TN01AB1234).
+    if (RegExp(r'^[A-Z]{2,5}(?:[-_/]\d{2,10}|\d{2,5})$').hasMatch(candidate) ||
+        RegExp(r'^\d{2,4}[A-Z]{2,5}\d{2,6}$').hasMatch(candidate) ||
+        RegExp(r'^[A-Z]{2}\d{2}[A-Z]{1,2}\d{4}$').hasMatch(candidate)) {
       return trimmed;
     }
 
@@ -595,18 +610,27 @@ class OcrService {
     final alphaNumCount = RegExp(r'[A-Za-z0-9]').allMatches(candidate).length;
     if (digitCount == 0 || alphaNumCount == 0) return trimmed;
 
-    // Require >= 70% digits (or 5+ digits with <= 2 lookalike letters).
-    final letterCount = alphaNumCount - digitCount;
-    if (digitCount / alphaNumCount < 0.70 && !(digitCount >= 5 && letterCount <= 2)) {
+    // Require >= 65% digits (or 5+ digits with <= 3 lookalike chars).
+    final nonDigitCount = candidate.length - digitCount;
+    if (digitCount / alphaNumCount < 0.65 &&
+        !(digitCount >= 5 && nonDigitCount <= 3)) {
       return trimmed;
     }
 
-    final mapped = candidate
+    // Handwritten `1` inside digit sequences is often misread as `)` `(` `]` `[`.
+    var normalized = candidate.replaceAllMapped(
+      RegExp(r'(?<=[0-9A-Za-z])[()\[\]](?=[0-9A-Za-z])'),
+      (_) => '1',
+    );
+    normalized = normalized.replaceAll(RegExp(r'[.)]+$'), '');
+
+    final mapped = normalized
         .replaceAll('O', '0')
         .replaceAll('o', '0')
         .replaceAll('D', '0')
         .replaceAll('Q', '0')
         .replaceAll('l', '1')
+        .replaceAll('i', '1')
         .replaceAll('I', '1')
         .replaceAll('|', '1')
         .replaceAll('!', '1')
@@ -625,7 +649,7 @@ class OcrService {
         .replaceAll('q', '9');
 
     // Only accept conversion if the result is actually a clean number/phone token.
-    if (RegExp(r'^[+\-]?\d[\d\s\-/()]*\d$|^\d+$').hasMatch(mapped)) {
+    if (RegExp(r'^[+\-]?\d[\d\-/]*\d$|^\d+$').hasMatch(mapped)) {
       return mapped;
     }
     return trimmed;

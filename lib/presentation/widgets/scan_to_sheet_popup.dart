@@ -26,6 +26,7 @@ Future<bool?> showScanToSheetPopup(
   OcrRecognitionResult? ocrResult,
   DetectedTableGrid? tableGrid,
   Uint8List? proofBytes,
+  Uint8List? sourceImageBytes,
 }) {
   return showMobileBottomSheet<bool>(
     context: context,
@@ -34,6 +35,7 @@ Future<bool?> showScanToSheetPopup(
       ocrResult: ocrResult,
       tableGrid: tableGrid,
       proofBytes: proofBytes,
+      sourceImageBytes: sourceImageBytes,
     ),
   );
 }
@@ -49,12 +51,14 @@ class ScanToSheetPopup extends ConsumerStatefulWidget {
   final OcrRecognitionResult? ocrResult;
   final DetectedTableGrid? tableGrid;
   final Uint8List? proofBytes;
+  final Uint8List? sourceImageBytes;
 
   const ScanToSheetPopup({
     super.key,
     this.ocrResult,
     this.tableGrid,
     this.proofBytes,
+    this.sourceImageBytes,
   });
 
   @override
@@ -84,6 +88,9 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
   late Map<int, String> _fieldHeaders;
   final Set<int> _customFieldColOverrides = {};
 
+  DetectedTableGrid? _activeTableGrid;
+  bool _isRunningAiRescan = false;
+
   bool _matchByKey = false;
   bool _rememberForNextScans = false;
   bool _isSaving = false;
@@ -105,11 +112,25 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
   late TextEditingController _newHeadersCtrl;
 
   bool get _isTableScan =>
-      widget.tableGrid != null && widget.tableGrid!.cells.isNotEmpty;
+      _activeTableGrid != null && _activeTableGrid!.cells.isNotEmpty;
 
   @override
   void initState() {
     super.initState();
+    _initFromWidget(isInit: true);
+  }
+
+  @override
+  void didUpdateWidget(covariant ScanToSheetPopup oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.tableGrid != oldWidget.tableGrid ||
+        widget.ocrResult != oldWidget.ocrResult) {
+      _initFromWidget(isInit: false);
+    }
+  }
+
+  void _initFromWidget({required bool isInit}) {
+    _activeTableGrid = widget.tableGrid;
     final ws = ref.read(workspaceProvider);
     final preview = ws.excelPreview;
     final session = ws.activeSession;
@@ -123,30 +144,38 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
     _rememberForNextScans = settings.skipPopupQuickConvert;
 
     final ocr = widget.ocrResult;
-    _keyCtrl = TextEditingController(text: ocr?.detectedKey ?? '');
-    _labelCtrl = TextEditingController(
-      text: ocr?.detectedLabel ??
-          (ocr != null && ocr.extractedLines.length > 1
-              ? ocr.extractedLines.first
-              : ''),
-    );
-    _valueCtrl = TextEditingController(text: ocr?.filteredValue ?? '');
+    final initialKey = ocr?.detectedKey ?? '';
+    final initialLabel = ocr?.detectedLabel ??
+        (ocr != null && ocr.extractedLines.length > 1
+            ? ocr.extractedLines.first
+            : '');
+    final initialValue = ocr?.filteredValue ?? '';
 
-    final colCount = _isTableScan ? widget.tableGrid!.colCount : 0;
+    if (isInit) {
+      _keyCtrl = TextEditingController(text: initialKey);
+      _labelCtrl = TextEditingController(text: initialLabel);
+      _valueCtrl = TextEditingController(text: initialValue);
+    } else {
+      _keyCtrl.text = initialKey;
+      _labelCtrl.text = initialLabel;
+      _valueCtrl.text = initialValue;
+    }
+
+    final colCount = _isTableScan ? _activeTableGrid!.colCount : 0;
     _tableColLetters = {
       for (var c = 0; c < colCount; c++)
         c: ExcelService.indexToColumnLetter(c),
     };
     _tableHeaders = {
       for (var c = 0; c < colCount; c++)
-        c: (c < widget.tableGrid!.detectedHeaders.length &&
-                widget.tableGrid!.detectedHeaders[c].trim().isNotEmpty)
-            ? widget.tableGrid!.detectedHeaders[c].trim()
+        c: (c < _activeTableGrid!.detectedHeaders.length &&
+                _activeTableGrid!.detectedHeaders[c].trim().isNotEmpty)
+            ? _activeTableGrid!.detectedHeaders[c].trim()
             : 'Column ${ExcelService.indexToColumnLetter(c)}',
     };
     _includedTableCols = {for (var c = 0; c < colCount; c++) c};
     _includedTableRows = _isTableScan
-        ? {for (var r = 0; r < widget.tableGrid!.cells.length; r++) r}
+        ? {for (var r = 0; r < _activeTableGrid!.cells.length; r++) r}
         : <int>{};
 
     _detectedFields = _isTableScan ? const [] : _extractSelectableFields(ocr);
@@ -164,11 +193,23 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
 
     final suggestedHeaders = _computeSuggestedHeaders();
 
-    _newSheetTitleCtrl = TextEditingController(
-      text: ExcelService.defaultSheetBaseName(),
-    );
-    _newTabNameCtrl = TextEditingController(text: 'Sheet1');
-    _newHeadersCtrl = TextEditingController(text: suggestedHeaders);
+    if (isInit) {
+      _newSheetTitleCtrl = TextEditingController(
+        text: ExcelService.defaultSheetBaseName(),
+      );
+      _newTabNameCtrl = TextEditingController(text: 'Sheet1');
+      _newHeadersCtrl = TextEditingController(text: suggestedHeaders);
+    } else {
+      _newHeadersCtrl.text = suggestedHeaders;
+      _customColOverrides.clear();
+      _customFieldColOverrides.clear();
+      _useFirstRowAsHeaders = false;
+      _matchByKey = false;
+      _showSheetOptions = false;
+      _showCustomizeColumns = false;
+      _showSingleCellOptions = false;
+      _creatingNewSheet = false;
+    }
   }
 
   ColumnValueType _inferFieldType(String raw) {
@@ -261,12 +302,12 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
   }
 
   void _toggleUseFirstRowAsHeaders(bool enable) {
-    if (!_isTableScan || widget.tableGrid!.cells.length < 2) return;
-    final firstRow = widget.tableGrid!.cells.first;
+    if (!_isTableScan || _activeTableGrid!.cells.length < 2) return;
+    final firstRow = _activeTableGrid!.cells.first;
     setState(() {
       _useFirstRowAsHeaders = enable;
       if (enable) {
-        for (var c = 0; c < widget.tableGrid!.colCount; c++) {
+        for (var c = 0; c < _activeTableGrid!.colCount; c++) {
           final raw = c < firstRow.length ? firstRow[c].trim() : '';
           if (raw.isNotEmpty) {
             _tableHeaders[c] = raw;
@@ -274,16 +315,61 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
         }
         _includedTableRows.remove(0);
       } else {
-        for (var c = 0; c < widget.tableGrid!.colCount; c++) {
-          _tableHeaders[c] = (c < widget.tableGrid!.detectedHeaders.length &&
-                  widget.tableGrid!.detectedHeaders[c].trim().isNotEmpty)
-              ? widget.tableGrid!.detectedHeaders[c].trim()
+        for (var c = 0; c < _activeTableGrid!.colCount; c++) {
+          _tableHeaders[c] = (c < _activeTableGrid!.detectedHeaders.length &&
+                  _activeTableGrid!.detectedHeaders[c].trim().isNotEmpty)
+              ? _activeTableGrid!.detectedHeaders[c].trim()
               : 'Column ${ExcelService.indexToColumnLetter(c)}';
         }
         _includedTableRows.add(0);
       }
       _newHeadersCtrl.text = _computeSuggestedHeaders();
     });
+  }
+
+  Future<void> _reprocessWithAiVision() async {
+    final imageBytes = widget.sourceImageBytes ?? widget.proofBytes;
+    if (imageBytes == null || imageBytes.isEmpty) return;
+    setState(() => _isRunningAiRescan = true);
+    try {
+      final ws = ref.read(workspaceProvider);
+      final aiGrid =
+          await ref.read(aiVisionOcrServiceProvider).extractStructuredTableWithAi(
+                imageBytes: imageBytes,
+                hintContext: ws.excelPreview?.headers.join(', '),
+              );
+      if (!mounted) return;
+      final colCount = aiGrid.colCount;
+      setState(() {
+        _activeTableGrid = aiGrid;
+        _useFirstRowAsHeaders = false;
+        _customColOverrides.clear();
+        _tableColLetters = {
+          for (var c = 0; c < colCount; c++)
+            c: ExcelService.indexToColumnLetter(c),
+        };
+        _tableHeaders = {
+          for (var c = 0; c < colCount; c++)
+            c: (c < aiGrid.detectedHeaders.length &&
+                    aiGrid.detectedHeaders[c].trim().isNotEmpty)
+                ? aiGrid.detectedHeaders[c].trim()
+                : 'Column ${ExcelService.indexToColumnLetter(c)}',
+        };
+        _includedTableCols = {for (var c = 0; c < colCount; c++) c};
+        _includedTableRows = {for (var r = 0; r < aiGrid.cells.length; r++) r};
+        _newHeadersCtrl.text = _computeSuggestedHeaders();
+        _isRunningAiRescan = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isRunningAiRescan = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.danger,
+          content: Text('AI Vision re-scan failed: $e'),
+        ),
+      );
+    }
   }
 
   Future<({String headerName, String columnLetter})?> _editColumnMappingSheet({
@@ -612,7 +698,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
       final notifier = ref.read(workspaceProvider.notifier);
 
       if (_isTableScan) {
-        final rawGrid = widget.tableGrid!;
+        final rawGrid = _activeTableGrid!;
         final sortedRows = _includedTableRows.toList()..sort();
         final filteredCells = [
           for (final r in sortedRows)
@@ -873,7 +959,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                       ),
                       Text(
                         _isTableScan
-                            ? '${widget.tableGrid!.cells.length} rows × ${widget.tableGrid!.colCount} columns scanned'
+                            ? '${_activeTableGrid!.cells.length} rows × ${_activeTableGrid!.colCount} columns scanned'
                             : (_detectedFields.length >= 2
                                 ? '${_detectedFields.length} details scanned'
                                 : 'Convert now to open or share'),
@@ -891,15 +977,28 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
             ),
             const SizedBox(height: 12),
 
-            if (_isTableScan &&
-                TableDetectorService.isLikelyGarbledOrSparseOcr(
-                  widget.tableGrid!,
-                ))
+            if (_isRunningAiRescan)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 12),
+                child: LinearProgressIndicator(minHeight: 3),
+              )
+            else if ((_isTableScan &&
+                    TableDetectorService.isLikelyGarbledOrSparseOcr(
+                      _activeTableGrid!,
+                    )) ||
+                (!_isTableScan &&
+                    (widget.ocrResult?.rawText ?? '').trim().isNotEmpty &&
+                    TableDetectorService.isLikelyGarbledRawText(
+                      widget.ocrResult!.rawText,
+                    )))
               FutureBuilder<bool>(
                 future:
                     ref.read(aiVisionOcrServiceProvider).hasConfiguredApiKey(),
                 builder: (context, snap) {
-                  if (snap.data == true) return const SizedBox.shrink();
+                  final hasKey = snap.data == true;
+                  final hasImage =
+                      (widget.sourceImageBytes ?? widget.proofBytes) != null;
+                  if (hasKey && !hasImage) return const SizedBox.shrink();
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 12),
                     child: Container(
@@ -921,7 +1020,9 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                           const SizedBox(width: 10),
                           Expanded(
                             child: Text(
-                              'Handwritten or Tamil text looks unclear offline. Setup AI Vision OCR for accurate names & numbers.',
+                              hasKey
+                                  ? 'Tap AI Read to extract Tamil handwriting & phone numbers accurately.'
+                                  : 'Offline OCR cannot read handwritten Tamil scripts. Setup a free Gemini AI key to read Tamil names & phone numbers cleanly.',
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ),
@@ -930,23 +1031,25 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                             onPressed: _isSaving
                                 ? null
                                 : () async {
+                                    if (hasKey) {
+                                      await _reprocessWithAiVision();
+                                      return;
+                                    }
                                     final saved = await showAiVisionSetupSheet(
                                       context,
                                       ref,
                                     );
                                     if (saved && context.mounted) {
-                                      setState(() {});
-                                      ScaffoldMessenger.of(context)
-                                          .showSnackBar(
-                                        const SnackBar(
-                                          content: Text(
-                                            'AI Vision OCR saved! Re-scan this image for Tamil & handwriting accuracy.',
-                                          ),
-                                        ),
-                                      );
+                                      if ((widget.sourceImageBytes ??
+                                              widget.proofBytes) !=
+                                          null) {
+                                        await _reprocessWithAiVision();
+                                      } else {
+                                        setState(() {});
+                                      }
                                     }
                                   },
-                            child: const Text('Setup AI'),
+                            child: Text(hasKey ? 'AI Read' : 'Setup AI'),
                           ),
                         ],
                       ),
@@ -1180,7 +1283,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                           style: Theme.of(context).textTheme.titleSmall,
                         ),
                         Text(
-                          '${_includedTableRows.length} rows • ${_includedTableCols.length}/${widget.tableGrid!.colCount} columns selected',
+                          '${_includedTableRows.length} rows • ${_includedTableCols.length}/${_activeTableGrid!.colCount} columns selected',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ],
@@ -1214,7 +1317,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                     runSpacing: 4,
                     children: [
                       Text(
-                        'Choose Columns (${_includedTableCols.length}/${widget.tableGrid!.colCount})',
+                        'Choose Columns (${_includedTableCols.length}/${_activeTableGrid!.colCount})',
                         style: Theme.of(context).textTheme.labelMedium,
                       ),
                       Row(
@@ -1232,7 +1335,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                             onPressed: () => setState(() {
                               _includedTableCols = {
                                 for (var c = 0;
-                                    c < widget.tableGrid!.colCount;
+                                    c < _activeTableGrid!.colCount;
                                     c++)
                                   c,
                               };
@@ -1244,7 +1347,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                             }),
                             child: const Text('All'),
                           ),
-                          if (widget.tableGrid!.colCount > 1)
+                          if (_activeTableGrid!.colCount > 1)
                             TextButton(
                               style: TextButton.styleFrom(
                                 minimumSize: Size.zero,
@@ -1271,8 +1374,8 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                   ),
                 ),
                 const SizedBox(height: 6),
-                if (widget.tableGrid!.detectedHeaders.isEmpty &&
-                    widget.tableGrid!.cells.length >= 2)
+                if (_activeTableGrid!.detectedHeaders.isEmpty &&
+                    _activeTableGrid!.cells.length >= 2)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
                     child: FilterChip(
@@ -1285,7 +1388,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
-                  children: List.generate(widget.tableGrid!.colCount, (c) {
+                  children: List.generate(_activeTableGrid!.colCount, (c) {
                     final included = _includedTableCols.contains(c);
                     final targetLetter = _tableColLetters[c] ??
                         ExcelService.indexToColumnLetter(c);
@@ -1343,8 +1446,8 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
               Builder(
                 builder: (ctx) {
                   final selectedCols = _includedTableCols.toList()..sort();
-                  final previewLimit = widget.tableGrid!.cells.length <= 6
-                      ? widget.tableGrid!.cells.length
+                  final previewLimit = _activeTableGrid!.cells.length <= 6
+                      ? _activeTableGrid!.cells.length
                       : 5;
                   return Container(
                     width: double.infinity,
@@ -1417,9 +1520,9 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                                     child: Text(
                                       selectedCols
                                           .map((c) => c <
-                                                  widget.tableGrid!.cells[r]
+                                                  _activeTableGrid!.cells[r]
                                                       .length
-                                              ? widget.tableGrid!.cells[r][c]
+                                              ? _activeTableGrid!.cells[r][c]
                                               : '')
                                           .where((s) => s.isNotEmpty)
                                           .join('  •  '),
@@ -1441,11 +1544,11 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                               ),
                             ),
                           ),
-                        if (widget.tableGrid!.cells.length > previewLimit)
+                        if (_activeTableGrid!.cells.length > previewLimit)
                           Padding(
                             padding: const EdgeInsets.only(top: 4),
                             child: Text(
-                              '+ ${widget.tableGrid!.cells.length - previewLimit} more rows ready',
+                              '+ ${_activeTableGrid!.cells.length - previewLimit} more rows ready',
                               style: Theme.of(context).textTheme.labelSmall,
                             ),
                           ),
@@ -1467,7 +1570,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                             nav.push(
                               MaterialPageRoute(
                                 builder: (_) => TableEditorScreen(
-                                  initialGrid: widget.tableGrid,
+                                  initialGrid: _activeTableGrid,
                                 ),
                               ),
                             );

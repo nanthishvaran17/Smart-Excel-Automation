@@ -435,6 +435,9 @@ void main() {
 
   test('OcrService.cleanDigitLookalikes repairs noisy phone digits while keeping alphanumeric IDs intact', () {
     expect(OcrService.cleanDigitLookalikes('84y0251663.'), '8490251663');
+    expect(OcrService.cleanDigitLookalikes('8344282)68'), '8344282168');
+    expect(OcrService.cleanDigitLookalikes('gs244056 54'), '9524405654');
+    expect(OcrService.cleanDigitLookalikes('q09o29)8 62.'), '9090291862');
     expect(OcrService.cleanDigitLookalikes('97889l1421,'), '9788911421');
     expect(OcrService.cleanDigitLookalikes('21CS101'), '21CS101');
     expect(OcrService.cleanDigitLookalikes('INV-101'), 'INV-101');
@@ -482,6 +485,25 @@ void main() {
       isTrue,
     );
     expect(TableDetectorService.isLikelyGarbledOrSparseOcr(predicted), isFalse);
+
+    final rescued = TableDetectorService.predictSemanticHeadersAndRelations(
+      const DetectedTableGrid(
+        rowDividers: [0.1, 0.5, 0.9],
+        colDividers: [0.1, 0.5, 0.9],
+        detectedHeaders: ['ifloosl', ''],
+        cells: [
+          ['Arun', '8344282)68'],
+          ['Nandha', 'gs244056 54'],
+        ],
+        cellConfidences: [
+          [0.8, 0.8],
+          [0.8, 0.8],
+        ],
+      ),
+    );
+    expect(rescued.detectedHeaders, ['Name', 'Phone Number']);
+    expect(rescued.cells[0][1], '8344282168');
+    expect(rescued.cells[1][1], '9524405654');
   });
 
   test('AiVisionOcrService extracts handwritten Tamil notebook table cleanly from Gemini API response', () async {

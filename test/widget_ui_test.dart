@@ -92,9 +92,12 @@ void main() {
     expect(container.read(themeModeProvider), ThemeMode.dark);
     expect(container.read(colorPaletteProvider), AppColorPalette.blinkitFresh);
 
-    // Close Appearance sheet, toggle Tamil, and test quick AppBar Sun/Moon button
+    // Close Appearance sheet, verify no duplicate top-right theme button, toggle Tamil, and switch back to Light via Theme row
     await tester.tap(find.byIcon(Icons.close_rounded));
     await tester.pumpAndSettle();
+
+    expect(find.byTooltip('Switch to Light'), findsNothing);
+    expect(find.byTooltip('Switch to Dark'), findsNothing);
 
     container.read(localeProvider.notifier).toggleLanguage();
     await tester.pumpAndSettle();
@@ -105,7 +108,9 @@ void main() {
     expect(find.text('பெரிய எழுத்து'), findsOneWidget);
     expect(find.text('விரைவு சேமிப்பு'), findsOneWidget);
 
-    await tester.tap(find.byIcon(Icons.light_mode_rounded));
+    await tester.tap(find.byIcon(Icons.palette_outlined));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('White'));
     await tester.pumpAndSettle();
     expect(container.read(themeModeProvider), ThemeMode.light);
   });

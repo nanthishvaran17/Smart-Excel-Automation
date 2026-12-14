@@ -505,6 +505,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             context,
             tableGrid: finalGrid,
             proofBytes: fromUploadedImage ? rawBytes : processed.croppedRegionBytes,
+            sourceImageBytes: rawBytes,
           );
         } finally {
           _isOverlayOpen = false;
@@ -740,6 +741,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
           ocrResult: ocr,
           tableGrid: detectedGrid,
           proofBytes: proofBytes,
+          sourceImageBytes: rawBytes,
         );
       } finally {
         _isOverlayOpen = false;

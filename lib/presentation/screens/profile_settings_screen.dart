@@ -38,9 +38,6 @@ class ProfileSettingsScreen extends ConsumerWidget {
     final displayEmail = googleAcc?.email ??
         (user?.email.isNotEmpty == true ? user!.email : 'Offline Mode');
 
-    final isDarkNow = themeMode == ThemeMode.dark ||
-        (themeMode == ThemeMode.system &&
-            MediaQuery.platformBrightnessOf(context) == Brightness.dark);
     final modeLabel = switch (themeMode) {
       ThemeMode.light => 'White',
       ThemeMode.dark => 'Dark',
@@ -50,36 +47,6 @@ class ProfileSettingsScreen extends ConsumerWidget {
     return Scaffold(
       appBar: AppBar(
         title: Text(l10n.t('profile_title')),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: IconButton.filledTonal(
-              style: IconButton.styleFrom(
-                backgroundColor: scheme.primary.withValues(alpha: 0.14),
-                foregroundColor: scheme.primary,
-              ),
-              tooltip: isDarkNow ? 'Switch to Light' : 'Switch to Dark',
-              onPressed: () {
-                HapticFeedback.lightImpact();
-                ref.read(themeModeProvider.notifier).setThemeMode(
-                      isDarkNow ? ThemeMode.light : ThemeMode.dark,
-                    );
-              },
-              icon: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 320),
-                transitionBuilder: (child, anim) => RotationTransition(
-                  turns: Tween<double>(begin: 0.75, end: 1.0).animate(anim),
-                  child: ScaleTransition(scale: anim, child: child),
-                ),
-                child: Icon(
-                  isDarkNow ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
-                  key: ValueKey(isDarkNow),
-                  size: 20,
-                ),
-              ),
-            ),
-          ),
-        ],
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(
