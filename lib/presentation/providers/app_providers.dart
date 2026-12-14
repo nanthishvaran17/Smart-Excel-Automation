@@ -1212,12 +1212,16 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
 
     await storage.saveScanResult(result);
 
-    if (rawOcrText.trim().isNotEmpty &&
-        rawOcrText.trim() != confirmedValue.trim()) {
+    final compactRaw = rawOcrText.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final compactConfirmed =
+        confirmedValue.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (multiColumnValues.isEmpty &&
+        compactRaw.isNotEmpty &&
+        compactRaw != compactConfirmed) {
       await storage.recordOcrCorrection(
         userId: user?.id ?? session.ownerId,
-        rawOcr: rawOcrText.trim(),
-        correctedValue: confirmedValue.trim(),
+        rawOcr: compactRaw,
+        correctedValue: compactConfirmed,
       );
       await storage.addAuditEntry(
         AuditEntry(
@@ -1225,8 +1229,12 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
           sessionId: session.id,
           recordKey: result.rowKey,
           fieldName: 'Col $targetCol',
-          oldValue: rawOcrText.trim(),
-          newValue: confirmedValue.trim(),
+          oldValue: compactRaw.length > 90
+              ? '${compactRaw.substring(0, 90)}...'
+              : compactRaw,
+          newValue: compactConfirmed.length > 90
+              ? '${compactConfirmed.substring(0, 90)}...'
+              : compactConfirmed,
           changedByUserId: user?.id ?? session.ownerId,
           changedByUserName: user?.name ?? session.ownerName,
           reason: 'Edited before converting to sheet',

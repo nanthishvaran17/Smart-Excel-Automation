@@ -54,6 +54,10 @@ class ProfileSettingsScreen extends ConsumerWidget {
           Padding(
             padding: const EdgeInsets.only(right: 8),
             child: IconButton.filledTonal(
+              style: IconButton.styleFrom(
+                backgroundColor: scheme.primary.withValues(alpha: 0.14),
+                foregroundColor: scheme.primary,
+              ),
               tooltip: isDarkNow ? 'Switch to Light' : 'Switch to Dark',
               onPressed: () {
                 HapticFeedback.lightImpact();
@@ -1230,61 +1234,195 @@ class ProfileSettingsScreen extends ConsumerWidget {
     return false;
   }
 
+  String _compactAuditText(String raw) {
+    return raw
+        .split(RegExp(r'\r?\n'))
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .join(' • ');
+  }
+
+  String _formatAuditTime(DateTime dt) {
+    final hour12 = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
+    final min = dt.minute.toString().padLeft(2, '0');
+    final amPm = dt.hour >= 12 ? 'PM' : 'AM';
+    return '${dt.day}/${dt.month} $hour12:$min $amPm';
+  }
+
   void _showAuditSheet(BuildContext context, WidgetRef ref) {
     final audits = ref.read(workspaceProvider).auditEntries;
+    final expanded = <String>{};
     showMobileBottomSheet(
       context: context,
-      builder: (ctx) => ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppTheme.s16,
-                4,
-                AppTheme.s16,
-                AppTheme.s8,
-              ),
-              child: Text(
-                'Edit Audit History',
-                style: Theme.of(ctx).textTheme.titleLarge,
-              ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final scheme = Theme.of(ctx).colorScheme;
+          return ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.78,
             ),
-            const Divider(height: 1),
-            if (audits.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(32),
-                child: Center(child: Text('No edit history logged yet.')),
-              )
-            else
-              Flexible(
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.all(AppTheme.s16),
-                  itemCount: audits.length,
-                  itemBuilder: (context, index) {
-                    final a = audits[index];
-                    return ListTile(
-                      leading: Icon(
-                        Icons.edit_note_rounded,
-                        color: Theme.of(ctx).colorScheme.primary,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppTheme.s16,
+                    4,
+                    AppTheme.s8,
+                    AppTheme.s8,
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.history_edu_rounded, size: 22),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Edit Audit History (${audits.length})',
+                          style: Theme.of(ctx).textTheme.titleLarge,
+                        ),
                       ),
-                      title: Text(
-                        '${a.recordKey} • ${a.fieldName}: ${a.oldValue} → ${a.newValue}',
+                      IconButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        icon: const Icon(Icons.close_rounded),
                       ),
-                      subtitle: Text(
-                        '${a.changedByUserName} • ${a.reason}',
-                      ),
-                    );
-                  },
+                    ],
+                  ),
                 ),
-              ),
-          ],
-        ),
+                const Divider(height: 1),
+                if (audits.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(32),
+                    child: Center(child: Text('No edit history logged yet.')),
+                  )
+                else
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.all(AppTheme.s16),
+                      itemCount: audits.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 10),
+                      itemBuilder: (context, index) {
+                        final a = audits[index];
+                        final isExpanded = expanded.contains(a.id);
+                        final oldCompact = _compactAuditText(a.oldValue);
+                        final newCompact = _compactAuditText(a.newValue);
+                        final isLong = oldCompact.length > 48 ||
+                            newCompact.length > 48 ||
+                            a.oldValue.contains('\n');
+                        return InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: isLong
+                              ? () => setSheetState(() {
+                                    if (isExpanded) {
+                                      expanded.remove(a.id);
+                                    } else {
+                                      expanded.add(a.id);
+                                    }
+                                  })
+                              : null,
+                          child: Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: scheme.surfaceContainerHighest
+                                  .withValues(alpha: 0.45),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: scheme.outlineVariant),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: scheme.primary
+                                            .withValues(alpha: 0.12),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        '${a.recordKey} • ${a.fieldName}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                          color: scheme.primary,
+                                        ),
+                                      ),
+                                    ),
+                                    const Spacer(),
+                                    Text(
+                                      _formatAuditTime(a.timestamp),
+                                      style: Theme.of(ctx).textTheme.labelSmall,
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                if (oldCompact.isNotEmpty)
+                                  Text(
+                                    'Before: $oldCompact',
+                                    maxLines: isExpanded ? 12 : 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(ctx)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.copyWith(
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                  ),
+                                if (oldCompact.isNotEmpty &&
+                                    newCompact.isNotEmpty)
+                                  const SizedBox(height: 4),
+                                Text(
+                                  'Saved: $newCompact',
+                                  maxLines: isExpanded ? 12 : 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(ctx)
+                                      .textTheme
+                                      .bodyMedium
+                                      ?.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                ),
+                                const SizedBox(height: 6),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        '${a.changedByUserName} • ${a.reason}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style:
+                                            Theme.of(ctx).textTheme.labelSmall,
+                                      ),
+                                    ),
+                                    if (isLong)
+                                      Text(
+                                        isExpanded ? 'Less' : 'More',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: scheme.primary,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }
