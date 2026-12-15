@@ -29,6 +29,7 @@ import '../../domain/entities/document_packs.dart';
 import '../../domain/entities/governance.dart';
 import '../../domain/entities/reports.dart';
 import '../../domain/entities/scanning.dart';
+import '../../domain/entities/sheet_share_link.dart';
 import '../../domain/entities/templates.dart';
 import '../../domain/entities/user.dart';
 import '../../domain/repositories/repositories.dart';
@@ -1554,11 +1555,15 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
 
   /// Syncs Drive/Google Sheet sharing rules (`Edit Access`, `View Only`, or
   /// `Restricted`) and returns the ready-to-share URL + status message.
+  /// When [forceNewLink] is true, uploads a fresh Google Sheet copy so a
+  /// brand-new link is generated.
   Future<({String shareUrl, bool updatedRemote, String message})>
       shareGoogleSheetWithAccess({
     required SheetAccessMode mode,
     List<String> allowedEditorEmails = const [],
     bool convertIfLocal = false,
+    bool forceNewLink = false,
+    bool promptGoogleAuthIfNeeded = true,
   }) async {
     if (state.activeSheetPolicy != null &&
         state.canManagePolicyFor(ref.read(authProvider).user)) {
@@ -1569,6 +1574,17 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       );
     }
 
+    Future<void> ensureGoogleDriveAuth() async {
+      if (!promptGoogleAuthIfNeeded) return;
+      final authSvc = ref.read(googleAuthServiceProvider);
+      var acc = state.googleAccount ?? await authSvc.tryAutoSilentSignIn();
+      acc ??= await authSvc.signInInteractive();
+      if (!acc.hasDriveAccess) {
+        acc = await authSvc.authorizeDriveAndSheets();
+      }
+      state = state.copyWith(googleAccount: acc);
+    }
+
     var googleCfg = state.googleExcelConfig;
     final activePath =
         state.excelPreview?.filePath ?? state.activeSession?.excelFilePath;
@@ -1576,13 +1592,21 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
         activePath != null &&
         googleCfg.localMirrorPath == activePath;
 
-    if (!isLinked) {
-      if (!convertIfLocal) {
+    if (!isLinked || forceNewLink) {
+      if (!convertIfLocal && !forceNewLink) {
         throw const GoogleAuthException(
           'This workbook is local only. Enable "Create & Share Google Sheet Link" to generate a cloud link.',
         );
       }
-      await syncActiveWorkbookToGoogleDrive(convertToGoogleSheet: true);
+      try {
+        await syncActiveWorkbookToGoogleDrive(convertToGoogleSheet: true);
+      } on GoogleAuthException catch (e) {
+        if (!e.requiresScopeAuthorization || !promptGoogleAuthIfNeeded) {
+          rethrow;
+        }
+        await ensureGoogleDriveAuth();
+        await syncActiveWorkbookToGoogleDrive(convertToGoogleSheet: true);
+      }
       googleCfg = state.googleExcelConfig;
     }
 
@@ -1591,21 +1615,50 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     }
 
     final authSvc = ref.read(googleAuthServiceProvider);
-    final token =
+    var token =
         state.googleAccount?.accessToken ?? await authSvc.getValidAccessToken();
-    final res = await ref
-        .read(googleSheetsServiceProvider)
-        .updateDriveSharePermission(
-          fileId: googleCfg.spreadsheetId,
-          mode: mode,
-          accessToken: token,
-          allowedEditorEmails: allowedEditorEmails,
-          isDriveXlsxFile: googleCfg.isDriveXlsxFile,
-          onRefreshToken: (expired) => authSvc.getValidAccessToken(
-            forceRefreshAfter401: true,
-            expiredToken: expired,
-          ),
-        );
+    if ((token == null || token.isEmpty) && promptGoogleAuthIfNeeded) {
+      try {
+        await ensureGoogleDriveAuth();
+        token = state.googleAccount?.accessToken ??
+            await authSvc.getValidAccessToken();
+      } catch (_) {}
+    }
+
+    late ({bool updatedRemote, String shareUrl, String message}) res;
+    try {
+      res = await ref
+          .read(googleSheetsServiceProvider)
+          .updateDriveSharePermission(
+            fileId: googleCfg.spreadsheetId,
+            mode: mode,
+            accessToken: token,
+            allowedEditorEmails: allowedEditorEmails,
+            isDriveXlsxFile: googleCfg.isDriveXlsxFile,
+            onRefreshToken: (expired) => authSvc.getValidAccessToken(
+              forceRefreshAfter401: true,
+              expiredToken: expired,
+            ),
+          );
+    } on GoogleSheetConnectionException catch (e) {
+      if (!e.requiresAuthOrSharing || !promptGoogleAuthIfNeeded) rethrow;
+      await ensureGoogleDriveAuth();
+      token = state.googleAccount?.accessToken ??
+          await authSvc.getValidAccessToken();
+      res = await ref
+          .read(googleSheetsServiceProvider)
+          .updateDriveSharePermission(
+            fileId: googleCfg.spreadsheetId,
+            mode: mode,
+            accessToken: token,
+            allowedEditorEmails: allowedEditorEmails,
+            isDriveXlsxFile: googleCfg.isDriveXlsxFile,
+            onRefreshToken: (expired) => authSvc.getValidAccessToken(
+              forceRefreshAfter401: true,
+              expiredToken: expired,
+            ),
+          );
+    }
     final updatedCfg = googleCfg.copyWith(sheetUrl: res.shareUrl);
     await ref.read(googleSheetsServiceProvider).saveConfig(updatedCfg);
     state = state.copyWith(googleExcelConfig: updatedCfg);
@@ -1613,6 +1666,167 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       shareUrl: res.shareUrl,
       updatedRemote: res.updatedRemote,
       message: res.message,
+    );
+  }
+
+  /// Generates a brand-new guaranteed-working self-contained Smart Excel Share
+  /// link (`smartexcel://sheet?...`) encoding the workbook & permission policy
+  /// so recipients can open it in-app even offline or without Google Drive.
+  Future<String> createSmartSheetShareLink({
+    required ExcelWorkbookPreview preview,
+    required SheetAccessMode mode,
+    List<String> allowedEditorEmails = const [],
+  }) async {
+    if (state.activeSheetPolicy != null &&
+        state.canManagePolicyFor(ref.read(authProvider).user)) {
+      await updateActiveSheetAccessMode(
+        mode: mode,
+        allowedEditorEmails: allowedEditorEmails,
+        syncRemotePermissions: false,
+      );
+    }
+    final latestPreview = state.excelPreview?.filePath == preview.filePath
+        ? (state.excelPreview ?? preview)
+        : preview;
+    final user = ref.read(authProvider).user;
+    final policy = state.activeSheetPolicy;
+    final linkId = 'LNK-${_uuid.v4().substring(0, 8).toUpperCase()}';
+    final payload = SheetShareLinkPayload.fromPreview(
+      preview: latestPreview,
+      linkId: linkId,
+      accessMode: mode,
+      ownerName: policy?.ownerName ?? user?.name ?? 'Sheet Owner',
+      ownerEmail: policy?.ownerEmail ??
+          state.googleAccount?.email ??
+          user?.email ??
+          'owner@gmail.com',
+      allowedEditorEmails: allowedEditorEmails,
+      formatting: ref.read(appSettingsProvider).excelFormatting,
+    );
+    return payload.toShareableLink();
+  }
+
+  /// Opens a shared `smartexcel://sheet?...`, `smartexcel://pack?...`, or
+  /// Google Sheets URL into an active workbook, enforcing any shared policy.
+  Future<ExcelWorkbookPreview> openSharedLink(String rawLink) async {
+    final trimmed = rawLink.trim();
+    if (trimmed.isEmpty) {
+      throw const FormatException('Paste or open a valid sheet link.');
+    }
+
+    final sheetPayload = SheetShareLinkPayload.tryParseShareableLink(trimmed);
+    if (sheetPayload != null) {
+      final user = ref.read(authProvider).user;
+      final excelSvc = ref.read(excelServiceProvider);
+      final storage = ref.read(storageRepositoryProvider);
+      final sheetName = sheetPayload.sheetName.trim().isEmpty
+          ? 'Sheet1'
+          : sheetPayload.sheetName.trim();
+      final headers = sheetPayload.headers.isNotEmpty
+          ? sheetPayload.headers
+          : const ['Column A', 'Column B'];
+      final path = await excelSvc.createNewWorkbook(
+        title: sheetPayload.title,
+        sheetName: sheetName,
+        headers: headers,
+        initialRows: sheetPayload.rows,
+        userFolderId: user?.id,
+      );
+
+      // Replay per-cell custom styles if included in the shared link.
+      for (final entry in sheetPayload.cellStyles.entries) {
+        final parts = entry.key.split(':');
+        if (parts.length != 2) continue;
+        final r = int.tryParse(parts[0]);
+        final c = int.tryParse(parts[1]);
+        if (r == null || c == null) continue;
+        final s = entry.value;
+        await excelSvc.updateCellsStyle(
+          filePath: path,
+          sheetName: sheetName,
+          cells: [(rowIndex: r, colIndex: c)],
+          fontFamily: s.fontFamily,
+          fontSize: s.fontSize,
+          bold: s.bold,
+          italic: s.italic,
+          underline: s.underline,
+          fontColorHex: s.fontColorHex,
+          bgColorHex: s.bgColorHex,
+        );
+      }
+
+      if (sheetPayload.formatting != null) {
+        excelSvc.defaultFormatting = sheetPayload.formatting!;
+      }
+
+      final now = DateTime.now();
+      final session = ScanSession(
+        id: 'SES-${_uuid.v4().substring(0, 8).toUpperCase()}',
+        title: sheetPayload.title,
+        excelFilePath: path,
+        sheetName: sheetName,
+        targetColumn: headers.length > 2 ? 'C' : (headers.length > 1 ? 'B' : 'A'),
+        keyColumnLetter: 'A',
+        valueType: ColumnValueType.text,
+        mode: ScanMode.singleValue,
+        scannedCount: sheetPayload.rows.length,
+        ownerId: 'OWN-${sheetPayload.ownerEmail.toLowerCase()}',
+        ownerName: sheetPayload.ownerName,
+        category: 'Shared',
+        createdAt: now,
+        updatedAt: now,
+      );
+      await storage.saveSession(session);
+
+      final policyKey = SheetAccessService.policyKeyFor(excelFilePath: path);
+      final policy = SheetAccessPolicy(
+        sheetKey: policyKey,
+        sheetLabel: ExcelService.cleanDisplayTitle(sheetPayload.title),
+        accessMode: sheetPayload.accessMode,
+        ownerId: 'OWN-${sheetPayload.ownerEmail.toLowerCase()}',
+        ownerName: sheetPayload.ownerName,
+        ownerEmail: sheetPayload.ownerEmail,
+        ownerRole: Role.owner,
+        allowedEditorEmails: sheetPayload.allowedEditorEmails,
+        updatedAt: now,
+      );
+      await ref.read(sheetAccessServiceProvider).savePolicy(policy);
+
+      await selectSession(session);
+      final preview = await excelSvc.inspectWorkbook(
+        path,
+        preferredSheet: sheetName,
+      );
+      state = state.copyWith(
+        excelPreview: preview,
+        activeSheetPolicy: policy,
+      );
+      await loadAll(skipGoogleSilentAuth: true);
+      return preview;
+    }
+
+    final pack = DocumentPack.tryParseShareableLink(trimmed);
+    if (pack != null) {
+      return createWorkbookFromDocumentPack(pack);
+    }
+
+    final gSheetId = GoogleSheetsService.extractSpreadsheetId(trimmed);
+    if (gSheetId != null) {
+      final email = state.googleAccount?.email ??
+          ref.read(authProvider).user?.email ??
+          'guest@gmail.com';
+      final token = state.googleAccount?.accessToken ??
+          await ref.read(googleAuthServiceProvider).getValidAccessToken();
+      final outcome = await connectGoogleSheet(
+        googleEmail: email,
+        sheetUrlOrId: trimmed,
+        accessToken: token,
+      );
+      return outcome.preview;
+    }
+
+    throw const FormatException(
+      'Unsupported link. Paste a Smart Excel link (smartexcel://sheet?...) or Google Sheets URL.',
     );
   }
 
@@ -2666,6 +2880,66 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       } catch (_) {}
     }
 
+    return updatedPreview;
+  }
+
+  /// Applies custom font, text size, bold, italic, underline, or text color
+  /// ONLY to the selected [cells] in the active workbook.
+  Future<ExcelWorkbookPreview> updateWorkbookCellsStyle({
+    required List<({int rowIndex, int colIndex})> cells,
+    String? sheetName,
+    String? fontFamily,
+    int? fontSize,
+    bool? bold,
+    bool? italic,
+    bool? underline,
+    String? fontColorHex,
+    bool clearFontColor = false,
+    bool resetToSheetDefault = false,
+  }) async {
+    final activePreview = state.excelPreview;
+    final filePath = activePreview?.filePath ?? state.activeSession?.excelFilePath;
+    if (filePath == null || filePath.isEmpty) {
+      throw StateError('No active Excel workbook open.');
+    }
+    _assertCanEditActiveSheet();
+
+    final targetSheet = sheetName ?? activePreview?.activeSheet ?? 'Sheet1';
+    final updatedPreview = await ref.read(excelServiceProvider).updateCellsStyle(
+          filePath: filePath,
+          sheetName: targetSheet,
+          cells: cells,
+          fontFamily: fontFamily,
+          fontSize: fontSize,
+          bold: bold,
+          italic: italic,
+          underline: underline,
+          fontColorHex: fontColorHex,
+          clearFontColor: clearFontColor,
+          resetToSheetDefault: resetToSheetDefault,
+        );
+    state = state.copyWith(excelPreview: updatedPreview);
+
+    final googleCfg = state.googleExcelConfig;
+    if (googleCfg != null &&
+        googleCfg.localMirrorPath == filePath &&
+        googleCfg.isDriveXlsxFile) {
+      try {
+        final authSvc = ref.read(googleAuthServiceProvider);
+        final token = state.googleAccount?.accessToken ??
+            await authSvc.getValidAccessToken();
+        if (token != null && token.isNotEmpty) {
+          final driveOverride =
+              (authSvc.currentSession?.hasDriveAccess == true) ? null : token;
+          await authSvc.uploadWorkbookToDrive(
+            fileName: updatedPreview.fileName,
+            xlsxBytes: await File(filePath).readAsBytes(),
+            existingDriveFileId: googleCfg.spreadsheetId,
+            overrideToken: driveOverride,
+          );
+        }
+      } catch (_) {}
+    }
     return updatedPreview;
   }
 

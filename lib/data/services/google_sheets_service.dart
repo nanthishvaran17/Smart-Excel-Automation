@@ -945,6 +945,7 @@ class GoogleSheetsService {
           path: '/drive/v3/files/$fileId/permissions',
           queryParameters: const {
             'fields': 'permissions(id,type,role,emailAddress)',
+            'supportsAllDrives': 'true',
           },
         );
         final listReq = await client.getUrl(listUri);
@@ -971,6 +972,7 @@ class GoogleSheetsService {
         Future<bool> deletePermission(String permId) async {
           final delUri = _driveExportBaseUri.replace(
             path: '/drive/v3/files/$fileId/permissions/$permId',
+            queryParameters: const {'supportsAllDrives': 'true'},
           );
           final req = await client.deleteUrl(delUri);
           req.headers.set(
@@ -1036,7 +1038,10 @@ class GoogleSheetsService {
             if (existingWriters.contains(clean.toLowerCase())) continue;
             final addUri = _driveExportBaseUri.replace(
               path: '/drive/v3/files/$fileId/permissions',
-              queryParameters: const {'sendNotificationEmail': 'false'},
+              queryParameters: const {
+                'sendNotificationEmail': 'false',
+                'supportsAllDrives': 'true',
+              },
             );
             final ok = await sendJson('POST', addUri, {
               'type': 'user',
@@ -1054,6 +1059,7 @@ class GoogleSheetsService {
             if (permId.isNotEmpty && first['role'] != targetRole) {
               final patchUri = _driveExportBaseUri.replace(
                 path: '/drive/v3/files/$fileId/permissions/$permId',
+                queryParameters: const {'supportsAllDrives': 'true'},
               );
               final ok = await sendJson('PATCH', patchUri, {
                 'role': targetRole,
@@ -1063,6 +1069,7 @@ class GoogleSheetsService {
           } else {
             final createUri = _driveExportBaseUri.replace(
               path: '/drive/v3/files/$fileId/permissions',
+              queryParameters: const {'supportsAllDrives': 'true'},
             );
             final ok = await sendJson('POST', createUri, {
               'type': 'anyone',

@@ -407,4 +407,68 @@ class AppTheme {
       ),
     );
   }
+
+  /// Resolves an Excel font family name (`Times New Roman`, `Calibri`,
+  /// `Consolas`, `Impact`, `Comic Sans MS`, `NotoSans`, `NotoSansTamil`, etc.)
+  /// to a distinct Flutter [TextStyle] with bundled Tamil & Latin fallbacks.
+  static TextStyle excelTextStyleFor(
+    String? excelFontFamily, {
+    double? fontSize,
+    FontWeight? fontWeight,
+    FontStyle? fontStyle,
+    bool underline = false,
+    Color? color,
+  }) {
+    final f = (excelFontFamily ?? '').trim().toLowerCase();
+    String? flutterFamily;
+    double? letterSpacing;
+    List<FontFeature>? features;
+    FontWeight? resolvedWeight = fontWeight;
+
+    if (f.contains('tamil')) {
+      flutterFamily = 'NotoSansTamil';
+    } else if (f.contains('notosans') || f == 'noto sans') {
+      flutterFamily = 'NotoSans';
+    } else if (f.contains('mono') ||
+        f.contains('consolas') ||
+        f.contains('courier') ||
+        f.contains('lucida console')) {
+      flutterFamily = 'monospace';
+      features = const [FontFeature.tabularFigures()];
+    } else if (f.contains('times') ||
+        f.contains('georgia') ||
+        f.contains('cambria') ||
+        f.contains('garamond') ||
+        f.contains('palatino') ||
+        f.contains('book antiqua') ||
+        f.contains('serif')) {
+      flutterFamily = 'serif';
+    } else if (f.contains('comic')) {
+      flutterFamily = 'casual';
+    } else if (f.contains('impact')) {
+      flutterFamily = 'sans-serif-condensed';
+      letterSpacing = 0.45;
+      resolvedWeight ??= FontWeight.w800;
+    } else if (f.contains('arial') || f.contains('helvetica')) {
+      flutterFamily = 'sans-serif';
+    } else if (f.contains('century')) {
+      flutterFamily = 'sans-serif-light';
+      letterSpacing = 0.2;
+    } else if (f.contains('verdana') || f.contains('tahoma')) {
+      flutterFamily = 'NotoSans';
+      letterSpacing = 0.25;
+    }
+
+    return TextStyle(
+      fontFamily: flutterFamily,
+      fontFamilyFallback: const ['NotoSans', 'NotoSansTamil'],
+      fontSize: fontSize,
+      fontWeight: resolvedWeight,
+      fontStyle: fontStyle,
+      letterSpacing: letterSpacing,
+      fontFeatures: features,
+      decoration: underline ? TextDecoration.underline : TextDecoration.none,
+      color: color,
+    );
+  }
 }

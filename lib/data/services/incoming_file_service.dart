@@ -18,7 +18,21 @@ class IncomingFileService {
     return null;
   }
 
-  void listenForIncomingFiles(void Function(String filePath) onFile) {
+  Future<String?> consumeInitialIncomingLink() async {
+    if (!Platform.isAndroid && !Platform.isIOS) return null;
+    try {
+      final link = await _channel.invokeMethod<String>('getInitialIncomingLink');
+      if (link != null && link.trim().isNotEmpty) {
+        return link.trim();
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  void listenForIncoming({
+    required void Function(String filePath) onFile,
+    void Function(String link)? onLink,
+  }) {
     if (!Platform.isAndroid && !Platform.isIOS) return;
     try {
       _channel.setMethodCallHandler((call) async {
@@ -27,9 +41,18 @@ class IncomingFileService {
           if (path != null && path.trim().isNotEmpty) {
             onFile(path);
           }
+        } else if (call.method == 'onIncomingLink' && onLink != null) {
+          final link = call.arguments as String?;
+          if (link != null && link.trim().isNotEmpty) {
+            onLink(link.trim());
+          }
         }
       });
     } catch (_) {}
+  }
+
+  void listenForIncomingFiles(void Function(String filePath) onFile) {
+    listenForIncoming(onFile: onFile);
   }
 
   static String fileNameOf(String filePath) => p.basename(filePath);

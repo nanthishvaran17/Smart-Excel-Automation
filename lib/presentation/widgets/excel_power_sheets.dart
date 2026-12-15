@@ -1100,7 +1100,7 @@ Future<ExcelWorkbookPreview?> shareExcelWorkbookSheet(
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  'Font Family',
+                  'Font Family (${ExcelFormattingOptions.fontPresets.length} Fonts)',
                   style: Theme.of(ctx).textTheme.titleSmall,
                 ),
                 const SizedBox(height: 6),
@@ -1113,13 +1113,7 @@ Future<ExcelWorkbookPreview?> shareExcelWorkbookSheet(
                           visualDensity: VisualDensity.compact,
                           label: Text(
                             f,
-                            style: TextStyle(
-                              fontFamily: (f == 'Times New Roman' ||
-                                      f == 'Cambria' ||
-                                      f == 'Georgia')
-                                  ? 'serif'
-                                  : null,
-                            ),
+                            style: AppTheme.excelTextStyleFor(f, fontSize: 12.5),
                           ),
                           selected: draft.fontFamily == f,
                           onSelected: busy
@@ -1132,9 +1126,40 @@ Future<ExcelWorkbookPreview?> shareExcelWorkbookSheet(
                       .toList(),
                 ),
                 const SizedBox(height: 12),
-                Text(
-                  'Font Size (adjust as needed)',
-                  style: Theme.of(ctx).textTheme.titleSmall,
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Text Size (${draft.dataFontSize} pt)',
+                        style: Theme.of(ctx).textTheme.titleSmall,
+                      ),
+                    ),
+                    IconButton.outlined(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: (busy || draft.dataFontSize <= 6)
+                          ? null
+                          : () => setS(
+                                () => draft = draft.copyWith(
+                                  dataFontSize: draft.dataFontSize - 1,
+                                  headerFontSize: draft.dataFontSize - 1,
+                                ),
+                              ),
+                      icon: const Icon(Icons.remove_rounded, size: 17),
+                    ),
+                    const SizedBox(width: 4),
+                    IconButton.outlined(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: (busy || draft.dataFontSize >= 72)
+                          ? null
+                          : () => setS(
+                                () => draft = draft.copyWith(
+                                  dataFontSize: draft.dataFontSize + 1,
+                                  headerFontSize: draft.dataFontSize + 1,
+                                ),
+                              ),
+                      icon: const Icon(Icons.add_rounded, size: 17),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 6),
                 Wrap(
@@ -1307,14 +1332,16 @@ Future<ExcelWorkbookPreview?> shareExcelWorkbookSheet(
                           Icon(
                             Icons.link_rounded,
                             size: 18,
-                            color: isNowLinked ? AppTheme.accent : AppTheme.primary,
+                            color: (isNowLinked || copiedLinkUrl != null)
+                                ? AppTheme.accent
+                                : AppTheme.primary,
                           ),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              isNowLinked
-                                  ? 'Google Sheet Link (${accessMode.label})'
-                                  : 'Google Sheet Cloud Link',
+                              copiedLinkUrl != null
+                                  ? 'Working Link Ready (${accessMode.label})'
+                                  : 'Create & Send New Link (${accessMode.label})',
                               style: Theme.of(ctx)
                                   .textTheme
                                   .labelMedium
@@ -1325,9 +1352,7 @@ Future<ExcelWorkbookPreview?> shareExcelWorkbookSheet(
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        isNowLinked
-                            ? 'Update Google Drive link permission to ${accessMode.label} and copy or share it.'
-                            : 'Want recipients to open online with ${accessMode.label}? Sync to Google Sheet & get a link.',
+                        'Creates a fresh Google Sheet cloud link (or instant offline Smart Excel link) with ${accessMode.label} permission.',
                         style: Theme.of(ctx).textTheme.bodySmall,
                       ),
                       if (linkStatusBanner != null) ...[
@@ -1340,11 +1365,62 @@ Future<ExcelWorkbookPreview?> shareExcelWorkbookSheet(
                               ),
                         ),
                       ],
+                      if (copiedLinkUrl != null &&
+                          copiedLinkUrl!.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.surface,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: scheme.outlineVariant,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  copiedLinkUrl!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(ctx).textTheme.bodySmall,
+                                ),
+                              ),
+                              IconButton(
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 28,
+                                  height: 28,
+                                ),
+                                tooltip: 'Copy link',
+                                onPressed: () async {
+                                  await Clipboard.setData(
+                                    ClipboardData(text: copiedLinkUrl!),
+                                  );
+                                  if (ctx.mounted) {
+                                    ScaffoldMessenger.of(ctx).showSnackBar(
+                                      const SnackBar(
+                                        content: Text('Link copied!'),
+                                      ),
+                                    );
+                                  }
+                                },
+                                icon: const Icon(Icons.copy_rounded, size: 15),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 8),
                       Row(
                         children: [
                           Expanded(
-                            child: OutlinedButton.icon(
+                            child: FilledButton.tonalIcon(
                               onPressed: (busy || linkBusy)
                                   ? null
                                   : () async {
@@ -1352,17 +1428,19 @@ Future<ExcelWorkbookPreview?> shareExcelWorkbookSheet(
                                         linkBusy = true;
                                         linkStatusBanner = null;
                                       });
+                                      final notifier = ref
+                                          .read(workspaceProvider.notifier);
+                                      final emails =
+                                          _parseShareEmails(editorsCtrl.text);
                                       try {
-                                        final res = await ref
-                                            .read(workspaceProvider.notifier)
+                                        final res = await notifier
                                             .shareGoogleSheetWithAccess(
-                                              mode: accessMode,
-                                              allowedEditorEmails:
-                                                  _parseShareEmails(
-                                                editorsCtrl.text,
-                                              ),
-                                              convertIfLocal: !isLinked,
-                                            );
+                                          mode: accessMode,
+                                          allowedEditorEmails: emails,
+                                          convertIfLocal: true,
+                                          forceNewLink: true,
+                                          promptGoogleAuthIfNeeded: true,
+                                        );
                                         await Clipboard.setData(
                                           ClipboardData(text: res.shareUrl),
                                         );
@@ -1371,16 +1449,37 @@ Future<ExcelWorkbookPreview?> shareExcelWorkbookSheet(
                                           copiedLinkUrl = res.shareUrl;
                                           includeGoogleLink = true;
                                           linkStatusBanner =
-                                              '${res.message} Link copied!';
+                                              'New Google link created & copied!';
                                         });
-                                      } catch (e) {
-                                        if (!ctx.mounted) return;
-                                        ScaffoldMessenger.of(ctx).showSnackBar(
-                                          SnackBar(
-                                            backgroundColor: AppTheme.danger,
-                                            content: Text('$e'),
-                                          ),
-                                        );
+                                      } catch (_) {
+                                        // Guaranteed working Smart Excel link fallback when Google/network is unavailable.
+                                        try {
+                                          final smartUrl = await notifier
+                                              .createSmartSheetShareLink(
+                                            preview: preview,
+                                            mode: accessMode,
+                                            allowedEditorEmails: emails,
+                                          );
+                                          await Clipboard.setData(
+                                            ClipboardData(text: smartUrl),
+                                          );
+                                          if (!ctx.mounted) return;
+                                          setS(() {
+                                            copiedLinkUrl = smartUrl;
+                                            includeGoogleLink = true;
+                                            linkStatusBanner =
+                                                'New Smart Excel Link (${accessMode.label}) created & copied! Works in-app & offline.';
+                                          });
+                                        } catch (e2) {
+                                          if (!ctx.mounted) return;
+                                          ScaffoldMessenger.of(ctx)
+                                              .showSnackBar(
+                                            SnackBar(
+                                              backgroundColor: AppTheme.danger,
+                                              content: Text('$e2'),
+                                            ),
+                                          );
+                                        }
                                       } finally {
                                         if (ctx.mounted) {
                                           setS(() => linkBusy = false);
@@ -1395,14 +1494,14 @@ Future<ExcelWorkbookPreview?> shareExcelWorkbookSheet(
                                         strokeWidth: 2,
                                       ),
                                     )
-                                  : const Icon(Icons.copy_rounded, size: 16),
+                                  : const Icon(Icons.add_link_rounded, size: 17),
                               label: FittedBox(
                                 fit: BoxFit.scaleDown,
                                 child: Text(
                                   linkBusy
-                                      ? 'Syncing Link...'
-                                      : (isLinked
-                                          ? 'Sync & Copy Link'
+                                      ? 'Creating Link...'
+                                      : (copiedLinkUrl != null
+                                          ? 'Create New Link'
                                           : 'Create Sheet Link & Copy'),
                                   maxLines: 1,
                                 ),
@@ -1412,7 +1511,7 @@ Future<ExcelWorkbookPreview?> shareExcelWorkbookSheet(
                           if (copiedLinkUrl != null &&
                               copiedLinkUrl!.isNotEmpty) ...[
                             const SizedBox(width: 8),
-                            OutlinedButton.icon(
+                            FilledButton.icon(
                               onPressed: (busy || linkBusy)
                                   ? null
                                   : () async {
@@ -1420,12 +1519,11 @@ Future<ExcelWorkbookPreview?> shareExcelWorkbookSheet(
                                         ShareParams(
                                           subject: preview.fileName,
                                           text:
-                                              '${preview.fileName} (${accessMode.label}): $copiedLinkUrl',
+                                              '${preview.fileName} (${accessMode.label})\nOpen in Smart Excel / Sheets:\n$copiedLinkUrl',
                                         ),
                                       );
                                     },
-                              icon: const Icon(Icons.open_in_new_rounded,
-                                  size: 16),
+                              icon: const Icon(Icons.send_rounded, size: 16),
                               label: const Text('Send Link'),
                             ),
                           ],
@@ -3469,7 +3567,7 @@ Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  'Font Family',
+                  'Font Family (${ExcelFormattingOptions.fontPresets.length} Fonts)',
                   style: Theme.of(ctx).textTheme.titleSmall,
                 ),
                 const SizedBox(height: 6),
@@ -3479,15 +3577,10 @@ Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
                   children: ExcelFormattingOptions.fontPresets
                       .map(
                         (f) => ChoiceChip(
+                          visualDensity: VisualDensity.compact,
                           label: Text(
                             f,
-                            style: TextStyle(
-                              fontFamily: (f == 'Times New Roman' ||
-                                      f == 'Cambria' ||
-                                      f == 'Georgia')
-                                  ? 'serif'
-                                  : null,
-                            ),
+                            style: AppTheme.excelTextStyleFor(f, fontSize: 12.5),
                           ),
                           selected: draft.fontFamily == f,
                           onSelected: busy
@@ -3511,16 +3604,62 @@ Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
                               () => draft = draft.copyWith(zebraStripes: v),
                             ),
                   ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Text Size (${draft.dataFontSize} pt)',
+                        style: Theme.of(ctx).textTheme.titleSmall,
+                      ),
+                    ),
+                    IconButton.outlined(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: (busy || draft.dataFontSize <= 6)
+                          ? null
+                          : () => setS(
+                                () => draft = draft.copyWith(
+                                  dataFontSize: draft.dataFontSize - 1,
+                                  headerFontSize: draft.dataFontSize - 1,
+                                ),
+                              ),
+                      icon: const Icon(Icons.remove_rounded, size: 17),
+                    ),
+                    const SizedBox(width: 4),
+                    IconButton.outlined(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: (busy || draft.dataFontSize >= 72)
+                          ? null
+                          : () => setS(
+                                () => draft = draft.copyWith(
+                                  dataFontSize: draft.dataFontSize + 1,
+                                  headerFontSize: draft.dataFontSize + 1,
+                                ),
+                              ),
+                      icon: const Icon(Icons.add_rounded, size: 17),
+                    ),
+                  ],
+                ),
+                Slider(
+                  value: draft.dataFontSize.clamp(6, 48).toDouble(),
+                  min: 6,
+                  max: 48,
+                  divisions: 42,
+                  label: '${draft.dataFontSize} pt',
+                  onChanged: busy
+                      ? null
+                      : (v) => setS(() {
+                            final sz = v.round();
+                            draft = draft.copyWith(
+                              dataFontSize: sz,
+                              headerFontSize: sz,
+                            );
+                          }),
+                ),
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Text(
-                      'Font Size:',
-                      style: Theme.of(ctx).textTheme.titleSmall,
-                    ),
-                    const SizedBox(width: 2),
                     for (final sz in ExcelFormattingOptions.fontSizePresets)
                       ChoiceChip(
                         visualDensity: VisualDensity.compact,

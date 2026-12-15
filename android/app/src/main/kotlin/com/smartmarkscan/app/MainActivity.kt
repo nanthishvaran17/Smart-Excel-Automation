@@ -15,18 +15,25 @@ class MainActivity : FlutterFragmentActivity() {
     private val channelName = "smart_excel/incoming_files"
     private var methodChannel: MethodChannel? = null
     private var pendingIncomingPath: String? = null
+    private var pendingIncomingLink: String? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
         methodChannel = channel
         channel.setMethodCallHandler { call, result ->
-            if (call.method == "getInitialIncomingFile") {
-                val path = pendingIncomingPath
-                pendingIncomingPath = null
-                result.success(path)
-            } else {
-                result.notImplemented()
+            when (call.method) {
+                "getInitialIncomingFile" -> {
+                    val path = pendingIncomingPath
+                    pendingIncomingPath = null
+                    result.success(path)
+                }
+                "getInitialIncomingLink" -> {
+                    val link = pendingIncomingLink
+                    pendingIncomingLink = null
+                    result.success(link)
+                }
+                else -> result.notImplemented()
             }
         }
     }
@@ -34,7 +41,11 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         extractIncomingUri(intent)?.let { uri ->
-            pendingIncomingPath = copyUriToCache(uri)
+            if (uri.scheme.equals("smartexcel", ignoreCase = true)) {
+                pendingIncomingLink = uri.toString()
+            } else {
+                pendingIncomingPath = copyUriToCache(uri)
+            }
         }
     }
 
@@ -42,13 +53,23 @@ class MainActivity : FlutterFragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         extractIncomingUri(intent)?.let { uri ->
-            val copied = copyUriToCache(uri)
-            if (copied != null) {
+            if (uri.scheme.equals("smartexcel", ignoreCase = true)) {
+                val link = uri.toString()
                 val ch = methodChannel
                 if (ch != null) {
-                    ch.invokeMethod("onIncomingFile", copied)
+                    ch.invokeMethod("onIncomingLink", link)
                 } else {
-                    pendingIncomingPath = copied
+                    pendingIncomingLink = link
+                }
+            } else {
+                val copied = copyUriToCache(uri)
+                if (copied != null) {
+                    val ch = methodChannel
+                    if (ch != null) {
+                        ch.invokeMethod("onIncomingFile", copied)
+                    } else {
+                        pendingIncomingPath = copied
+                    }
                 }
             }
         }

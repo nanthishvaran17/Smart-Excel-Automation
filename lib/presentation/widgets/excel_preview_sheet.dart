@@ -1643,6 +1643,35 @@ class _ExcelWorkbookEditorSheetState
                 borderRadius: BorderRadius.circular(8),
                 onTap: _isBusy
                     ? null
+                    : () => _editCellDialog(
+                          rowIndex: editing.sheetRow,
+                          colIndex: editing.col,
+                          currentValue: _formulaBarCtrl.text,
+                          title: 'Edit $colHeader (Row ${editing.displayRow + 1})',
+                          initialFocusStyleSection: true,
+                        ),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: scheme.surface,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: scheme.outlineVariant),
+                  ),
+                  child: Icon(
+                    Icons.format_size_rounded,
+                    size: 16,
+                    color: scheme.primary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: _isBusy
+                    ? null
                     : () {
                         if (!isFormulaMode) {
                           _insertIntoFormulaBar('=', replaceAll: true);
@@ -2407,6 +2436,7 @@ class _ExcelWorkbookEditorSheetState
     required int colIndex,
     required String currentValue,
     required String title,
+    bool initialFocusStyleSection = false,
   }) async {
     if (!_canEditSheet) {
       await _showReadOnlyCellSheet(
@@ -2429,7 +2459,19 @@ class _ExcelWorkbookEditorSheetState
           );
     final suggestedRowRange = 'A$thisExcelRow:$rowLastCol$thisExcelRow';
 
-    final updated = await showMobileBottomSheet<String>(
+    final sheetFmt = ref.read(appSettingsProvider).excelFormatting;
+    final isHeaderRow = rowIndex == _preview.headerRowIndex;
+    final existingStyle =
+        _preview.cellStyles[ExcelCellStyleInfo.keyFor(rowIndex, colIndex)];
+    final initialFontFamily = existingStyle?.fontFamily ?? sheetFmt.fontFamily;
+    final initialFontSize = existingStyle?.fontSize ??
+        (isHeaderRow ? sheetFmt.headerFontSize : sheetFmt.dataFontSize);
+    final initialBold = existingStyle?.bold ?? isHeaderRow;
+    final initialItalic = existingStyle?.italic ?? false;
+    final initialUnderline = existingStyle?.underline ?? false;
+    final initialColorHex = existingStyle?.fontColorHex;
+
+    final outcome = await showMobileBottomSheet<_CellEditStyleOutcome>(
       context: context,
       builder: (_) => _EditCellSheet(
         title: title,
@@ -2437,22 +2479,81 @@ class _ExcelWorkbookEditorSheetState
         cellRef: '$colLtr$thisExcelRow',
         suggestedColRange: suggestedColRange,
         suggestedRowRange: colIndex > 0 ? suggestedRowRange : null,
+        initialFontFamily: initialFontFamily,
+        initialFontSize: initialFontSize,
+        initialBold: initialBold,
+        initialItalic: initialItalic,
+        initialUnderline: initialUnderline,
+        initialFontColorHex: initialColorHex,
+        initialFocusStyleSection: initialFocusStyleSection,
       ),
     );
-    if (updated == null || !mounted) return;
+    if (outcome == null || !mounted) return;
+
+    final trimmedText = outcome.text.trim();
+    final textChanged = trimmedText != currentValue.trim();
+    final styleChanged = outcome.fontFamily != initialFontFamily ||
+        outcome.fontSize != initialFontSize ||
+        outcome.bold != initialBold ||
+        outcome.italic != initialItalic ||
+        outcome.underline != initialUnderline ||
+        outcome.fontColorHex != initialColorHex ||
+        outcome.clearFontColor ||
+        outcome.applyToWholeColumn;
+
+    if (!textChanged && !styleChanged) return;
 
     HapticFeedback.lightImpact();
     setState(() => _isBusy = true);
     try {
-      final refreshed =
-          await ref.read(workspaceProvider.notifier).updateWorkbookCellAndSync(
-                rowIndex: rowIndex,
-                colIndex: colIndex,
-                newValue: updated.trim(),
-                sheetName: _preview.activeSheet,
-              );
+      var latest = _preview;
+      final notifier = ref.read(workspaceProvider.notifier);
+      if (textChanged) {
+        latest = await notifier.updateWorkbookCellAndSync(
+          rowIndex: rowIndex,
+          colIndex: colIndex,
+          newValue: trimmedText,
+          sheetName: _preview.activeSheet,
+        );
+      }
+      if (styleChanged) {
+        final targetCells = outcome.applyToWholeColumn
+            ? <({int rowIndex, int colIndex})>[
+                for (final sr in latest.sampleRowSheetIndices)
+                  (rowIndex: sr, colIndex: colIndex),
+              ]
+            : <({int rowIndex, int colIndex})>[
+                (rowIndex: rowIndex, colIndex: colIndex),
+              ];
+        if (targetCells.isNotEmpty) {
+          latest = await notifier.updateWorkbookCellsStyle(
+            cells: targetCells,
+            sheetName: latest.activeSheet,
+            fontFamily: outcome.fontFamily,
+            fontSize: outcome.fontSize,
+            bold: outcome.bold,
+            italic: outcome.italic,
+            underline: outcome.underline,
+            fontColorHex: outcome.fontColorHex,
+            clearFontColor: outcome.clearFontColor,
+          );
+        }
+      }
       if (mounted) {
-        setState(() => _preview = refreshed);
+        setState(() {
+          _preview = latest;
+          if (_editingCell != null &&
+              _editingCell!.sheetRow == rowIndex &&
+              _editingCell!.col == colIndex) {
+            _formulaBarCtrl.text = trimmedText;
+            _editingCell = (
+              sheetRow: rowIndex,
+              col: colIndex,
+              displayRow: _editingCell!.displayRow,
+              originalVal: trimmedText,
+            );
+          }
+        });
       }
     } catch (e) {
       if (mounted) {
@@ -2462,6 +2563,483 @@ class _ExcelWorkbookEditorSheetState
       }
     } finally {
       if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  Future<void> _showSelectedCellsStyleSheet({
+    required ({int minR, int maxR, int minC, int maxC}) bounds,
+    required List<int> filteredSheetRowIndices,
+    required List<List<String>> filteredRows,
+    required String rangeLabel,
+  }) async {
+    if (!_canEditSheet) {
+      await _enableEditAccessQuick();
+      return;
+    }
+    final targetCoords = <({int rowIndex, int colIndex})>[];
+    for (var r = bounds.minR; r <= bounds.maxR; r++) {
+      if (r < 0 || r >= filteredSheetRowIndices.length) continue;
+      final sheetR = filteredSheetRowIndices[r];
+      for (var c = bounds.minC; c <= bounds.maxC; c++) {
+        targetCoords.add((rowIndex: sheetR, colIndex: c));
+      }
+    }
+    if (targetCoords.isEmpty) return;
+
+    if (targetCoords.length == 1) {
+      final r = bounds.minR;
+      final c = bounds.minC;
+      final sheetRowIdx = filteredSheetRowIndices[r];
+      final origIdx = _preview.sampleRowSheetIndices.indexOf(sheetRowIdx);
+      final rawVal = (origIdx >= 0 &&
+              origIdx < _preview.sampleRows.length &&
+              c < _preview.sampleRows[origIdx].length)
+          ? _preview.sampleRows[origIdx][c]
+          : (c < filteredRows[r].length ? filteredRows[r][c] : '');
+      final colHeader = c < _preview.headers.length &&
+              _preview.headers[c].trim().isNotEmpty
+          ? _preview.headers[c].trim()
+          : 'Col ${ExcelService.indexToColumnLetter(c)}';
+      await _editCellDialog(
+        rowIndex: sheetRowIdx,
+        colIndex: c,
+        currentValue: rawVal,
+        title: 'Edit $colHeader (Row ${r + 1})',
+        initialFocusStyleSection: true,
+      );
+      return;
+    }
+
+    final firstCoord = targetCoords.first;
+    final sheetFmt = ref.read(appSettingsProvider).excelFormatting;
+    final firstStyle = _preview.cellStyles[
+        ExcelCellStyleInfo.keyFor(firstCoord.rowIndex, firstCoord.colIndex)];
+    final sampleText = (bounds.minR < filteredRows.length &&
+            bounds.minC < filteredRows[bounds.minR].length)
+        ? filteredRows[bounds.minR][bounds.minC]
+        : 'Selected Cells ($rangeLabel)';
+
+    final outcome = await showMobileBottomSheet<_CellRangeStyleOutcome>(
+      context: context,
+      builder: (_) => _CellRangeStyleSheet(
+        rangeLabel: rangeLabel,
+        cellCount: targetCoords.length,
+        samplePreviewText:
+            sampleText.trim().isEmpty ? 'Sample Text 123' : sampleText.trim(),
+        initialFontFamily: firstStyle?.fontFamily ?? sheetFmt.fontFamily,
+        initialFontSize: firstStyle?.fontSize ?? sheetFmt.dataFontSize,
+        initialBold: firstStyle?.bold ?? false,
+        initialItalic: firstStyle?.italic ?? false,
+        initialUnderline: firstStyle?.underline ?? false,
+        initialFontColorHex: firstStyle?.fontColorHex,
+      ),
+    );
+    if (outcome == null || !mounted) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _isBusy = true);
+    try {
+      final notifier = ref.read(workspaceProvider.notifier);
+      var latest = _preview;
+      if (outcome.findText.isNotEmpty) {
+        for (final coord in targetCoords) {
+          final origIdx = latest.sampleRowSheetIndices.indexOf(coord.rowIndex);
+          final cur = (origIdx >= 0 &&
+                  origIdx < latest.sampleRows.length &&
+                  coord.colIndex < latest.sampleRows[origIdx].length)
+              ? latest.sampleRows[origIdx][coord.colIndex]
+              : '';
+          if (cur.contains(outcome.findText)) {
+            latest = await notifier.updateWorkbookCellAndSync(
+              rowIndex: coord.rowIndex,
+              colIndex: coord.colIndex,
+              newValue: cur.replaceAll(outcome.findText, outcome.replaceText),
+              sheetName: latest.activeSheet,
+            );
+          }
+        }
+      }
+      latest = await notifier.updateWorkbookCellsStyle(
+        cells: targetCoords,
+        sheetName: latest.activeSheet,
+        fontFamily: outcome.fontFamily,
+        fontSize: outcome.fontSize,
+        bold: outcome.bold,
+        italic: outcome.italic,
+        underline: outcome.underline,
+        fontColorHex: outcome.fontColorHex,
+        clearFontColor: outcome.clearFontColor,
+        resetToSheetDefault: outcome.resetToDefault,
+      );
+      if (mounted) {
+        setState(() => _preview = latest);
+        messenger.showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.accent,
+            content: Text(
+              outcome.resetToDefault
+                  ? 'Reset ${targetCoords.length} selected cells to sheet default.'
+                  : 'Updated Text Size (${outcome.fontSize}pt), ${outcome.fontFamily} on ${targetCoords.length} selected cells.',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(backgroundColor: AppTheme.danger, content: Text('$e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  Future<void> _showQuickTextSizeSheet({
+    ({int minR, int maxR, int minC, int maxC})? selBounds,
+    List<int>? filteredSheetRowIndices,
+  }) async {
+    final hasSelection =
+        selBounds != null && filteredSheetRowIndices != null && _canEditSheet;
+    final fmt = ref.read(appSettingsProvider).excelFormatting;
+    var applyOnlySelected = hasSelection;
+    var textSize = fmt.dataFontSize;
+    var headerSize = fmt.headerFontSize;
+    var linkHeaderAndBody = fmt.headerFontSize == fmt.dataFontSize;
+    var selectedFont = fmt.fontFamily;
+    if (hasSelection) {
+      final firstSheetRow = filteredSheetRowIndices[selBounds.minR];
+      final st = _preview.cellStyles[
+          ExcelCellStyleInfo.keyFor(firstSheetRow, selBounds.minC)];
+      if (st?.fontSize != null) textSize = st!.fontSize!;
+      if (st?.fontFamily != null) selectedFont = st!.fontFamily!;
+    }
+    var busy = false;
+    final customSizeCtrl = TextEditingController(text: '$textSize');
+
+    final applied = await showMobileBottomSheet<ExcelWorkbookPreview?>(
+      context: context,
+      builder: (sCtx) => StatefulBuilder(
+        builder: (sCtx, setS) {
+          final scheme = Theme.of(sCtx).colorScheme;
+          return ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(sCtx).height * 0.85,
+            ),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(
+                AppTheme.s16,
+                AppTheme.s8,
+                AppTheme.s16,
+                AppTheme.s24,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.format_size_rounded,
+                          color: AppTheme.primary),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Text Size & Font',
+                          style: Theme.of(sCtx).textTheme.titleLarge,
+                        ),
+                      ),
+                      IconButton(
+                        onPressed:
+                            busy ? null : () => Navigator.pop(sCtx),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                  if (hasSelection) ...[
+                    const SizedBox(height: 6),
+                    SegmentedButton<bool>(
+                      segments: const [
+                        ButtonSegment(
+                          value: true,
+                          label: Text('Selected Cells'),
+                          icon: Icon(Icons.select_all_rounded, size: 16),
+                        ),
+                        ButtonSegment(
+                          value: false,
+                          label: Text('Whole Sheet'),
+                          icon: Icon(Icons.grid_on_rounded, size: 16),
+                        ),
+                      ],
+                      selected: {applyOnlySelected},
+                      onSelectionChanged: busy
+                          ? null
+                          : (s) => setS(() => applyOnlySelected = s.first),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  // Live text preview banner
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: scheme.outlineVariant),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Preview ($selectedFont • ${textSize}pt)',
+                          style: Theme.of(sCtx).textTheme.labelSmall,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Smart Excel ABC abc 12,345.00 ₹',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTheme.excelTextStyleFor(
+                            selectedFont,
+                            fontSize: (textSize * 1.15).clamp(9.0, 56.0),
+                            color: scheme.onSurface,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Text Size ($textSize pt)',
+                          style: Theme.of(sCtx).textTheme.titleSmall,
+                        ),
+                      ),
+                      IconButton.outlined(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: (busy || textSize <= 6)
+                            ? null
+                            : () => setS(() {
+                                  textSize--;
+                                  customSizeCtrl.text = '$textSize';
+                                  if (linkHeaderAndBody) headerSize = textSize;
+                                }),
+                        icon: const Icon(Icons.remove_rounded, size: 18),
+                      ),
+                      const SizedBox(width: 6),
+                      SizedBox(
+                        width: 58,
+                        child: TextField(
+                          controller: customSizeCtrl,
+                          enabled: !busy,
+                          textAlign: TextAlign.center,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 8,
+                            ),
+                          ),
+                          onChanged: (v) {
+                            final parsed = int.tryParse(v.trim());
+                            if (parsed != null && parsed >= 6 && parsed <= 72) {
+                              setS(() {
+                                textSize = parsed;
+                                if (linkHeaderAndBody) headerSize = parsed;
+                              });
+                            }
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      IconButton.outlined(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: (busy || textSize >= 72)
+                            ? null
+                            : () => setS(() {
+                                  textSize++;
+                                  customSizeCtrl.text = '$textSize';
+                                  if (linkHeaderAndBody) headerSize = textSize;
+                                }),
+                        icon: const Icon(Icons.add_rounded, size: 18),
+                      ),
+                    ],
+                  ),
+                  Slider(
+                    value: textSize.clamp(6, 48).toDouble(),
+                    min: 6,
+                    max: 48,
+                    divisions: 42,
+                    label: '$textSize pt',
+                    onChanged: busy
+                        ? null
+                        : (v) => setS(() {
+                              textSize = v.round();
+                              customSizeCtrl.text = '$textSize';
+                              if (linkHeaderAndBody) headerSize = textSize;
+                            }),
+                  ),
+                  SizedBox(
+                    height: 36,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      children: [
+                        for (final sz in ExcelFormattingOptions.fontSizePresets) ...[
+                          ChoiceChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text('$sz'),
+                            selected: textSize == sz,
+                            onSelected: busy
+                                ? null
+                                : (_) => setS(() {
+                                      textSize = sz;
+                                      customSizeCtrl.text = '$sz';
+                                      if (linkHeaderAndBody) headerSize = sz;
+                                    }),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (!applyOnlySelected) ...[
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: const Text('Same size for Header & Body'),
+                      value: linkHeaderAndBody,
+                      onChanged: busy
+                          ? null
+                          : (v) => setS(() {
+                                linkHeaderAndBody = v;
+                                if (v) headerSize = textSize;
+                              }),
+                    ),
+                    if (!linkHeaderAndBody) ...[
+                      Text(
+                        'Header Text Size: $headerSize pt',
+                        style: Theme.of(sCtx).textTheme.bodySmall,
+                      ),
+                      Slider(
+                        value: headerSize.clamp(8, 48).toDouble(),
+                        min: 8,
+                        max: 48,
+                        divisions: 40,
+                        label: '$headerSize pt',
+                        onChanged: busy
+                            ? null
+                            : (v) => setS(() => headerSize = v.round()),
+                      ),
+                    ],
+                  ],
+                  const SizedBox(height: 10),
+                  Text(
+                    'All Fonts (${ExcelFormattingOptions.fontPresets.length})',
+                    style: Theme.of(sCtx).textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final f in ExcelFormattingOptions.fontPresets)
+                        ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(
+                            f,
+                            style: AppTheme.excelTextStyleFor(f, fontSize: 12.5),
+                          ),
+                          selected: selectedFont == f,
+                          onSelected: busy
+                              ? null
+                              : (_) => setS(() => selectedFont = f),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              setS(() => busy = true);
+                              try {
+                                ExcelWorkbookPreview? out;
+                                final notifier =
+                                    ref.read(workspaceProvider.notifier);
+                                if (applyOnlySelected &&
+                                    selBounds != null &&
+                                    filteredSheetRowIndices != null) {
+                                  final coords =
+                                      <({int rowIndex, int colIndex})>[];
+                                  for (var r = selBounds.minR;
+                                      r <= selBounds.maxR;
+                                      r++) {
+                                    if (r < 0 ||
+                                        r >= filteredSheetRowIndices.length) {
+                                      continue;
+                                    }
+                                    final sr = filteredSheetRowIndices[r];
+                                    for (var c = selBounds.minC;
+                                        c <= selBounds.maxC;
+                                        c++) {
+                                      coords.add((rowIndex: sr, colIndex: c));
+                                    }
+                                  }
+                                  out = await notifier.updateWorkbookCellsStyle(
+                                    cells: coords,
+                                    sheetName: _preview.activeSheet,
+                                    fontFamily: selectedFont,
+                                    fontSize: textSize,
+                                  );
+                                } else {
+                                  out = await notifier.updateExcelFormatting(
+                                    fmt.copyWith(
+                                      fontFamily: selectedFont,
+                                      dataFontSize: textSize,
+                                      headerFontSize: linkHeaderAndBody
+                                          ? textSize
+                                          : headerSize,
+                                    ),
+                                    applyToActiveWorkbook: true,
+                                  );
+                                }
+                                if (sCtx.mounted) Navigator.pop(sCtx, out);
+                              } catch (e) {
+                                setS(() => busy = false);
+                                if (sCtx.mounted) {
+                                  ScaffoldMessenger.of(sCtx).showSnackBar(
+                                    SnackBar(
+                                      backgroundColor: AppTheme.danger,
+                                      content: Text('$e'),
+                                    ),
+                                  );
+                                }
+                              }
+                            },
+                      icon: const Icon(Icons.check_rounded),
+                      label: Text(
+                        busy
+                            ? 'Applying...'
+                            : (applyOnlySelected
+                                ? 'Apply to Selected Cells'
+                                : 'Apply to Sheet'),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    customSizeCtrl.dispose();
+    if (applied != null && mounted) {
+      setState(() => _preview = applied);
     }
   }
 
@@ -3369,17 +3947,14 @@ class _ExcelWorkbookEditorSheetState
                     Brightness.light)
             ? scheme.surfaceContainerHigh.withValues(alpha: 0.42)
             : rawStripeColor;
-    final rawBorderColor = parseExcelHexColor(
+    final resolvedBg = parseExcelHexColor(
       fmt.borderColorHex,
       scheme.outlineVariant.withValues(alpha: 0.65),
     );
     final customBorderColor = isDarkTheme
-        ? (Color.lerp(scheme.outlineVariant, rawBorderColor, 0.45) ??
+        ? (Color.lerp(scheme.outlineVariant, resolvedBg, 0.45) ??
             scheme.outlineVariant)
-        : rawBorderColor;
-    final previewSerif = fmt.fontFamily.toLowerCase().contains('times') ||
-        fmt.fontFamily.toLowerCase().contains('georgia') ||
-        fmt.fontFamily.toLowerCase().contains('cambria');
+        : resolvedBg;
     final colCount = _preview.headers.isNotEmpty
         ? _preview.headers.length
         : (_preview.sampleRows.isNotEmpty ? _preview.sampleRows.first.length : 0);
@@ -3493,7 +4068,19 @@ class _ExcelWorkbookEditorSheetState
           if (colCount > 0) ...[
             IconButton(
               padding: EdgeInsets.zero,
-              constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+              constraints: const BoxConstraints.tightFor(width: 36, height: 38),
+              tooltip: 'Text Size & Font',
+              onPressed: _isBusy
+                  ? null
+                  : () => _showQuickTextSizeSheet(
+                        selBounds: selBounds,
+                        filteredSheetRowIndices: filtered.sheetRowIndices,
+                      ),
+              icon: const Icon(Icons.format_size_rounded, size: 20),
+            ),
+            IconButton(
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 36, height: 38),
               tooltip: _selectionMode
                   ? 'Exit Range Selection'
                   : 'Select Cells, Rows & Sum',
@@ -3515,7 +4102,7 @@ class _ExcelWorkbookEditorSheetState
             ),
             IconButton(
               padding: EdgeInsets.zero,
-              constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+              constraints: const BoxConstraints.tightFor(width: 36, height: 38),
               tooltip: _showSearchAndStats
                   ? 'Hide search & totals'
                   : 'Search, highlight & totals',
@@ -4009,12 +4596,15 @@ class _ExcelWorkbookEditorSheetState
                 : LayoutBuilder(
                     builder: (context, tableBox) {
                       final headerFontPx =
-                          (fmt.headerFontSize + 1.5).clamp(11.5, 16.0);
+                          (fmt.headerFontSize * 1.15).clamp(9.0, 60.0);
                       final dataFontPx =
-                          (fmt.dataFontSize + 1.5).clamp(11.5, 16.0);
+                          (fmt.dataFontSize * 1.15).clamp(9.0, 60.0);
                       const rowNumWidth = 44.0;
                       final availDataW =
                           math.max(120.0, tableBox.maxWidth - rowNumWidth);
+                      final baseScale =
+                          (math.max(headerFontPx, dataFontPx) / 13.0)
+                              .clamp(0.85, 2.2);
                       final rawWidths = List<double>.generate(colCount, (c) {
                         final hText = c < _preview.headers.length
                             ? '${ExcelService.indexToColumnLetter(c)} • ${_preview.headers[c].trim()}'
@@ -4026,7 +4616,8 @@ class _ExcelWorkbookEditorSheetState
                             maxLen = row[c].trim().length;
                           }
                         }
-                        return (maxLen * 8.4 + 28).clamp(92.0, 230.0);
+                        return (maxLen * 8.4 * baseScale + 28)
+                            .clamp(92.0, 280.0);
                       });
                       final totalRaw =
                           rawWidths.fold<double>(0, (s, w) => s + w);
@@ -4040,23 +4631,44 @@ class _ExcelWorkbookEditorSheetState
                       final totalDataW =
                           colWidths.fold<double>(0, (s, w) => s + w);
 
-                      const headerHeight = 46.0;
+                      var maxHeaderFontPx = headerFontPx;
+                      for (var c = 0; c < colCount; c++) {
+                        final hSt = _preview.cellStyles[
+                            ExcelCellStyleInfo.keyFor(
+                                _preview.headerRowIndex, c)];
+                        if (hSt?.fontSize != null) {
+                          final px = (hSt!.fontSize! * 1.15).clamp(9.0, 60.0);
+                          if (px > maxHeaderFontPx) maxHeaderFontPx = px;
+                        }
+                      }
+                      final headerHeight =
+                          (maxHeaderFontPx * 1.65 + 22).clamp(46.0, 112.0);
                       final rowHeights = List<double>.generate(
                         filtered.rows.length,
                         (r) {
+                          final sheetRowIdx = filtered.sheetRowIndices[r];
                           var maxLines = 1;
+                          var rowMaxPx = dataFontPx;
                           for (var c = 0; c < colCount; c++) {
+                            final cSt = _preview.cellStyles[
+                                ExcelCellStyleInfo.keyFor(sheetRowIdx, c)];
+                            final cPx = cSt?.fontSize != null
+                                ? (cSt!.fontSize! * 1.15).clamp(9.0, 60.0)
+                                : dataFontPx;
+                            if (cPx > rowMaxPx) rowMaxPx = cPx;
                             final val = c < filtered.rows[r].length
                                 ? filtered.rows[r][c]
                                 : '';
+                            final charW = math.max(5.5, cPx * 0.62);
                             final charsPerLine =
-                                math.max(6, ((colWidths[c] - 20) / 8.0).floor());
+                                math.max(5, ((colWidths[c] - 20) / charW).floor());
                             final est =
                                 (val.trim().length / charsPerLine).ceil();
                             if (est > maxLines) maxLines = est;
                           }
-                          return (26.0 + maxLines.clamp(1, 3) * 18.0)
-                              .clamp(46.0, 96.0);
+                          return (22.0 +
+                                  maxLines.clamp(1, 3) * (rowMaxPx * 1.45))
+                              .clamp(46.0, 190.0);
                         },
                       );
 
@@ -4129,8 +4741,7 @@ class _ExcelWorkbookEditorSheetState
                                     text: '#',
                                     isHeader: true,
                                     headerColorOverride: headerFgColor,
-                                    fontFamilyOverride:
-                                        previewSerif ? 'serif' : null,
+                                    fontFamilyOverride: fmt.fontFamily,
                                     fontSizeOverride: headerFontPx,
                                     alignCenter: true,
                                   ),
@@ -4211,28 +4822,52 @@ class _ExcelWorkbookEditorSheetState
                                                       : BorderSide.none,
                                                 ),
                                               ),
-                                              child: _ExcelCellBox(
-                                                text: () {
-                                                  final ltr = ExcelService
-                                                      .indexToColumnLetter(i);
-                                                  final h = i <
-                                                          _preview
-                                                              .headers.length
-                                                      ? _preview.headers[i]
-                                                          .trim()
-                                                      : '';
-                                                  return h.isEmpty
-                                                      ? ltr
-                                                      : '$ltr • $h';
-                                                }(),
-                                                isHeader: true,
-                                                headerColorOverride:
-                                                    headerFgColor,
-                                                fontFamilyOverride: previewSerif
-                                                    ? 'serif'
-                                                    : null,
-                                                fontSizeOverride: headerFontPx,
-                                              ),
+                                              child: () {
+                                                final hStyle = _preview
+                                                    .cellStyles[ExcelCellStyleInfo
+                                                        .keyFor(
+                                                            _preview
+                                                                .headerRowIndex,
+                                                            i)];
+                                                final hColor = hStyle?.fontColorHex !=
+                                                        null
+                                                    ? parseExcelHexColor(
+                                                        hStyle!.fontColorHex!,
+                                                        headerFgColor,
+                                                      )
+                                                    : headerFgColor;
+                                                final hFontPx = hStyle?.fontSize !=
+                                                        null
+                                                    ? (hStyle!.fontSize! * 1.15)
+                                                        .clamp(9.0, 60.0)
+                                                    : headerFontPx;
+                                                return _ExcelCellBox(
+                                                  text: () {
+                                                    final ltr = ExcelService
+                                                        .indexToColumnLetter(i);
+                                                    final h = i <
+                                                            _preview
+                                                                .headers.length
+                                                        ? _preview.headers[i]
+                                                            .trim()
+                                                        : '';
+                                                    return h.isEmpty
+                                                        ? ltr
+                                                        : '$ltr • $h';
+                                                  }(),
+                                                  isHeader: true,
+                                                  headerColorOverride: hColor,
+                                                  fontFamilyOverride:
+                                                      hStyle?.fontFamily ??
+                                                          fmt.fontFamily,
+                                                  fontSizeOverride: hFontPx,
+                                                  italic:
+                                                      hStyle?.italic ?? false,
+                                                  underline:
+                                                      hStyle?.underline ??
+                                                          false,
+                                                );
+                                              }(),
                                             ),
                                           ),
                                       ],
@@ -4700,19 +5335,44 @@ class _ExcelWorkbookEditorSheetState
                                                                                           : BorderSide.none,
                                                                                     ),
                                                                     ),
-                                                                    child:
-                                                                        _ExcelCellBox(
-                                                                      text: isFormulaCell &&
-                                                                              displayVal !=
-                                                                                  rawEditableVal
-                                                                          ? 'fx $displayVal'
-                                                                          : displayVal,
-                                                                      fontFamilyOverride: previewSerif
-                                                                          ? 'serif'
-                                                                          : null,
-                                                                      fontSizeOverride:
-                                                                          dataFontPx,
-                                                                    ),
+                                                                    child: () {
+                                                                      final cellStyle = _preview.cellStyles[
+                                                                          ExcelCellStyleInfo.keyFor(
+                                                                              sheetRowIdx,
+                                                                              c)];
+                                                                      final cellFontPx = cellStyle?.fontSize != null
+                                                                          ? (cellStyle!.fontSize! * 1.15).clamp(9.0, 60.0)
+                                                                          : dataFontPx;
+                                                                      final cellColor = cellStyle?.fontColorHex != null
+                                                                          ? parseExcelHexColor(
+                                                                              cellStyle!.fontColorHex!,
+                                                                              scheme.onSurface,
+                                                                            )
+                                                                          : null;
+                                                                      return _ExcelCellBox(
+                                                                        text: isFormulaCell &&
+                                                                                displayVal !=
+                                                                                    rawEditableVal
+                                                                            ? 'fx $displayVal'
+                                                                            : displayVal,
+                                                                        fontFamilyOverride:
+                                                                            cellStyle?.fontFamily ??
+                                                                                fmt.fontFamily,
+                                                                        fontSizeOverride:
+                                                                            cellFontPx,
+                                                                        bold:
+                                                                            cellStyle?.bold ??
+                                                                                false,
+                                                                        italic:
+                                                                            cellStyle?.italic ??
+                                                                                false,
+                                                                        underline:
+                                                                            cellStyle?.underline ??
+                                                                                false,
+                                                                        textColorOverride:
+                                                                            cellColor,
+                                                                      );
+                                                                    }(),
                                                                   ),
                                                                 );
                                                               }(),
@@ -4907,6 +5567,33 @@ class _ExcelWorkbookEditorSheetState
                           child: ListView(
                             scrollDirection: Axis.horizontal,
                             children: [
+                              if (canEditSheet) ...[
+                                ActionChip(
+                                  visualDensity: VisualDensity.compact,
+                                  avatar: const Icon(
+                                    Icons.format_size_rounded,
+                                    size: 14,
+                                  ),
+                                  label: Text(
+                                    selectedTotalCells == 1
+                                        ? 'Text, Font & Size'
+                                        : 'Size & Font ($selectedTotalCells)',
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  onPressed: () =>
+                                      _showSelectedCellsStyleSheet(
+                                    bounds: selBounds,
+                                    filteredSheetRowIndices:
+                                        filtered.sheetRowIndices,
+                                    filteredRows: filtered.rows,
+                                    rangeLabel: selRangeLabel,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                              ],
                               for (final fn in const [
                                 'SUM',
                                 'AVERAGE',
@@ -5109,8 +5796,12 @@ class _ExcelCellBox extends StatelessWidget {
   final bool isRowNumber;
   final bool alignCenter;
   final Color? headerColorOverride;
+  final Color? textColorOverride;
   final String? fontFamilyOverride;
   final double? fontSizeOverride;
+  final bool bold;
+  final bool italic;
+  final bool underline;
 
   const _ExcelCellBox({
     required this.text,
@@ -5118,13 +5809,26 @@ class _ExcelCellBox extends StatelessWidget {
     this.isRowNumber = false,
     this.alignCenter = false,
     this.headerColorOverride,
+    this.textColorOverride,
     this.fontFamilyOverride,
     this.fontSizeOverride,
+    this.bold = false,
+    this.italic = false,
+    this.underline = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final resolvedColor = isHeader
+        ? (headerColorOverride ?? scheme.primary)
+        : (textColorOverride ??
+            (isRowNumber
+                ? scheme.onSurface.withValues(alpha: 0.5)
+                : scheme.onSurface));
+    final resolvedWeight = (isHeader || bold)
+        ? FontWeight.w700
+        : (isRowNumber ? FontWeight.w600 : FontWeight.w500);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       child: Text(
@@ -5132,22 +5836,79 @@ class _ExcelCellBox extends StatelessWidget {
         maxLines: 3,
         overflow: TextOverflow.ellipsis,
         textAlign: alignCenter ? TextAlign.center : TextAlign.start,
-        style: TextStyle(
-          fontFamily: fontFamilyOverride,
+        style: AppTheme.excelTextStyleFor(
+          fontFamilyOverride,
           fontSize: fontSizeOverride ?? (isHeader ? 12.5 : 13),
-          fontWeight: isHeader
-              ? FontWeight.w700
-              : (isRowNumber ? FontWeight.w600 : FontWeight.w500),
-          color: isHeader
-              ? (headerColorOverride ?? scheme.primary)
-              : (isRowNumber
-                  ? scheme.onSurface.withValues(alpha: 0.5)
-                  : scheme.onSurface),
+          fontWeight: resolvedWeight,
+          fontStyle: italic ? FontStyle.italic : FontStyle.normal,
+          underline: underline,
+          color: resolvedColor,
         ),
       ),
     );
   }
 }
+
+class _CellEditStyleOutcome {
+  final String text;
+  final String fontFamily;
+  final int fontSize;
+  final bool bold;
+  final bool italic;
+  final bool underline;
+  final String? fontColorHex;
+  final bool clearFontColor;
+  final bool applyToWholeColumn;
+
+  const _CellEditStyleOutcome({
+    required this.text,
+    required this.fontFamily,
+    required this.fontSize,
+    required this.bold,
+    required this.italic,
+    required this.underline,
+    this.fontColorHex,
+    this.clearFontColor = false,
+    this.applyToWholeColumn = false,
+  });
+}
+
+class _CellRangeStyleOutcome {
+  final String fontFamily;
+  final int fontSize;
+  final bool bold;
+  final bool italic;
+  final bool underline;
+  final String? fontColorHex;
+  final bool clearFontColor;
+  final bool resetToDefault;
+  final String findText;
+  final String replaceText;
+
+  const _CellRangeStyleOutcome({
+    required this.fontFamily,
+    required this.fontSize,
+    required this.bold,
+    required this.italic,
+    required this.underline,
+    this.fontColorHex,
+    this.clearFontColor = false,
+    this.resetToDefault = false,
+    this.findText = '',
+    this.replaceText = '',
+  });
+}
+
+const List<({String label, String? hex})> _kCellTextColors = [
+  (label: 'Default', hex: null),
+  (label: 'Black', hex: '#0F172A'),
+  (label: 'Blue', hex: '#1D4ED8'),
+  (label: 'Green', hex: '#059669'),
+  (label: 'Red', hex: '#DC2626'),
+  (label: 'Purple', hex: '#7C3AED'),
+  (label: 'Orange', hex: '#EA580C'),
+  (label: 'Teal', hex: '#0F766E'),
+];
 
 class _EditCellSheet extends StatefulWidget {
   final String title;
@@ -5155,6 +5916,13 @@ class _EditCellSheet extends StatefulWidget {
   final String? cellRef;
   final String? suggestedColRange;
   final String? suggestedRowRange;
+  final String initialFontFamily;
+  final int initialFontSize;
+  final bool initialBold;
+  final bool initialItalic;
+  final bool initialUnderline;
+  final String? initialFontColorHex;
+  final bool initialFocusStyleSection;
 
   const _EditCellSheet({
     required this.title,
@@ -5162,6 +5930,13 @@ class _EditCellSheet extends StatefulWidget {
     this.cellRef,
     this.suggestedColRange,
     this.suggestedRowRange,
+    this.initialFontFamily = 'Times New Roman',
+    this.initialFontSize = 11,
+    this.initialBold = false,
+    this.initialItalic = false,
+    this.initialUnderline = false,
+    this.initialFontColorHex,
+    this.initialFocusStyleSection = false,
   });
 
   @override
@@ -5170,16 +5945,42 @@ class _EditCellSheet extends StatefulWidget {
 
 class _EditCellSheetState extends State<_EditCellSheet> {
   late final TextEditingController _ctrl;
+  late final TextEditingController _replaceSelCtrl;
+  late final TextEditingController _customSizeCtrl;
+  late String _fontFamily;
+  late int _fontSize;
+  late bool _bold;
+  late bool _italic;
+  late bool _underline;
+  String? _fontColorHex;
+  bool _clearFontColor = false;
+  bool _applyToWholeColumn = false;
 
   @override
   void initState() {
     super.initState();
     _ctrl = TextEditingController(text: widget.initialValue);
+    _replaceSelCtrl = TextEditingController();
+    _fontFamily = widget.initialFontFamily;
+    _fontSize = widget.initialFontSize.clamp(6, 72);
+    _customSizeCtrl = TextEditingController(text: '$_fontSize');
+    _bold = widget.initialBold;
+    _italic = widget.initialItalic;
+    _underline = widget.initialUnderline;
+    _fontColorHex = widget.initialFontColorHex;
+    _ctrl.addListener(_onTextOrSelectionChanged);
+  }
+
+  void _onTextOrSelectionChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    _ctrl.removeListener(_onTextOrSelectionChanged);
     _ctrl.dispose();
+    _replaceSelCtrl.dispose();
+    _customSizeCtrl.dispose();
     super.dispose();
   }
 
@@ -5197,164 +5998,944 @@ class _EditCellSheetState extends State<_EditCellSheet> {
     _ctrl.selection = TextSelection.collapsed(offset: start + snippet.length);
   }
 
+  String get _selectedSubstring {
+    final sel = _ctrl.selection;
+    if (!sel.isValid || sel.isCollapsed) return '';
+    final start = sel.start.clamp(0, _ctrl.text.length);
+    final end = sel.end.clamp(start, _ctrl.text.length);
+    return start < end ? _ctrl.text.substring(start, end) : '';
+  }
+
+  void _replaceSelectedSubstring(String replacement) {
+    final sel = _ctrl.selection;
+    if (!sel.isValid || sel.isCollapsed) return;
+    final start = sel.start.clamp(0, _ctrl.text.length);
+    final end = sel.end.clamp(start, _ctrl.text.length);
+    if (start >= end) return;
+    final next = _ctrl.text.replaceRange(start, end, replacement);
+    _ctrl.value = TextEditingValue(
+      text: next,
+      selection: TextSelection(
+        baseOffset: start,
+        extentOffset: start + replacement.length,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(
-        AppTheme.s16,
-        AppTheme.s8,
-        AppTheme.s16,
-        MediaQuery.viewInsetsOf(context).bottom + AppTheme.s24,
+    final selText = _selectedSubstring;
+    final previewColor = _fontColorHex != null
+        ? parseExcelHexColor(_fontColorHex!, scheme.onSurface)
+        : scheme.onSurface;
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.88,
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.edit_outlined, color: AppTheme.primary),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  widget.title,
-                  style: Theme.of(context).textTheme.titleLarge,
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          MediaQuery.viewInsetsOf(context).bottom + AppTheme.s24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.edit_outlined, color: AppTheme.primary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    widget.title,
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                if (widget.cellRef != null) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      widget.cellRef!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: scheme.primary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                IconButton(
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            // Live preview so user can check text, size, font & style before saving
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHighest.withValues(alpha: 0.42),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: scheme.outlineVariant),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Preview • $_fontFamily • ${_fontSize}pt',
+                    style: Theme.of(context).textTheme.labelSmall,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    _ctrl.text.isEmpty ? '(Empty cell)' : _ctrl.text,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTheme.excelTextStyleFor(
+                      _fontFamily,
+                      fontSize: (_fontSize * 1.15).clamp(9.0, 56.0),
+                      fontWeight: _bold ? FontWeight.w700 : FontWeight.w500,
+                      fontStyle:
+                          _italic ? FontStyle.italic : FontStyle.normal,
+                      underline: _underline,
+                      color: _ctrl.text.isEmpty
+                          ? scheme.onSurfaceVariant
+                          : previewColor,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 32,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: [
+                  if (widget.suggestedColRange != null) ...[
+                    ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text('=SUM(${widget.suggestedColRange})'),
+                      onPressed: () => _insertText(
+                        '=SUM(${widget.suggestedColRange})',
+                        replaceAll: true,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text('=AVERAGE(${widget.suggestedColRange})'),
+                      onPressed: () => _insertText(
+                        '=AVERAGE(${widget.suggestedColRange})',
+                        replaceAll: true,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  if (widget.suggestedRowRange != null) ...[
+                    ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text('=SUM(${widget.suggestedRowRange})'),
+                      onPressed: () => _insertText(
+                        '=SUM(${widget.suggestedRowRange})',
+                        replaceAll: true,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  for (final fn in const [
+                    '=SUM(',
+                    '=AVERAGE(',
+                    '=COUNT(',
+                    '=MIN(',
+                    '=MAX(',
+                    '+',
+                    '-',
+                    '*',
+                    '/',
+                    '(',
+                    ')',
+                    '%',
+                  ]) ...[
+                    ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(fn),
+                      onPressed: () => _insertText(
+                        fn,
+                        replaceAll: fn.startsWith('=') &&
+                            !_ctrl.text.trim().startsWith('='),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _ctrl,
+              autofocus: !widget.initialFocusStyleSection,
+              maxLines: 4,
+              minLines: 1,
+              decoration: InputDecoration(
+                labelText: 'Cell Text or =Formula',
+                hintText: 'Type or select words inside to change text',
+                suffixIcon: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_ctrl.text.isNotEmpty)
+                      IconButton(
+                        tooltip: 'Select All Text',
+                        onPressed: () {
+                          _ctrl.selection = TextSelection(
+                            baseOffset: 0,
+                            extentOffset: _ctrl.text.length,
+                          );
+                        },
+                        icon: const Icon(Icons.select_all_rounded, size: 18),
+                      ),
+                    if (_ctrl.text.isNotEmpty)
+                      IconButton(
+                        tooltip: 'Clear',
+                        onPressed: () => _ctrl.clear(),
+                        icon: const Icon(Icons.clear_rounded, size: 18),
+                      ),
+                  ],
                 ),
               ),
-              if (widget.cellRef != null) ...[
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
+            ),
+            if (selText.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: scheme.primary.withValues(alpha: 0.35),
                   ),
-                  decoration: BoxDecoration(
-                    color: scheme.primary.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    widget.cellRef!,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: scheme.primary,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Selected text: "$selText"',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: scheme.primary,
+                          ),
                     ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _replaceSelCtrl,
+                            decoration: const InputDecoration(
+                              isDense: true,
+                              hintText: 'Replace selected text...',
+                              contentPadding: EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 6,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        FilledButton.tonal(
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                          ),
+                          onPressed: () {
+                            _replaceSelectedSubstring(_replaceSelCtrl.text);
+                            _replaceSelCtrl.clear();
+                          },
+                          child: const Text('Change'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        ActionChip(
+                          visualDensity: VisualDensity.compact,
+                          label: const Text('ABC'),
+                          onPressed: () =>
+                              _replaceSelectedSubstring(selText.toUpperCase()),
+                        ),
+                        ActionChip(
+                          visualDensity: VisualDensity.compact,
+                          label: const Text('abc'),
+                          onPressed: () =>
+                              _replaceSelectedSubstring(selText.toLowerCase()),
+                        ),
+                        ActionChip(
+                          visualDensity: VisualDensity.compact,
+                          label: const Text('Abc'),
+                          onPressed: () {
+                            final titled = selText.split(' ').map((w) {
+                              if (w.isEmpty) return w;
+                              return w[0].toUpperCase() +
+                                  w.substring(1).toLowerCase();
+                            }).join(' ');
+                            _replaceSelectedSubstring(titled);
+                          },
+                        ),
+                        ActionChip(
+                          visualDensity: VisualDensity.compact,
+                          label: const Text('Copy'),
+                          onPressed: () =>
+                              Clipboard.setData(ClipboardData(text: selText)),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            // Text Size control
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Text Size ($_fontSize pt)',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+                IconButton.outlined(
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _fontSize <= 6
+                      ? null
+                      : () => setState(() {
+                            _fontSize--;
+                            _customSizeCtrl.text = '$_fontSize';
+                          }),
+                  icon: const Icon(Icons.remove_rounded, size: 17),
+                ),
+                const SizedBox(width: 4),
+                SizedBox(
+                  width: 52,
+                  child: TextField(
+                    controller: _customSizeCtrl,
+                    textAlign: TextAlign.center,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      contentPadding: EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 6,
+                      ),
+                    ),
+                    onChanged: (v) {
+                      final n = int.tryParse(v.trim());
+                      if (n != null && n >= 6 && n <= 72) {
+                        setState(() => _fontSize = n);
+                      }
+                    },
                   ),
                 ),
                 const SizedBox(width: 4),
+                IconButton.outlined(
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _fontSize >= 72
+                      ? null
+                      : () => setState(() {
+                            _fontSize++;
+                            _customSizeCtrl.text = '$_fontSize';
+                          }),
+                  icon: const Icon(Icons.add_rounded, size: 17),
+                ),
               ],
-              IconButton(
-                onPressed: () => Navigator.pop(context),
-                icon: const Icon(Icons.close_rounded),
+            ),
+            const SizedBox(height: 6),
+            SizedBox(
+              height: 36,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: [
+                  for (final sz in ExcelFormattingOptions.fontSizePresets) ...[
+                    ChoiceChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text('$sz'),
+                      selected: _fontSize == sz,
+                      onSelected: (_) => setState(() {
+                        _fontSize = sz;
+                        _customSizeCtrl.text = '$sz';
+                      }),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                ],
               ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          SizedBox(
-            height: 32,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Font (${ExcelFormattingOptions.fontPresets.length} Fonts)',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 6),
+            SizedBox(
+              height: 38,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: [
+                  for (final f in ExcelFormattingOptions.fontPresets) ...[
+                    ChoiceChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(
+                        f,
+                        style: AppTheme.excelTextStyleFor(f, fontSize: 12.5),
+                      ),
+                      selected: _fontFamily == f,
+                      onSelected: (_) => setState(() => _fontFamily = f),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
               children: [
-                if (widget.suggestedColRange != null) ...[
-                  ActionChip(
-                    visualDensity: VisualDensity.compact,
-                    label: Text('=SUM(${widget.suggestedColRange})'),
-                    onPressed: () => _insertText(
-                      '=SUM(${widget.suggestedColRange})',
-                      replaceAll: true,
+                FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  label: const Text(
+                    'B',
+                    style: TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  selected: _bold,
+                  onSelected: (v) => setState(() => _bold = v),
+                ),
+                const SizedBox(width: 6),
+                FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  label: const Text(
+                    'I',
+                    style: TextStyle(fontStyle: FontStyle.italic),
+                  ),
+                  selected: _italic,
+                  onSelected: (v) => setState(() => _italic = v),
+                ),
+                const SizedBox(width: 6),
+                FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  label: const Text(
+                    'U',
+                    style: TextStyle(decoration: TextDecoration.underline),
+                  ),
+                  selected: _underline,
+                  onSelected: (v) => setState(() => _underline = v),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: SizedBox(
+                    height: 32,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      children: [
+                        for (final c in _kCellTextColors) ...[
+                          InkWell(
+                            borderRadius: BorderRadius.circular(14),
+                            onTap: () => setState(() {
+                              _fontColorHex = c.hex;
+                              _clearFontColor = c.hex == null;
+                            }),
+                            child: Container(
+                              width: 28,
+                              height: 28,
+                              margin: const EdgeInsets.only(right: 6),
+                              decoration: BoxDecoration(
+                                color: c.hex == null
+                                    ? scheme.surfaceContainerHighest
+                                    : parseExcelHexColor(
+                                        c.hex!,
+                                        scheme.onSurface,
+                                      ),
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: _fontColorHex == c.hex
+                                      ? scheme.primary
+                                      : scheme.outlineVariant,
+                                  width: _fontColorHex == c.hex ? 2.4 : 1.0,
+                                ),
+                              ),
+                              child: c.hex == null
+                                  ? Icon(
+                                      Icons.format_color_reset_rounded,
+                                      size: 14,
+                                      color: scheme.onSurfaceVariant,
+                                    )
+                                  : null,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  ActionChip(
-                    visualDensity: VisualDensity.compact,
-                    label: Text('=AVERAGE(${widget.suggestedColRange})'),
-                    onPressed: () => _insertText(
-                      '=AVERAGE(${widget.suggestedColRange})',
-                      replaceAll: true,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-                if (widget.suggestedRowRange != null) ...[
-                  ActionChip(
-                    visualDensity: VisualDensity.compact,
-                    label: Text('=SUM(${widget.suggestedRowRange})'),
-                    onPressed: () => _insertText(
-                      '=SUM(${widget.suggestedRowRange})',
-                      replaceAll: true,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-                for (final fn in const [
-                  '=SUM(',
-                  '=AVERAGE(',
-                  '=COUNT(',
-                  '=MIN(',
-                  '=MAX(',
-                  '+',
-                  '-',
-                  '*',
-                  '/',
-                  '(',
-                  ')',
-                  '%',
-                ]) ...[
-                  ActionChip(
-                    visualDensity: VisualDensity.compact,
-                    label: Text(fn),
-                    onPressed: () => _insertText(
-                      fn,
-                      replaceAll: fn.startsWith('=') &&
-                          !_ctrl.text.trim().startsWith('='),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                ],
+                ),
               ],
             ),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _ctrl,
-            autofocus: true,
-            maxLines: 3,
-            minLines: 1,
-            onChanged: (_) => setState(() {}),
-            decoration: InputDecoration(
-              labelText: 'Cell Value or =Formula',
-              hintText: 'Value or =SUM(B2:B10)',
-              suffixIcon: _ctrl.text.isNotEmpty
-                  ? IconButton(
-                      tooltip: 'Clear',
-                      onPressed: () {
-                        setState(() => _ctrl.clear());
-                      },
-                      icon: const Icon(Icons.clear_rounded, size: 18),
-                    )
-                  : null,
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: const Text('Apply this Font & Size to entire column'),
+              value: _applyToWholeColumn,
+              onChanged: (v) => setState(() => _applyToWholeColumn = v ?? false),
             ),
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Cancel'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 2,
+                  child: FilledButton.icon(
+                    onPressed: () => Navigator.pop(
+                      context,
+                      _CellEditStyleOutcome(
+                        text: _ctrl.text,
+                        fontFamily: _fontFamily,
+                        fontSize: _fontSize,
+                        bold: _bold,
+                        italic: _italic,
+                        underline: _underline,
+                        fontColorHex: _fontColorHex,
+                        clearFontColor: _clearFontColor,
+                        applyToWholeColumn: _applyToWholeColumn,
+                      ),
+                    ),
+                    icon: const Icon(Icons.check_rounded),
+                    label: const Text('Save Cell'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CellRangeStyleSheet extends StatefulWidget {
+  final String rangeLabel;
+  final int cellCount;
+  final String samplePreviewText;
+  final String initialFontFamily;
+  final int initialFontSize;
+  final bool initialBold;
+  final bool initialItalic;
+  final bool initialUnderline;
+  final String? initialFontColorHex;
+
+  const _CellRangeStyleSheet({
+    required this.rangeLabel,
+    required this.cellCount,
+    required this.samplePreviewText,
+    required this.initialFontFamily,
+    required this.initialFontSize,
+    required this.initialBold,
+    required this.initialItalic,
+    required this.initialUnderline,
+    this.initialFontColorHex,
+  });
+
+  @override
+  State<_CellRangeStyleSheet> createState() => _CellRangeStyleSheetState();
+}
+
+class _CellRangeStyleSheetState extends State<_CellRangeStyleSheet> {
+  late final TextEditingController _findCtrl;
+  late final TextEditingController _replaceCtrl;
+  late final TextEditingController _customSizeCtrl;
+  late String _fontFamily;
+  late int _fontSize;
+  late bool _bold;
+  late bool _italic;
+  late bool _underline;
+  String? _fontColorHex;
+  bool _clearFontColor = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _findCtrl = TextEditingController();
+    _replaceCtrl = TextEditingController();
+    _fontFamily = widget.initialFontFamily;
+    _fontSize = widget.initialFontSize.clamp(6, 72);
+    _customSizeCtrl = TextEditingController(text: '$_fontSize');
+    _bold = widget.initialBold;
+    _italic = widget.initialItalic;
+    _underline = widget.initialUnderline;
+    _fontColorHex = widget.initialFontColorHex;
+  }
+
+  @override
+  void dispose() {
+    _findCtrl.dispose();
+    _replaceCtrl.dispose();
+    _customSizeCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final previewColor = _fontColorHex != null
+        ? parseExcelHexColor(_fontColorHex!, scheme.onSurface)
+        : scheme.onSurface;
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+      ),
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          MediaQuery.viewInsetsOf(context).bottom + AppTheme.s24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.format_size_rounded, color: AppTheme.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Selected ${widget.rangeLabel} (${widget.cellCount} cells)',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                IconButton(
                   onPressed: () => Navigator.pop(context),
-                  child: const Text('Cancel'),
+                  icon: const Icon(Icons.close_rounded),
                 ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: scheme.outlineVariant),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                flex: 2,
-                child: FilledButton.icon(
-                  onPressed: () => Navigator.pop(context, _ctrl.text),
-                  icon: const Icon(Icons.check_rounded),
-                  label: const Text('Save Cell'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Preview • $_fontFamily • ${_fontSize}pt',
+                    style: Theme.of(context).textTheme.labelSmall,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    widget.samplePreviewText,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTheme.excelTextStyleFor(
+                      _fontFamily,
+                      fontSize: (_fontSize * 1.15).clamp(9.0, 56.0),
+                      fontWeight: _bold ? FontWeight.w700 : FontWeight.w500,
+                      fontStyle: _italic ? FontStyle.italic : FontStyle.normal,
+                      underline: _underline,
+                      color: previewColor,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Text Size ($_fontSize pt)',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
                 ),
+                IconButton.outlined(
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _fontSize <= 6
+                      ? null
+                      : () => setState(() {
+                            _fontSize--;
+                            _customSizeCtrl.text = '$_fontSize';
+                          }),
+                  icon: const Icon(Icons.remove_rounded, size: 17),
+                ),
+                const SizedBox(width: 4),
+                SizedBox(
+                  width: 52,
+                  child: TextField(
+                    controller: _customSizeCtrl,
+                    textAlign: TextAlign.center,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      contentPadding: EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 6,
+                      ),
+                    ),
+                    onChanged: (v) {
+                      final n = int.tryParse(v.trim());
+                      if (n != null && n >= 6 && n <= 72) {
+                        setState(() => _fontSize = n);
+                      }
+                    },
+                  ),
+                ),
+                const SizedBox(width: 4),
+                IconButton.outlined(
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _fontSize >= 72
+                      ? null
+                      : () => setState(() {
+                            _fontSize++;
+                            _customSizeCtrl.text = '$_fontSize';
+                          }),
+                  icon: const Icon(Icons.add_rounded, size: 17),
+                ),
+              ],
+            ),
+            Slider(
+              value: _fontSize.clamp(6, 48).toDouble(),
+              min: 6,
+              max: 48,
+              divisions: 42,
+              label: '$_fontSize pt',
+              onChanged: (v) => setState(() {
+                _fontSize = v.round();
+                _customSizeCtrl.text = '$_fontSize';
+              }),
+            ),
+            SizedBox(
+              height: 36,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: [
+                  for (final sz in ExcelFormattingOptions.fontSizePresets) ...[
+                    ChoiceChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text('$sz'),
+                      selected: _fontSize == sz,
+                      onSelected: (_) => setState(() {
+                        _fontSize = sz;
+                        _customSizeCtrl.text = '$sz';
+                      }),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                ],
               ),
-            ],
-          ),
-        ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'All Fonts (${ExcelFormattingOptions.fontPresets.length})',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final f in ExcelFormattingOptions.fontPresets)
+                  ChoiceChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(
+                      f,
+                      style: AppTheme.excelTextStyleFor(f, fontSize: 12.5),
+                    ),
+                    selected: _fontFamily == f,
+                    onSelected: (_) => setState(() => _fontFamily = f),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  label: const Text(
+                    'B',
+                    style: TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  selected: _bold,
+                  onSelected: (v) => setState(() => _bold = v),
+                ),
+                const SizedBox(width: 6),
+                FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  label: const Text(
+                    'I',
+                    style: TextStyle(fontStyle: FontStyle.italic),
+                  ),
+                  selected: _italic,
+                  onSelected: (v) => setState(() => _italic = v),
+                ),
+                const SizedBox(width: 6),
+                FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  label: const Text(
+                    'U',
+                    style: TextStyle(decoration: TextDecoration.underline),
+                  ),
+                  selected: _underline,
+                  onSelected: (v) => setState(() => _underline = v),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: SizedBox(
+                    height: 32,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      children: [
+                        for (final c in _kCellTextColors) ...[
+                          InkWell(
+                            borderRadius: BorderRadius.circular(14),
+                            onTap: () => setState(() {
+                              _fontColorHex = c.hex;
+                              _clearFontColor = c.hex == null;
+                            }),
+                            child: Container(
+                              width: 28,
+                              height: 28,
+                              margin: const EdgeInsets.only(right: 6),
+                              decoration: BoxDecoration(
+                                color: c.hex == null
+                                    ? scheme.surfaceContainerHighest
+                                    : parseExcelHexColor(
+                                        c.hex!,
+                                        scheme.onSurface,
+                                      ),
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: _fontColorHex == c.hex
+                                      ? scheme.primary
+                                      : scheme.outlineVariant,
+                                  width: _fontColorHex == c.hex ? 2.4 : 1.0,
+                                ),
+                              ),
+                              child: c.hex == null
+                                  ? Icon(
+                                      Icons.format_color_reset_rounded,
+                                      size: 14,
+                                      color: scheme.onSurfaceVariant,
+                                    )
+                                  : null,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Change Text Inside Selected Cells (Optional)',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _findCtrl,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      labelText: 'Find text',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: _replaceCtrl,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      labelText: 'Replace with',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                OutlinedButton(
+                  onPressed: () => Navigator.pop(
+                    context,
+                    _CellRangeStyleOutcome(
+                      fontFamily: _fontFamily,
+                      fontSize: _fontSize,
+                      bold: false,
+                      italic: false,
+                      underline: false,
+                      clearFontColor: true,
+                      resetToDefault: true,
+                    ),
+                  ),
+                  child: const Text('Reset'),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () => Navigator.pop(
+                      context,
+                      _CellRangeStyleOutcome(
+                        fontFamily: _fontFamily,
+                        fontSize: _fontSize,
+                        bold: _bold,
+                        italic: _italic,
+                        underline: _underline,
+                        fontColorHex: _fontColorHex,
+                        clearFontColor: _clearFontColor,
+                        findText: _findCtrl.text,
+                        replaceText: _replaceCtrl.text,
+                      ),
+                    ),
+                    icon: const Icon(Icons.check_rounded),
+                    label: Text('Apply to ${widget.cellCount} Cells'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

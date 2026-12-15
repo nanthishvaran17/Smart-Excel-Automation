@@ -81,6 +81,14 @@ enum SheetAccessMode {
         return 'Locked to the Sheet Owner and approved collaborator emails only.';
     }
   }
+
+  static SheetAccessMode fromName(String? raw) {
+    final clean = (raw ?? '').trim().toLowerCase();
+    for (final v in values) {
+      if (v.name.toLowerCase() == clean) return v;
+    }
+    return SheetAccessMode.edit;
+  }
 }
 
 class SheetAccessPolicy {

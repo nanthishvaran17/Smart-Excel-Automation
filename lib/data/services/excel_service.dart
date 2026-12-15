@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
@@ -11,6 +12,82 @@ import 'package:path_provider/path_provider.dart';
 import '../../domain/entities/scanning.dart';
 import '../../domain/entities/templates.dart';
 import 'universal_spreadsheet_parser.dart';
+
+class ExcelCellStyleInfo {
+  final String? fontFamily;
+  final int? fontSize;
+  final bool bold;
+  final bool italic;
+  final bool underline;
+  final String? fontColorHex;
+  final String? bgColorHex;
+
+  const ExcelCellStyleInfo({
+    this.fontFamily,
+    this.fontSize,
+    this.bold = false,
+    this.italic = false,
+    this.underline = false,
+    this.fontColorHex,
+    this.bgColorHex,
+  });
+
+  static String keyFor(int sheetRow, int col) => '$sheetRow:$col';
+
+  bool get hasAnyCustomStyle =>
+      (fontFamily != null && fontFamily!.trim().isNotEmpty) ||
+      fontSize != null ||
+      bold ||
+      italic ||
+      underline ||
+      (fontColorHex != null && fontColorHex!.trim().isNotEmpty) ||
+      (bgColorHex != null && bgColorHex!.trim().isNotEmpty);
+
+  ExcelCellStyleInfo copyWith({
+    String? fontFamily,
+    int? fontSize,
+    bool? bold,
+    bool? italic,
+    bool? underline,
+    String? fontColorHex,
+    String? bgColorHex,
+    bool clearFontColor = false,
+    bool clearBgColor = false,
+  }) {
+    return ExcelCellStyleInfo(
+      fontFamily: fontFamily ?? this.fontFamily,
+      fontSize: fontSize ?? this.fontSize,
+      bold: bold ?? this.bold,
+      italic: italic ?? this.italic,
+      underline: underline ?? this.underline,
+      fontColorHex:
+          clearFontColor ? null : (fontColorHex ?? this.fontColorHex),
+      bgColorHex: clearBgColor ? null : (bgColorHex ?? this.bgColorHex),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        if (fontFamily != null) 'f': fontFamily,
+        if (fontSize != null) 's': fontSize,
+        if (bold) 'b': true,
+        if (italic) 'i': true,
+        if (underline) 'u': true,
+        if (fontColorHex != null) 'fc': fontColorHex,
+        if (bgColorHex != null) 'bc': bgColorHex,
+      };
+
+  factory ExcelCellStyleInfo.fromJson(Map<String, dynamic> json) {
+    return ExcelCellStyleInfo(
+      fontFamily: json['f'] as String?,
+      fontSize: json['s'] as int?,
+      bold: json['b'] as bool? ?? false,
+      italic: json['i'] as bool? ?? false,
+      underline: json['u'] as bool? ?? false,
+      fontColorHex: json['fc'] as String?,
+      bgColorHex: json['bc'] as String?,
+    );
+  }
+}
 
 class ExcelWorkbookPreview {
   final String filePath;
@@ -26,6 +103,7 @@ class ExcelWorkbookPreview {
   final String? suggestedTargetColumnLetter;
   final int totalDataRows;
   final List<int> sampleRowSheetIndices;
+  final Map<String, ExcelCellStyleInfo> cellStyles;
 
   const ExcelWorkbookPreview({
     required this.filePath,
@@ -41,6 +119,7 @@ class ExcelWorkbookPreview {
     this.suggestedTargetColumnLetter,
     this.totalDataRows = 0,
     this.sampleRowSheetIndices = const [],
+    this.cellStyles = const {},
   });
 }
 
@@ -151,9 +230,74 @@ class ExcelFormattingOptions {
     'Cambria',
     'Georgia',
     'Verdana',
+    'Roboto',
+    'Helvetica',
+    'Segoe UI',
+    'Tahoma',
+    'Trebuchet MS',
+    'Garamond',
+    'Palatino',
+    'Book Antiqua',
+    'Century Gothic',
+    'Aptos',
+    'Consolas',
+    'Courier New',
+    'Roboto Mono',
+    'Lucida Console',
+    'Comic Sans MS',
+    'Impact',
+    'NotoSans',
+    'NotoSansTamil',
   ];
 
-  static const List<int> fontSizePresets = [9, 10, 11, 12, 14, 16, 18];
+  static const List<int> fontSizePresets = [
+    8,
+    9,
+    10,
+    11,
+    12,
+    14,
+    16,
+    18,
+    20,
+    22,
+    24,
+    28,
+    32,
+    36,
+    48,
+    72,
+  ];
+
+  /// Categorizes any Excel font name for crisp visual rendering in Flutter preview.
+  static String fontCategoryFor(String? fontFamily) {
+    final f = (fontFamily ?? '').trim().toLowerCase();
+    if (f.contains('tamil')) return 'notoTamil';
+    if (f.contains('notosans') || f == 'noto sans') return 'notoSans';
+    if (f.contains('mono') ||
+        f.contains('consolas') ||
+        f.contains('courier') ||
+        f.contains('lucida console')) {
+      return 'mono';
+    }
+    if (f.contains('times') ||
+        f.contains('georgia') ||
+        f.contains('cambria') ||
+        f.contains('garamond') ||
+        f.contains('palatino') ||
+        f.contains('book antiqua') ||
+        f.contains('serif')) {
+      return 'serif';
+    }
+    if (f.contains('comic')) return 'casual';
+    if (f.contains('impact')) return 'display';
+    if (f.contains('arial') ||
+        f.contains('helvetica') ||
+        f.contains('century')) {
+      return 'cleanSans';
+    }
+    return 'sans';
+  }
 
   final String fontFamily;
   final String headerBgHex;
@@ -765,20 +909,124 @@ class ExcelService {
       throw FileSystemException('Workbook file not found', filePath);
     }
     final bytes = await file.readAsBytes();
-    if (bytes.length > 32768 && Platform.environment['FLUTTER_TEST'] != 'true') {
-      return Isolate.run(
-        () => ExcelService().inspectWorkbookBytes(
-          bytes: bytes,
-          filePath: filePath,
-          preferredSheet: preferredSheet,
-        ),
+    final preview = (bytes.length > 32768 &&
+            Platform.environment['FLUTTER_TEST'] != 'true')
+        ? await Isolate.run(
+            () => ExcelService().inspectWorkbookBytes(
+              bytes: bytes,
+              filePath: filePath,
+              preferredSheet: preferredSheet,
+            ),
+          )
+        : inspectWorkbookBytes(
+            bytes: bytes,
+            filePath: filePath,
+            preferredSheet: preferredSheet,
+          );
+    final sidecar = await _readCellStyleSidecar(
+      filePath,
+      preview.activeSheet,
+    );
+    if (sidecar.isEmpty) return preview;
+    final merged = <String, ExcelCellStyleInfo>{...preview.cellStyles};
+    for (final entry in sidecar.entries) {
+      final base = merged[entry.key];
+      final ov = entry.value;
+      merged[entry.key] = (base ?? ov).copyWith(
+        fontFamily: ov.fontFamily ?? base?.fontFamily,
+        fontSize: ov.fontSize ?? base?.fontSize,
+        bold: ov.bold || (base?.bold ?? false),
+        italic: ov.italic || (base?.italic ?? false),
+        underline: ov.underline || (base?.underline ?? false),
+        fontColorHex: ov.fontColorHex ?? base?.fontColorHex,
+        bgColorHex: ov.bgColorHex ?? base?.bgColorHex,
       );
     }
-    return inspectWorkbookBytes(
-      bytes: bytes,
-      filePath: filePath,
-      preferredSheet: preferredSheet,
+    return ExcelWorkbookPreview(
+      filePath: preview.filePath,
+      fileName: preview.fileName,
+      sheetNames: preview.sheetNames,
+      activeSheet: preview.activeSheet,
+      headers: preview.headers,
+      sampleRows: preview.sampleRows,
+      keyToRowIndex: preview.keyToRowIndex,
+      headerRowIndex: preview.headerRowIndex,
+      keyColumnLetter: preview.keyColumnLetter,
+      labelColumnLetter: preview.labelColumnLetter,
+      suggestedTargetColumnLetter: preview.suggestedTargetColumnLetter,
+      totalDataRows: preview.totalDataRows,
+      sampleRowSheetIndices: preview.sampleRowSheetIndices,
+      cellStyles: merged,
     );
+  }
+
+  static File _styleSidecarFile(String workbookPath) =>
+      File('$workbookPath.styles.json');
+
+  Future<Map<String, ExcelCellStyleInfo>> _readCellStyleSidecar(
+    String workbookPath,
+    String sheetName,
+  ) async {
+    try {
+      final f = _styleSidecarFile(workbookPath);
+      if (!await f.exists()) return const {};
+      final decoded =
+          jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+      final sheetMap = decoded[sheetName] as Map<String, dynamic>?;
+      if (sheetMap == null) return const {};
+      final out = <String, ExcelCellStyleInfo>{};
+      for (final e in sheetMap.entries) {
+        if (e.value is Map<String, dynamic>) {
+          out[e.key] = ExcelCellStyleInfo.fromJson(
+            e.value as Map<String, dynamic>,
+          );
+        }
+      }
+      return out;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<void> _updateCellStyleSidecar(
+    String workbookPath,
+    String sheetName,
+    Map<String, ExcelCellStyleInfo?> updates,
+  ) async {
+    try {
+      final f = _styleSidecarFile(workbookPath);
+      Map<String, dynamic> root = {};
+      if (await f.exists()) {
+        root = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+      }
+      final sheetMap = Map<String, dynamic>.from(
+        (root[sheetName] as Map<String, dynamic>?) ?? const {},
+      );
+      for (final e in updates.entries) {
+        if (e.value == null) {
+          sheetMap.remove(e.key);
+        } else {
+          sheetMap[e.key] = e.value!.toJson();
+        }
+      }
+      if (sheetMap.isEmpty) {
+        root.remove(sheetName);
+      } else {
+        root[sheetName] = sheetMap;
+      }
+      if (root.isEmpty) {
+        if (await f.exists()) await f.delete();
+      } else {
+        await f.writeAsString(jsonEncode(root), flush: true);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _clearCellStyleSidecar(String workbookPath) async {
+    try {
+      final f = _styleSidecarFile(workbookPath);
+      if (await f.exists()) await f.delete();
+    } catch (_) {}
   }
 
   ExcelWorkbookPreview inspectWorkbookBytes({
@@ -880,7 +1128,54 @@ class ExcelService {
     final keyToRow = <String, int>{};
     final sampleRows = <List<String>>[];
     final sampleRowSheetIndices = <int>[];
+    final cellStyles = <String, ExcelCellStyleInfo>{};
     var totalDataRows = 0;
+
+    ExcelCellStyleInfo? extractCellStyle(CellStyle? cs, {required bool isHeader}) {
+      if (cs == null) return null;
+      final fam = cs.fontFamily?.trim();
+      final fSize = cs.fontSize;
+      final bold = cs.isBold;
+      final italic = cs.isItalic;
+      final underline = cs.underline != Underline.None;
+      final rawColor = ExcelFormattingOptions.normalizeHexColor(
+        cs.fontColor.colorHex,
+      );
+      final isNeutralText = rawColor == null ||
+          rawColor == '#000000' ||
+          rawColor == '#0F172A' ||
+          (isHeader && rawColor == '#FFFFFF');
+      final customColor = isNeutralText ? null : rawColor;
+      final customBold = !isHeader && bold;
+      final rawBg = ExcelFormattingOptions.normalizeHexColor(
+        cs.backgroundColor.colorHex,
+      );
+      final isNeutralBg = rawBg == null ||
+          rawBg == '#FFFFFF' ||
+          rawBg == '#000000';
+      final customBg = isHeader || isNeutralBg ? null : rawBg;
+      final info = ExcelCellStyleInfo(
+        fontFamily: (fam != null && fam.isNotEmpty) ? fam : null,
+        fontSize: fSize,
+        bold: customBold || (isHeader && bold),
+        italic: italic,
+        underline: underline,
+        fontColorHex: customColor,
+        bgColorHex: customBg,
+      );
+      return info.hasAnyCustomStyle ? info : null;
+    }
+
+    final sheetObj = fallbackTables == null ? workbook?.tables[activeSheet] : null;
+    if (sheetObj != null && headerRowIdx < sheetObj.rows.length) {
+      final hRow = sheetObj.rows[headerRowIdx];
+      for (var c = 0; c < effectiveColCount && c < hRow.length; c++) {
+        final info = extractCellStyle(hRow[c]?.cellStyle, isHeader: true);
+        if (info != null) {
+          cellStyles[ExcelCellStyleInfo.keyFor(headerRowIdx, c)] = info;
+        }
+      }
+    }
 
     for (var r = headerRowIdx + 1; r < allRows.length; r++) {
       final strRow = allRows[r];
@@ -894,6 +1189,15 @@ class ExcelService {
               : strRow,
         );
         sampleRowSheetIndices.add(r);
+        if (sheetObj != null && r < sheetObj.rows.length) {
+          final objRow = sheetObj.rows[r];
+          for (var c = 0; c < effectiveColCount && c < objRow.length; c++) {
+            final info = extractCellStyle(objRow[c]?.cellStyle, isHeader: false);
+            if (info != null) {
+              cellStyles[ExcelCellStyleInfo.keyFor(r, c)] = info;
+            }
+          }
+        }
       }
       if (keyColIdx < strRow.length) {
         final key = strRow[keyColIdx].trim().toUpperCase();
@@ -918,6 +1222,7 @@ class ExcelService {
           targetColIdx != null ? indexToColumnLetter(targetColIdx) : null,
       totalDataRows: totalDataRows,
       sampleRowSheetIndices: sampleRowSheetIndices,
+      cellStyles: cellStyles,
     );
   }
 
@@ -1561,6 +1866,10 @@ class ExcelService {
       suffix++;
     }
     final renamed = await srcFile.rename(targetPath);
+    final oldSidecar = _styleSidecarFile(sourcePath);
+    if (await oldSidecar.exists()) {
+      await oldSidecar.rename(_styleSidecarFile(renamed.path).path);
+    }
     return renamed.path;
   }
 
@@ -2060,6 +2369,153 @@ class ExcelService {
     if (outBytes != null) {
       await file.writeAsBytes(outBytes, flush: true);
     }
+    await _clearCellStyleSidecar(filePath);
+    return inspectWorkbook(filePath, preferredSheet: resolvedSheet);
+  }
+
+  /// Updates text styling (`fontFamily`, `fontSize`, `bold`, `italic`,
+  /// `underline`, `fontColorHex`, `bgColorHex`) ONLY for the specified [cells]
+  /// in [sheetName], preserving values and surrounding sheet formatting.
+  Future<ExcelWorkbookPreview> updateCellsStyle({
+    required String filePath,
+    required String sheetName,
+    required List<({int rowIndex, int colIndex})> cells,
+    String? fontFamily,
+    int? fontSize,
+    bool? bold,
+    bool? italic,
+    bool? underline,
+    String? fontColorHex,
+    bool clearFontColor = false,
+    String? bgColorHex,
+    bool clearBgColor = false,
+    bool resetToSheetDefault = false,
+  }) async {
+    final file = File(filePath);
+    if (!await file.exists()) {
+      throw FileSystemException('Workbook file not found', filePath);
+    }
+    if (cells.isEmpty) {
+      return inspectWorkbook(filePath, preferredSheet: sheetName);
+    }
+
+    final workbook = Excel.decodeBytes(await file.readAsBytes());
+    final resolvedSheet = workbook.tables.containsKey(sheetName)
+        ? sheetName
+        : (workbook.tables.keys.isNotEmpty
+            ? workbook.tables.keys.first
+            : sheetName);
+    final sheet = workbook[resolvedSheet];
+    final rowsAsText = sheet.rows
+        .map((r) => r.map((c) => _cellToString(c?.value)).toList())
+        .toList();
+    final headerIdx = rowsAsText.isEmpty ? 0 : _detectHeaderRowIndex(rowsAsText);
+    final fmt = defaultFormatting;
+
+    final normFontColor = fontColorHex != null
+        ? ExcelFormattingOptions.normalizeHexColor(fontColorHex)
+        : null;
+    final normBgColor = bgColorHex != null
+        ? ExcelFormattingOptions.normalizeHexColor(bgColorHex)
+        : null;
+    final sidecarUpdates = <String, ExcelCellStyleInfo?>{};
+    final existingSidecar = await _readCellStyleSidecar(filePath, resolvedSheet);
+
+    for (final coord in cells) {
+      if (coord.rowIndex < 0 || coord.colIndex < 0) continue;
+      final styleKey = ExcelCellStyleInfo.keyFor(coord.rowIndex, coord.colIndex);
+      final idx = CellIndex.indexByColumnRow(
+        columnIndex: coord.colIndex,
+        rowIndex: coord.rowIndex,
+      );
+      final existingCell = sheet.cell(idx);
+      final prev = existingCell.cellStyle;
+      final isHeader = coord.rowIndex == headerIdx;
+      if (resetToSheetDefault) {
+        final resetStyle = (prev ?? CellStyle()).copyWith(
+          fontFamilyVal: fmt.fontFamily,
+          fontSizeVal: isHeader ? fmt.headerFontSize : fmt.dataFontSize,
+          boldVal: isHeader,
+          italicVal: false,
+          underlineVal: Underline.None,
+          fontColorHexVal: ExcelColor.fromHexString(
+            isHeader
+                ? (fmt.plainWhite ? '#0F172A' : fmt.headerTextHex)
+                : '#0F172A',
+          ),
+        );
+        sheet.updateCell(
+          idx,
+          existingCell.value ?? TextCellValue(''),
+          cellStyle: resetStyle,
+        );
+        sidecarUpdates[styleKey] = null;
+        continue;
+      }
+
+      final prevSidecar = existingSidecar[styleKey];
+      final resolvedUnderline = underline ??
+          (prevSidecar?.underline == true ||
+              (prev?.underline ?? Underline.None) != Underline.None);
+      final nextStyle = (prev ??
+              CellStyle(
+                fontFamily: fmt.fontFamily,
+                fontSize: isHeader ? fmt.headerFontSize : fmt.dataFontSize,
+                bold: isHeader,
+              ))
+          .copyWith(
+        fontFamilyVal: fontFamily ?? prev?.fontFamily ?? fmt.fontFamily,
+        fontSizeVal: fontSize ??
+            prev?.fontSize ??
+            (isHeader ? fmt.headerFontSize : fmt.dataFontSize),
+        boldVal: bold ?? prev?.isBold ?? isHeader,
+        italicVal: italic ?? prev?.isItalic ?? false,
+        underlineVal:
+            resolvedUnderline ? Underline.Single : Underline.None,
+        fontColorHexVal: clearFontColor
+            ? ExcelColor.fromHexString(
+                isHeader
+                    ? (fmt.plainWhite ? '#0F172A' : fmt.headerTextHex)
+                    : '#0F172A',
+              )
+            : (normFontColor != null
+                ? ExcelColor.fromHexString(normFontColor)
+                : prev?.fontColor),
+        backgroundColorHexVal: clearBgColor
+            ? ExcelColor.none
+            : (normBgColor != null
+                ? ExcelColor.fromHexString(normBgColor)
+                : prev?.backgroundColor),
+      );
+      sheet.updateCell(
+        idx,
+        existingCell.value ?? TextCellValue(''),
+        cellStyle: nextStyle,
+      );
+      sidecarUpdates[styleKey] = ExcelCellStyleInfo(
+        fontFamily: nextStyle.fontFamily,
+        fontSize: nextStyle.fontSize,
+        bold: nextStyle.isBold,
+        italic: nextStyle.isItalic,
+        underline: resolvedUnderline,
+        fontColorHex: clearFontColor
+            ? null
+            : (normFontColor ?? prevSidecar?.fontColorHex),
+        bgColorHex:
+            clearBgColor ? null : (normBgColor ?? prevSidecar?.bgColorHex),
+      );
+    }
+
+    final outBytes = _saveStyledWorkbook(
+      workbook,
+      targetSheetName: resolvedSheet,
+      targetHeaderRowIdx: headerIdx,
+      preserveCustomCellOverrides: true,
+    );
+    if (outBytes != null) {
+      await file.writeAsBytes(outBytes, flush: true);
+    }
+    await _updateCellStyleSidecar(filePath, resolvedSheet, sidecarUpdates);
     return inspectWorkbook(filePath, preferredSheet: resolvedSheet);
   }
 
@@ -2071,12 +2527,14 @@ class ExcelService {
     required String targetSheetName,
     int targetHeaderRowIdx = 0,
     ExcelFormattingOptions? formatting,
+    bool preserveCustomCellOverrides = true,
   }) =>
       _saveStyledWorkbook(
         source,
         targetSheetName: targetSheetName,
         targetHeaderRowIdx: targetHeaderRowIdx,
         formatting: formatting,
+        preserveCustomCellOverrides: preserveCustomCellOverrides,
       );
 
   List<int>? _saveStyledWorkbook(
@@ -2084,7 +2542,9 @@ class ExcelService {
     required String targetSheetName,
     required int targetHeaderRowIdx,
     ExcelFormattingOptions? formatting,
+    bool preserveCustomCellOverrides = true,
   }) {
+    final effectivePreserve = formatting == null && preserveCustomCellOverrides;
     final fresh = Excel.createExcel();
     final sheetNames = source.tables.keys.toList();
     if (sheetNames.isNotEmpty) {
@@ -2101,11 +2561,12 @@ class ExcelService {
           for (var c = 0; c < row.length; c++) {
             final srcCell = row[c];
             final val = srcCell?.value;
-            if (val != null) {
+            final style = srcCell?.cellStyle;
+            if (val != null || style != null) {
               dstSheet.updateCell(
                 CellIndex.indexByColumnRow(columnIndex: c, rowIndex: r),
-                val,
-                cellStyle: srcCell?.cellStyle,
+                val ?? TextCellValue(''),
+                cellStyle: style,
               );
             }
           }
@@ -2122,6 +2583,7 @@ class ExcelService {
             dstSheet,
             headerRowIdx: hIdx,
             formatting: formatting,
+            preserveCustomCellOverrides: effectivePreserve,
           );
         } else {
           for (final entry in srcSheet.getColumnWidths.entries) {
@@ -2141,6 +2603,7 @@ class ExcelService {
     Sheet sheet, {
     int headerRowIdx = 0,
     ExcelFormattingOptions? formatting,
+    bool preserveCustomCellOverrides = false,
   }) {
     final fmt = formatting ?? defaultFormatting;
     final maxRow = sheet.maxRows;
@@ -2167,10 +2630,10 @@ class ExcelService {
     if (activeColCount == 0) return;
 
     final maxFontScale = (math.max(fmt.headerFontSize, fmt.dataFontSize) / 11.0)
-        .clamp(1.0, 1.35);
+        .clamp(1.0, 2.2);
     final fittedColWidths = List<double>.generate(activeColCount, (c) {
       final maxChars = colMaxChars[c] ?? 10;
-      return ((maxChars * maxFontScale) + 6).clamp(14.0, 44.0).toDouble();
+      return ((maxChars * maxFontScale) + 6).clamp(14.0, 56.0).toDouble();
     });
 
     int estimateLines(String text, double colWidth) {
@@ -2235,6 +2698,7 @@ class ExcelService {
       required bool isFirstCol,
       required bool isLastCol,
       required bool isLastDataRow,
+      CellStyle? prev,
     }) {
       late Border leftB, rightB, topB, bottomB;
       switch (fmt.borderMode) {
@@ -2262,14 +2726,64 @@ class ExcelService {
           topB = noBorder;
           bottomB = noBorder;
       }
+
+      final defaultFontColor = isHeader ? resolvedHeaderFg : '#0F172A';
+      var resolvedFamily = fmt.fontFamily;
+      var resolvedSize = isHeader ? fmt.headerFontSize : fmt.dataFontSize;
+      var resolvedBold = isHeader;
+      var resolvedItalic = false;
+      var resolvedUnderline = Underline.None;
+      var resolvedFontColor = defaultFontColor;
+      var resolvedBg = bgHex;
+
+      if (preserveCustomCellOverrides && prev != null) {
+        final prevFam = prev.fontFamily?.trim();
+        if (prevFam != null && prevFam.isNotEmpty) {
+          resolvedFamily = prevFam;
+        }
+        if (prev.fontSize != null && prev.fontSize! > 0) {
+          resolvedSize = prev.fontSize!;
+        }
+        if (!isHeader && prev.isBold) {
+          resolvedBold = true;
+        }
+        if (prev.isItalic) {
+          resolvedItalic = true;
+        }
+        if (prev.underline != Underline.None) {
+          resolvedUnderline = prev.underline;
+        }
+        final prevColor = ExcelFormattingOptions.normalizeHexColor(
+          prev.fontColor.colorHex,
+        );
+        if (prevColor != null &&
+            prevColor != '#000000' &&
+            prevColor != '#0F172A' &&
+            (!isHeader ||
+                prevColor !=
+                    ExcelFormattingOptions.normalizeHexColor(resolvedHeaderFg))) {
+          resolvedFontColor = prevColor;
+        }
+        final prevBg = ExcelFormattingOptions.normalizeHexColor(
+          prev.backgroundColor.colorHex,
+        );
+        if (!isHeader &&
+            prevBg != null &&
+            prevBg != '#FFFFFF' &&
+            prevBg != '#000000' &&
+            prevBg != ExcelFormattingOptions.normalizeHexColor(resolvedOddBg)) {
+          resolvedBg = prevBg;
+        }
+      }
+
       return CellStyle(
-        bold: isHeader,
-        fontFamily: fmt.fontFamily,
-        fontSize: isHeader ? fmt.headerFontSize : fmt.dataFontSize,
-        fontColorHex: ExcelColor.fromHexString(
-          isHeader ? resolvedHeaderFg : '#0F172A',
-        ),
-        backgroundColorHex: ExcelColor.fromHexString(bgHex),
+        bold: resolvedBold,
+        italic: resolvedItalic,
+        underline: resolvedUnderline,
+        fontFamily: resolvedFamily,
+        fontSize: resolvedSize,
+        fontColorHex: ExcelColor.fromHexString(resolvedFontColor),
+        backgroundColorHex: ExcelColor.fromHexString(resolvedBg),
         horizontalAlign: align,
         verticalAlign: VerticalAlign.Center,
         textWrapping: TextWrapping.WrapText,
@@ -2282,29 +2796,38 @@ class ExcelService {
 
     var dataVisualIdx = 0;
     for (var r = headerRowIdx; r < maxRow; r++) {
-      final rowValues = List<CellValue?>.generate(
+      final rowCells = List<Data>.generate(
         activeColCount,
         (c) => sheet
-            .cell(CellIndex.indexByColumnRow(columnIndex: c, rowIndex: r))
-            .value,
+            .cell(CellIndex.indexByColumnRow(columnIndex: c, rowIndex: r)),
       );
+      final rowValues = rowCells.map((d) => d.value).toList();
+      final rowPrevStyles = rowCells.map((d) => d.cellStyle).toList();
       final hasContent =
           rowValues.any((v) => _cellToString(v).trim().isNotEmpty);
       if (r != headerRowIdx && !hasContent) continue;
 
       var maxLinesInRow = 1;
+      var maxCellFontPt =
+          r == headerRowIdx ? fmt.headerFontSize : fmt.dataFontSize;
       for (var c = 0; c < activeColCount; c++) {
         final txt = _cellToString(rowValues[c]);
         maxLinesInRow = math.max(
           maxLinesInRow,
           estimateLines(txt, fittedColWidths[c]),
         );
+        final prevPt = rowPrevStyles[c]?.fontSize;
+        if (preserveCustomCellOverrides &&
+            prevPt != null &&
+            prevPt > maxCellFontPt) {
+          maxCellFontPt = prevPt;
+        }
       }
 
       if (r == headerRowIdx) {
         final headerHeight =
-            (maxLinesInRow * (fmt.headerFontSize * 1.55) + 12)
-                .clamp(28.0, 80.0);
+            (maxLinesInRow * (maxCellFontPt * 1.55) + 12)
+                .clamp(28.0, 140.0);
         sheet.setRowHeight(r, headerHeight);
         for (var c = 0; c < activeColCount; c++) {
           sheet.updateCell(
@@ -2317,13 +2840,14 @@ class ExcelService {
               isFirstCol: c == 0,
               isLastCol: c == activeColCount - 1,
               isLastDataRow: lastPopulatedRowIdx == headerRowIdx,
+              prev: rowPrevStyles[c],
             ),
           );
         }
       } else {
         final dataHeight =
-            (maxLinesInRow * (fmt.dataFontSize * 1.50) + 10)
-                .clamp(22.0, 140.0);
+            (maxLinesInRow * (maxCellFontPt * 1.50) + 10)
+                .clamp(22.0, 180.0);
         sheet.setRowHeight(r, dataHeight);
         final isEven = dataVisualIdx % 2 == 0;
         dataVisualIdx++;
@@ -2342,6 +2866,7 @@ class ExcelService {
               isFirstCol: c == 0,
               isLastCol: c == activeColCount - 1,
               isLastDataRow: isLastRow,
+              prev: rowPrevStyles[c],
             ),
           );
         }

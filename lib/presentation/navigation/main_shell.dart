@@ -35,14 +35,40 @@ class _MainShellState extends ConsumerState<MainShell>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _incomingFileService.listenForIncomingFiles(_handleIncomingExternalFile);
+    _incomingFileService.listenForIncoming(
+      onFile: _handleIncomingExternalFile,
+      onLink: _handleIncomingSharedLink,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final initialLink =
+          await _incomingFileService.consumeInitialIncomingLink();
+      if (initialLink != null && mounted) {
+        await _handleIncomingSharedLink(initialLink);
+        return;
+      }
       final initialPath =
           await _incomingFileService.consumeInitialIncomingFile();
       if (initialPath != null && mounted) {
         await _handleIncomingExternalFile(initialPath);
       }
     });
+  }
+
+  Future<void> _handleIncomingSharedLink(String rawLink) async {
+    if (!mounted) return;
+    try {
+      final preview =
+          await ref.read(workspaceProvider.notifier).openSharedLink(rawLink);
+      if (mounted) {
+        await showExcelWorkbookPreviewSheet(context, preview);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not open shared link: $e')),
+        );
+      }
+    }
   }
 
   Future<void> _handleIncomingExternalFile(String filePath) async {

@@ -1,7 +1,7 @@
 name: smart_mark_scan
 description: "Smart Excel Scan — Scan tables, forms, bills, and text straight into Excel & Google Sheets."
 publish_to: 'none'
-version: 2.5.2+15
+version: 2.5.3+16
 
 environment:
   sdk: ^3.10.0
@@ -64,3 +64,10 @@ flutter:
   generate: false
   assets:
     - assets/fonts/
+  fonts:
+    - family: NotoSans
+      fonts:
+        - asset: assets/fonts/NotoSans.ttf
+    - family: NotoSansTamil
+      fonts:
+        - asset: assets/fonts/NotoSansTamil.ttf

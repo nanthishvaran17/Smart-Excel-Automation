@@ -613,45 +613,58 @@ class HomeScreen extends ConsumerWidget {
     WidgetRef ref,
   ) async {
     final linkCtrl = TextEditingController();
+    var opening = false;
     try {
       await showDialog<void>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Import Shareable Template'),
-          content: TextField(
-            controller: linkCtrl,
-            maxLines: 3,
-            decoration: const InputDecoration(
-              labelText: 'Paste smartexcel://pack?... link or JSON',
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setS) => AlertDialog(
+            title: const Text('Open Shared Sheet or Template'),
+            content: TextField(
+              controller: linkCtrl,
+              enabled: !opening,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                labelText: 'Paste smartexcel://sheet?... or Google Sheet link',
+              ),
             ),
+            actions: [
+              TextButton(
+                onPressed: opening ? null : () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: opening
+                    ? null
+                    : () async {
+                        setS(() => opening = true);
+                        try {
+                          final preview = await ref
+                              .read(workspaceProvider.notifier)
+                              .openSharedLink(linkCtrl.text);
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (context.mounted) {
+                            await showExcelWorkbookPreviewSheet(
+                              context,
+                              preview,
+                            );
+                          }
+                        } catch (e) {
+                          if (ctx.mounted) setS(() => opening = false);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                backgroundColor: AppTheme.danger,
+                                content: Text('$e'),
+                              ),
+                            );
+                          }
+                        }
+                      },
+                child: Text(opening ? 'Opening...' : 'Open Link'),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                final pack = DocumentPack.tryParseShareableLink(linkCtrl.text);
-                if (pack == null) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Invalid template link or JSON.'),
-                    ),
-                  );
-                  return;
-                }
-                Navigator.pop(ctx);
-                final preview = await ref
-                    .read(workspaceProvider.notifier)
-                    .createWorkbookFromDocumentPack(pack);
-                if (context.mounted) {
-                  await showExcelWorkbookPreviewSheet(context, preview);
-                }
-              },
-              child: const Text('Import & Create'),
-            ),
-          ],
         ),
       );
     } finally {

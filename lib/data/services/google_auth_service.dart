@@ -384,6 +384,9 @@ class GoogleAuthService {
     String? expiredToken,
     bool promptIfUnauthorized = false,
   }) async {
+    if (_currentAccount == null) {
+      await tryAutoSilentSignIn();
+    }
     if (_currentAccount != null) {
       try {
         if (forceRefreshAfter401 &&

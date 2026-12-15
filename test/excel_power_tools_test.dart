@@ -11,6 +11,7 @@ import 'package:smart_mark_scan/data/services/excel_service.dart';
 import 'package:smart_mark_scan/data/services/ocr_service.dart';
 import 'package:smart_mark_scan/domain/entities/governance.dart';
 import 'package:smart_mark_scan/domain/entities/scanning.dart';
+import 'package:smart_mark_scan/domain/entities/sheet_share_link.dart';
 import 'package:smart_mark_scan/domain/services/validation_engine.dart';
 import 'package:smart_mark_scan/presentation/providers/app_providers.dart';
 import 'package:smart_mark_scan/presentation/screens/setup_screen.dart';
@@ -1471,6 +1472,136 @@ Rice ₹320
 
       expect(find.text('New_Sales_Sheet.xlsx'), findsOneWidget);
       expect(tester.takeException(), isNull);
+    });
+
+    test('ExcelService.updateCellsStyle applies per-cell font & large text size and preserves on edits',
+        () async {
+      final tmp = await Directory.systemTemp.createTemp('sms_cell_style_');
+      addTearDown(() => tmp.delete(recursive: true));
+
+      final excelSvc = ExcelService(documentsDirectoryProvider: () async => tmp);
+      final path = await excelSvc.createNewWorkbook(
+        title: 'cell_style',
+        sheetName: 'Sheet1',
+        headers: ['Item', 'Amount'],
+        initialRows: [
+          ['Alpha', '100'],
+          ['Beta', '250'],
+        ],
+      );
+
+      final styledPreview = await excelSvc.updateCellsStyle(
+        filePath: path,
+        sheetName: 'Sheet1',
+        cells: const [(rowIndex: 1, colIndex: 1)],
+        fontFamily: 'Courier New',
+        fontSize: 24,
+        bold: true,
+        italic: true,
+        underline: true,
+        fontColorHex: '#DC2626',
+      );
+
+      final cellInfo =
+          styledPreview.cellStyles[ExcelCellStyleInfo.keyFor(1, 1)];
+      expect(cellInfo, isNotNull);
+      expect(cellInfo!.fontFamily, 'Courier New');
+      expect(cellInfo.fontSize, 24);
+      expect(cellInfo.bold, isTrue);
+      expect(cellInfo.italic, isTrue);
+      expect(cellInfo.underline, isTrue);
+      expect(cellInfo.fontColorHex, '#DC2626');
+
+      // Edit a different cell and ensure cell (1,1) custom styling survives!
+      final afterEdit = await excelSvc.updateCellDirect(
+        filePath: path,
+        sheetName: 'Sheet1',
+        rowIndex: 2,
+        colIndex: 1,
+        value: '500',
+      );
+      final preserved = afterEdit.cellStyles[ExcelCellStyleInfo.keyFor(1, 1)];
+      expect(preserved?.fontFamily, 'Courier New');
+      expect(preserved?.fontSize, 24);
+      expect(preserved?.italic, isTrue);
+      expect(preserved?.underline, isTrue);
+      expect(preserved?.fontColorHex, '#DC2626');
+    });
+
+    test('SheetShareLinkPayload creates working roundtrip links with access modes', () {
+      const preview = ExcelWorkbookPreview(
+        filePath: 'Invoice_Oct.xlsx',
+        fileName: 'Invoice_Oct.xlsx',
+        sheetNames: ['Billing'],
+        activeSheet: 'Billing',
+        headers: ['ID', 'Customer', 'Total'],
+        sampleRows: [
+          ['INV-1', 'Karthik', '1450'],
+          ['INV-2', 'Meena', '2900'],
+        ],
+        keyToRowIndex: {'INV-1': 1, 'INV-2': 2},
+        totalDataRows: 2,
+        cellStyles: {
+          '1:2': ExcelCellStyleInfo(
+            fontFamily: 'Consolas',
+            fontSize: 20,
+            bold: true,
+            fontColorHex: '#1D4ED8',
+          ),
+        },
+      );
+
+      final link1 = SheetShareLinkPayload.fromPreview(
+        preview: preview,
+        linkId: 'LNK-001',
+        accessMode: SheetAccessMode.viewOnly,
+        ownerName: 'Nanthi',
+        ownerEmail: 'nanthi@gmail.com',
+      ).toShareableLink();
+
+      final link2 = SheetShareLinkPayload.fromPreview(
+        preview: preview,
+        linkId: 'LNK-002',
+        accessMode: SheetAccessMode.restricted,
+        ownerName: 'Nanthi',
+        ownerEmail: 'nanthi@gmail.com',
+        allowedEditorEmails: const ['editor@gmail.com'],
+      ).toShareableLink();
+
+      expect(link1, startsWith('smartexcel://sheet?v=1&d='));
+      expect(link2, isNot(equals(link1)));
+
+      // Simulate WhatsApp share text wrapping the link.
+      final parsedView = SheetShareLinkPayload.tryParseShareableLink(
+        'Invoice_Oct.xlsx (View Only)\nOpen here: $link1',
+      );
+      expect(parsedView, isNotNull);
+      expect(parsedView!.accessMode, SheetAccessMode.viewOnly);
+      expect(parsedView.title, 'Invoice_Oct');
+      expect(parsedView.rows.length, 2);
+      expect(parsedView.cellStyles['1:2']?.fontSize, 20);
+      expect(parsedView.cellStyles['1:2']?.fontFamily, 'Consolas');
+
+      final parsedRestricted = SheetShareLinkPayload.tryParseShareableLink(link2);
+      expect(parsedRestricted?.accessMode, SheetAccessMode.restricted);
+      expect(parsedRestricted?.allowedEditorEmails, ['editor@gmail.com']);
+    });
+
+    test('All Excel font presets & extended text sizes render distinctly', () {
+      expect(ExcelFormattingOptions.fontPresets.length, greaterThanOrEqualTo(20));
+      expect(ExcelFormattingOptions.fontPresets, containsAll([
+        'Times New Roman',
+        'Calibri',
+        'Arial',
+        'Consolas',
+        'Courier New',
+        'Impact',
+        'NotoSansTamil',
+      ]));
+      expect(ExcelFormattingOptions.fontSizePresets, containsAll([8, 12, 18, 24, 36, 48, 72]));
+      expect(AppTheme.excelTextStyleFor('Courier New').fontFamily, 'monospace');
+      expect(AppTheme.excelTextStyleFor('Times New Roman').fontFamily, 'serif');
+      expect(AppTheme.excelTextStyleFor('NotoSansTamil').fontFamily, 'NotoSansTamil');
     });
   }
 }

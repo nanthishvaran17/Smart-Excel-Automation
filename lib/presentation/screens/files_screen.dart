@@ -2029,9 +2029,18 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.ios_share_rounded),
-                  title: const Text('Share .xlsx Workbook'),
-                  subtitle: const Text('With Edit / View Only / Restricted access'),
+                  title: const Text('Share .xlsx & Create New Link'),
+                  subtitle: const Text(
+                    'Send file or new link (Edit / View Only / Restricted)',
+                  ),
                   onTap: () => Navigator.pop(ctx, 'share'),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.link_rounded),
+                  title: const Text('Open Shared Link'),
+                  subtitle: const Text('Paste Smart Excel or Google Sheet URL'),
+                  onTap: () => Navigator.pop(ctx, 'open_link'),
                 ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
@@ -2170,6 +2179,48 @@ class _SheetsAndDriveTab extends ConsumerWidget {
       }
     } else if (action == 'share') {
       await shareExcelWorkbookSheet(context, ref, preview: preview);
+    } else if (action == 'open_link') {
+      final linkCtrl = TextEditingController();
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (dCtx) => AlertDialog(
+          title: const Text('Open Shared Sheet Link'),
+          content: TextField(
+            controller: linkCtrl,
+            maxLines: 3,
+            decoration: const InputDecoration(
+              labelText: 'Paste smartexcel://sheet?... or Google Sheet link',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dCtx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dCtx, true),
+              child: const Text('Open'),
+            ),
+          ],
+        ),
+      );
+      final rawUrl = linkCtrl.text.trim();
+      linkCtrl.dispose();
+      if (ok == true && rawUrl.isNotEmpty && context.mounted) {
+        try {
+          final opened =
+              await ref.read(workspaceProvider.notifier).openSharedLink(rawUrl);
+          if (context.mounted) {
+            await showExcelWorkbookPreviewSheet(context, opened);
+          }
+        } catch (e) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(backgroundColor: AppTheme.danger, content: Text('$e')),
+            );
+          }
+        }
+      }
     } else if (action == 'gsheet') {
       try {
         await ref

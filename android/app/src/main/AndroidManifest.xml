@@ -70,6 +70,13 @@
                 <data android:mimeType="application/pdf" />
                 <data android:mimeType="image/*" />
             </intent-filter>
+            <!-- Open Smart Excel shared sheet & template deep links -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="smartexcel" />
+            </intent-filter>
         </activity>
 
         <!-- Pre-bundle ML Kit OCR & Barcode models for offline availability -->
