@@ -141,6 +141,72 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+      'ProfileSettingsScreen shows Backup & Restore sheet, status bar, and logout confirmation at 360x640',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: SmartMarkScanApp(homeOverride: ProfileSettingsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('sheets •'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.text('Backup & Restore'),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.text('Backup & Restore'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Backup & Restore'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Restore Encrypted Backup'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close_rounded).last);
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.text('Sign Out / Switch Account'),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.text('Sign Out / Switch Account'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sign Out / Switch Account'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('Sign out of this account?'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.byTooltip('Day / Night toggle'),
+      -150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ProfileSettingsScreen)),
+    );
+    expect(container.read(themeModeProvider), ThemeMode.light);
+    await tester.tap(find.byTooltip('Day / Night toggle'));
+    await tester.pumpAndSettle();
+    expect(container.read(themeModeProvider), ThemeMode.dark);
+    await tester.tap(find.byTooltip('Day / Night toggle'));
+    await tester.pumpAndSettle();
+    expect(container.read(themeModeProvider), ThemeMode.light);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('BiometricLockOverlay renders fingerprint unlock and localized PIN fallback',
       (tester) async {
     await tester.pumpWidget(

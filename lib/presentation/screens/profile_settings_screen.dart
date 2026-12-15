@@ -20,16 +20,57 @@ import '../widgets/google_drive_picker_sheet.dart';
 import '../widgets/sheet_access_dialog.dart';
 import 'login_screen.dart';
 
-class ProfileSettingsScreen extends ConsumerWidget {
+class ProfileSettingsScreen extends ConsumerStatefulWidget {
   const ProfileSettingsScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ProfileSettingsScreen> createState() =>
+      _ProfileSettingsScreenState();
+}
+
+class _ProfileSettingsScreenState
+    extends ConsumerState<ProfileSettingsScreen> {
+  bool _hasAiKey = false;
+  BiometricCapability? _bioCap;
+  bool _hasPin = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshStatusCaches();
+  }
+
+  Future<void> _refreshStatusCaches() async {
+    final aiFuture =
+        ref.read(aiVisionOcrServiceProvider).hasConfiguredApiKey();
+    final bioFuture =
+        ref.read(authSecurityServiceProvider).getBiometricCapability();
+    final pinFuture = ref.read(authSecurityServiceProvider).hasPinConfigured();
+    final results = await Future.wait<dynamic>([aiFuture, bioFuture, pinFuture]);
+    if (!mounted) return;
+    setState(() {
+      _hasAiKey = results[0] as bool;
+      _bioCap = results[1] as BiometricCapability;
+      _hasPin = results[2] as bool;
+    });
+  }
+
+  Widget _tileDivider(ColorScheme scheme) => Divider(
+        height: 1,
+        thickness: 0.6,
+        indent: 60,
+        endIndent: 14,
+        color: scheme.outlineVariant.withValues(alpha: 0.55),
+      );
+
+  @override
+  Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final auth = ref.watch(authProvider);
     final locale = ref.watch(localeProvider);
     final themeMode = ref.watch(themeModeProvider);
     final palette = ref.watch(colorPaletteProvider);
+    final customColors = ref.watch(customThemeColorsProvider);
     final settings = ref.watch(appSettingsProvider);
     final ws = ref.watch(workspaceProvider);
     final user = auth.user;
@@ -48,10 +89,23 @@ class ProfileSettingsScreen extends ConsumerWidget {
       ThemeMode.dark => l10n.t('theme_dark'),
       ThemeMode.system => l10n.t('theme_auto'),
     };
+    final accentLabel = customColors != null ? 'Custom' : palette.label;
+    final aiSubtitle = _hasAiKey && settings.useAiVisionOcr
+        ? 'Active • Tamil, handwriting & smart columns'
+        : _hasAiKey
+            ? 'Paused • Using offline ML Kit only'
+            : 'Add free Gemini key for Tamil & handwriting';
 
     return Scaffold(
       appBar: AppBar(
         title: Text(l10n.t('profile_title')),
+        actions: [
+          IconButton(
+            tooltip: 'How to Use',
+            onPressed: () => _showQuickGuideSheet(context),
+            icon: const Icon(Icons.help_outline_rounded),
+          ),
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(
@@ -61,62 +115,116 @@ class ProfileSettingsScreen extends ConsumerWidget {
           AppTheme.s32,
         ),
         children: [
-          // 1. Single Clean Account Card (no duplicate Google block below)
+          // 1. Clean Account & Sync Status Card
           SmartCard(
             padding: const EdgeInsets.all(14),
-            child: Row(
+            child: Column(
               children: [
-                CircleAvatar(
-                  radius: 24,
-                  backgroundColor: scheme.primary.withValues(alpha: 0.14),
-                  child: Text(
-                    initialChar,
-                    style: TextStyle(
-                      fontSize: 19,
-                      fontWeight: FontWeight.w800,
-                      color: scheme.primary,
+                Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 24,
+                      backgroundColor: scheme.primary.withValues(alpha: 0.14),
+                      child: Text(
+                        initialChar,
+                        style: TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w800,
+                          color: scheme.primary,
+                        ),
+                      ),
                     ),
-                  ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            displayName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            displayEmail,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.tonal(
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 38),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                      ),
+                      onPressed: () => showGoogleDrivePickerSheet(context, ref),
+                      child: Text(
+                        googleAcc == null
+                            ? 'Google'
+                            : (googleAcc.hasDriveAccess ? 'Drive' : 'Grant'),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
                     children: [
-                      Text(
-                        displayName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleMedium,
+                      Icon(
+                        ws.pendingSyncCount == 0
+                            ? Icons.cloud_done_outlined
+                            : Icons.cloud_sync_outlined,
+                        size: 16,
+                        color: ws.pendingSyncCount == 0
+                            ? AppTheme.accent
+                            : AppTheme.warning,
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        displayEmail,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall,
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '${ws.sessions.length} ${ws.sessions.length == 1 ? 'sheet' : 'sheets'} • '
+                          '${ws.pendingSyncCount == 0 ? 'All synced' : '${ws.pendingSyncCount} pending sync'}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
                       ),
+                      if (ws.pendingSyncCount > 0)
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            minimumSize: Size.zero,
+                          ),
+                          onPressed: () => _syncProvider(
+                            context,
+                            ref,
+                            CloudProviderType.googleDrive,
+                          ),
+                          child: const Text('Sync Now'),
+                        ),
                     ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                FilledButton.tonal(
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(0, 38),
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                  ),
-                  onPressed: () => showGoogleDrivePickerSheet(context, ref),
-                  child: Text(
-                    googleAcc == null
-                        ? 'Google'
-                        : (googleAcc.hasDriveAccess ? 'Drive' : 'Grant'),
                   ),
                 ),
               ],
             ),
           ),
 
-          // 2. General (Telegram-style clean grouped rows)
+          // 2. General
           _SettingsSectionHeader(title: l10n.t('general_section')),
           SmartCard(
             padding: EdgeInsets.zero,
@@ -136,11 +244,11 @@ class ProfileSettingsScreen extends ConsumerWidget {
                   onTap: () => _showLanguagePickerSheet(context, ref),
                   trailing: const Icon(Icons.chevron_right_rounded),
                 ),
-                const Divider(indent: 62),
+                _tileDivider(scheme),
                 ListTile(
                   leading: _SettingsIconBadge(
                     icon: Icons.palette_outlined,
-                    color: palette.primary,
+                    color: customColors?.primary ?? palette.primary,
                   ),
                   title: Text(l10n.t('theme')),
                   subtitle: Row(
@@ -150,43 +258,71 @@ class ProfileSettingsScreen extends ConsumerWidget {
                         width: 9,
                         height: 9,
                         decoration: BoxDecoration(
-                          color: palette.primary,
+                          color: customColors?.primary ?? palette.primary,
                           shape: BoxShape.circle,
                         ),
                       ),
                       const SizedBox(width: 6),
                       Flexible(
                         child: Text(
-                          '$modeLabel • ${palette.label}',
+                          '$modeLabel • $accentLabel',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
                     ],
                   ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _TelegramDayNightSwitch(
+                        isDark: themeMode == ThemeMode.dark ||
+                            (themeMode == ThemeMode.system &&
+                                MediaQuery.platformBrightnessOf(context) ==
+                                    Brightness.dark),
+                        accentColor: customColors?.primary ?? palette.primary,
+                        onToggle: () {
+                          HapticFeedback.selectionClick();
+                          final currentlyDark = themeMode == ThemeMode.dark ||
+                              (themeMode == ThemeMode.system &&
+                                  MediaQuery.platformBrightnessOf(context) ==
+                                      Brightness.dark);
+                          ref
+                              .read(themeModeProvider.notifier)
+                              .setThemeMode(
+                                currentlyDark
+                                    ? ThemeMode.light
+                                    : ThemeMode.dark,
+                              );
+                        },
+                      ),
+                      const SizedBox(width: 4),
+                      const Icon(Icons.chevron_right_rounded),
+                    ],
+                  ),
                   onTap: () => _showAppearanceSheet(context, ref),
                 ),
-                const Divider(indent: 62),
+                _tileDivider(scheme),
                 SwitchListTile(
                   secondary: const _SettingsIconBadge(
                     icon: Icons.text_fields_rounded,
                     color: Color(0xFFF59E0B),
                   ),
                   title: Text(l10n.t('large_text')),
+                  subtitle: const Text('15% bigger labels for easier reading'),
                   value: settings.largeFontAccessibility,
                   onChanged: (v) => ref
                       .read(appSettingsProvider.notifier)
                       .setLargeFontAccessibility(v),
                 ),
-                const Divider(indent: 62),
+                _tileDivider(scheme),
                 ListTile(
                   leading: const _SettingsIconBadge(
                     icon: Icons.help_outline_rounded,
                     color: Color(0xFF10B981),
                   ),
                   title: const Text('How to Use (3 Easy Steps)'),
-                  subtitle: const Text('Quick starter guide for new users'),
+                  subtitle: const Text('Scan, select cells for SUM, and share'),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => _showQuickGuideSheet(context),
                 ),
@@ -194,7 +330,7 @@ class ProfileSettingsScreen extends ConsumerWidget {
             ),
           ),
 
-          // 3. Scanner (clean 1-by-1 rows)
+          // 3. Scanner
           _SettingsSectionHeader(title: l10n.t('scanner_section')),
           SmartCard(
             padding: EdgeInsets.zero,
@@ -212,7 +348,7 @@ class ProfileSettingsScreen extends ConsumerWidget {
                       .read(appSettingsProvider.notifier)
                       .setSkipPopupQuickConvert(v),
                 ),
-                const Divider(indent: 62),
+                _tileDivider(scheme),
                 SwitchListTile(
                   secondary: const _SettingsIconBadge(
                     icon: Icons.center_focus_strong_rounded,
@@ -225,7 +361,7 @@ class ProfileSettingsScreen extends ConsumerWidget {
                       .read(appSettingsProvider.notifier)
                       .setAutoCaptureDefault(v),
                 ),
-                const Divider(indent: 62),
+                _tileDivider(scheme),
                 SwitchListTile(
                   secondary: const _SettingsIconBadge(
                     icon: Icons.auto_fix_high_rounded,
@@ -238,175 +374,157 @@ class ProfileSettingsScreen extends ConsumerWidget {
                       .read(appSettingsProvider.notifier)
                       .setAutoFixLowLight(v),
                 ),
-                const Divider(indent: 62),
+                _tileDivider(scheme),
                 SwitchListTile(
                   secondary: const _SettingsIconBadge(
                     icon: Icons.volume_up_rounded,
                     color: Color(0xFF0284C7),
                   ),
                   title: Text(l10n.t('voice_readback')),
+                  subtitle: const Text('Speaks scanned values aloud to verify'),
                   value: settings.autoVoiceConfirm,
                   onChanged: (v) => ref
                       .read(appSettingsProvider.notifier)
                       .setAutoVoiceConfirm(v),
                 ),
-                const Divider(indent: 62),
-                StatefulBuilder(
-                  builder: (aiCtx, setAiTileState) => FutureBuilder<bool>(
-                    future: ref
-                        .read(aiVisionOcrServiceProvider)
-                        .hasConfiguredApiKey(),
-                    builder: (context, snapshot) {
-                      final hasKey = snapshot.data ?? false;
-                      final subtitle = hasKey && settings.useAiVisionOcr
-                          ? 'Active • Tamil, handwriting & smart columns'
-                          : hasKey
-                              ? 'Paused • Using offline ML Kit only'
-                              : 'Add free Gemini key for Tamil & handwriting';
-                      return ListTile(
-                        leading: const _SettingsIconBadge(
-                          icon: Icons.auto_awesome_rounded,
-                          color: Color(0xFF0F766E),
-                        ),
-                        title: const Text('AI Handwriting & Tamil OCR'),
-                        subtitle: Text(subtitle),
-                        trailing: const Icon(Icons.chevron_right_rounded),
-                        onTap: () async {
-                          final updated =
-                              await showAiVisionSetupSheet(context, ref);
-                          if (updated && aiCtx.mounted) {
-                            setAiTileState(() {});
-                          }
-                        },
-                      );
-                    },
+                _tileDivider(scheme),
+                ListTile(
+                  leading: const _SettingsIconBadge(
+                    icon: Icons.auto_awesome_rounded,
+                    color: Color(0xFF0F766E),
                   ),
+                  title: const Text('AI Handwriting & Tamil OCR'),
+                  subtitle: Text(aiSubtitle),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () async {
+                    final updated = await showAiVisionSetupSheet(context, ref);
+                    if (updated) {
+                      await _refreshStatusCaches();
+                    }
+                  },
                 ),
               ],
             ),
           ),
 
-          // 4. Security & Data (clean 1-by-1 rows)
+          // 4. Security & Data
           _SettingsSectionHeader(title: l10n.t('security_section')),
-          StatefulBuilder(
-            builder: (secCtx, setSecurityState) => SmartCard(
-              padding: EdgeInsets.zero,
-              child: Column(
-                children: [
-                  FutureBuilder<BiometricCapability>(
-                    future: ref
-                        .read(authSecurityServiceProvider)
-                        .getBiometricCapability(),
-                    builder: (context, snap) {
-                      return SwitchListTile(
-                        secondary: _SettingsIconBadge(
-                          icon: Icons.fingerprint_rounded,
-                          color: scheme.secondary,
-                        ),
-                        title: Text(l10n.t('app_lock')),
-                        subtitle: Text(
-                          snap.data?.displayLabel ?? 'Fingerprint or PIN on open',
-                        ),
-                        value: auth.biometricLockEnabled,
-                        onChanged: (enabled) async {
-                          final sec = ref.read(authSecurityServiceProvider);
-                          if (enabled) {
-                            final hasCustomPin = await sec.hasPinConfigured();
-                            if (!hasCustomPin) {
-                              if (!context.mounted) return;
-                              final pinCreated =
-                                  await _showPinDialog(context, ref);
-                              if (!pinCreated) return;
-                              setSecurityState(() {});
-                            }
-                            if (!context.mounted) return;
-                            final outcome = await ref
-                                .read(authProvider.notifier)
-                                .unlockWithBiometric(
-                                  'Confirm fingerprint to enable App Lock',
-                                );
-                            if (!context.mounted) return;
-                            if (!outcome.isSuccess &&
-                                outcome.status !=
-                                    BiometricAuthStatus.unavailable) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text(outcome.message)),
-                              );
-                              return;
-                            }
-                          } else {
-                            final verified =
-                                await _verifyIdentityBeforeUnlockDisable(
-                              context,
-                              ref,
-                            );
-                            if (!verified) return;
-                          }
-                          await ref
-                              .read(authProvider.notifier)
-                              .setBiometricLockEnabled(enabled);
-                        },
+          SmartCard(
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                SwitchListTile(
+                  secondary: _SettingsIconBadge(
+                    icon: Icons.fingerprint_rounded,
+                    color: scheme.secondary,
+                  ),
+                  title: Text(l10n.t('app_lock')),
+                  subtitle: Text(
+                    _bioCap?.displayLabel ?? 'Fingerprint or PIN on open',
+                  ),
+                  value: auth.biometricLockEnabled,
+                  onChanged: (enabled) async {
+                    final sec = ref.read(authSecurityServiceProvider);
+                    if (enabled) {
+                      final hasCustomPin = await sec.hasPinConfigured();
+                      if (!hasCustomPin) {
+                        if (!context.mounted) return;
+                        final pinCreated = await _showPinDialog(context, ref);
+                        if (!pinCreated) return;
+                        await _refreshStatusCaches();
+                      }
+                      if (!context.mounted) return;
+                      final outcome = await ref
+                          .read(authProvider.notifier)
+                          .unlockWithBiometric(
+                            'Confirm fingerprint to enable App Lock',
+                          );
+                      if (!context.mounted) return;
+                      if (!outcome.isSuccess &&
+                          outcome.status != BiometricAuthStatus.unavailable) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text(outcome.message)),
+                        );
+                        return;
+                      }
+                    } else {
+                      final verified =
+                          await _verifyIdentityBeforeUnlockDisable(
+                        context,
+                        ref,
                       );
-                    },
+                      if (!verified) return;
+                    }
+                    await ref
+                        .read(authProvider.notifier)
+                        .setBiometricLockEnabled(enabled);
+                  },
+                ),
+                _tileDivider(scheme),
+                ListTile(
+                  leading: const _SettingsIconBadge(
+                    icon: Icons.lock_outline_rounded,
+                    color: Color(0xFF475569),
                   ),
-                  const Divider(indent: 62),
-                  FutureBuilder<bool>(
-                    future: ref
-                        .read(authSecurityServiceProvider)
-                        .hasPinConfigured(),
-                    builder: (context, pinSnap) {
-                      final hasPin = pinSnap.data ?? false;
-                      return ListTile(
-                        leading: const _SettingsIconBadge(
-                          icon: Icons.lock_outline_rounded,
-                          color: Color(0xFF475569),
-                        ),
-                        title: Text(l10n.t('change_pin')),
-                        subtitle: Text(
-                          hasPin
-                              ? 'Custom 4–6 digit PIN active'
-                              : 'Not set yet — tap to create PIN',
-                        ),
-                        trailing: const Icon(Icons.chevron_right_rounded),
-                        onTap: () async {
-                          final changed = await _showPinDialog(context, ref);
-                          if (changed) setSecurityState(() {});
-                        },
-                      );
-                    },
+                  title: Text(l10n.t('change_pin')),
+                  subtitle: Text(
+                    _hasPin
+                        ? 'Custom 4–6 digit PIN active'
+                        : 'Not set yet — tap to create PIN',
                   ),
-                  const Divider(indent: 62),
-                  ListTile(
-                    leading: const _SettingsIconBadge(
-                      icon: Icons.bookmarks_outlined,
-                      color: Color(0xFF4338CA),
-                    ),
-                    title: Text(l10n.t('saved_templates_title')),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          '${ws.areaTemplates.length + ws.tableTemplates.length}',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                        const Icon(Icons.chevron_right_rounded),
-                      ],
-                    ),
-                    onTap: () => _showTemplatesSheet(context, ref),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () async {
+                    final changed = await _showPinDialog(context, ref);
+                    if (changed) await _refreshStatusCaches();
+                  },
+                ),
+                _tileDivider(scheme),
+                ListTile(
+                  leading: const _SettingsIconBadge(
+                    icon: Icons.cloud_sync_outlined,
+                    color: Color(0xFF0EA5E9),
                   ),
-                  const Divider(indent: 62),
-                  ListTile(
-                    leading: const _SettingsIconBadge(
-                      icon: Icons.tune_rounded,
-                      color: Color(0xFF334155),
-                    ),
-                    title: Text(l10n.t('advanced')),
-                    subtitle: Text(l10n.t('advanced_sub')),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () => _showAdvancedSheet(context, ref),
+                  title: const Text('Backup & Restore'),
+                  subtitle: Text(
+                    ws.pendingSyncCount > 0
+                        ? '${ws.pendingSyncCount} items ready for Drive backup'
+                        : 'Google Drive sync & encrypted restore',
                   ),
-                ],
-              ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => _showBackupRestoreSheet(context, ref),
+                ),
+                _tileDivider(scheme),
+                ListTile(
+                  leading: const _SettingsIconBadge(
+                    icon: Icons.bookmarks_outlined,
+                    color: Color(0xFF4338CA),
+                  ),
+                  title: Text(l10n.t('saved_templates_title')),
+                  subtitle: const Text('Reusable scan zones & table layouts'),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '${ws.areaTemplates.length + ws.tableTemplates.length}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      const Icon(Icons.chevron_right_rounded),
+                    ],
+                  ),
+                  onTap: () => _showTemplatesSheet(context, ref),
+                ),
+                _tileDivider(scheme),
+                ListTile(
+                  leading: const _SettingsIconBadge(
+                    icon: Icons.tune_rounded,
+                    color: Color(0xFF334155),
+                  ),
+                  title: Text(l10n.t('advanced')),
+                  subtitle: Text(l10n.t('advanced_sub')),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => _showAdvancedSheet(context, ref),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: AppTheme.s24),
@@ -417,6 +535,29 @@ class ProfileSettingsScreen extends ConsumerWidget {
               side: const BorderSide(color: AppTheme.danger),
             ),
             onPressed: () async {
+              final confirmed = await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: Text(l10n.t('logout')),
+                  content: const Text(
+                    'Sign out of this account? Your local workbooks stay saved on this device.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('Cancel'),
+                    ),
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppTheme.danger,
+                      ),
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: Text(l10n.t('logout')),
+                    ),
+                  ],
+                ),
+              );
+              if (confirmed != true) return;
               await ref.read(authProvider.notifier).logout();
               if (!context.mounted) return;
               Navigator.of(context).pushAndRemoveUntil(
@@ -427,7 +568,94 @@ class ProfileSettingsScreen extends ConsumerWidget {
             icon: const Icon(Icons.logout_rounded),
             label: Text(l10n.t('logout')),
           ),
+          const SizedBox(height: 12),
+          Center(
+            child: Text(
+              'Smart Excel Scan • Offline-First & AES-256 Protected',
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurface.withValues(alpha: 0.45),
+                  ),
+            ),
+          ),
         ],
+      ),
+    );
+  }
+
+  void _showBackupRestoreSheet(BuildContext context, WidgetRef ref) {
+    showMobileBottomSheet<void>(
+      context: context,
+      builder: (ctx) => Consumer(
+        builder: (ctx, sheetRef, _) {
+          final ws = sheetRef.watch(workspaceProvider);
+          final settings = sheetRef.watch(appSettingsProvider);
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppTheme.s16,
+              AppTheme.s8,
+              AppTheme.s16,
+              AppTheme.s24,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.cloud_sync_outlined),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Backup & Restore',
+                        style: Theme.of(ctx).textTheme.titleLarge,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.cloud_upload_outlined),
+                  title: const Text('Sync Backup to Google Drive'),
+                  subtitle: Text('${ws.pendingSyncCount} pending'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _syncProvider(
+                      context,
+                      ref,
+                      CloudProviderType.googleDrive,
+                    );
+                  },
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.restore_page_outlined),
+                  title: const Text('Restore Encrypted Backup'),
+                  subtitle: const Text('Import a .smsbackup.enc archive'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await _restoreEncryptedBackup(context, ref);
+                  },
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  secondary: const Icon(Icons.wifi_outlined),
+                  title: const Text('Auto-Sync on Wi-Fi'),
+                  value: settings.autoSyncOnWifi,
+                  onChanged: (v) => sheetRef
+                      .read(appSettingsProvider.notifier)
+                      .setAutoSyncOnWifi(v),
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }
@@ -447,9 +675,19 @@ class ProfileSettingsScreen extends ConsumerWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'How to Use Smart Excel',
-              style: Theme.of(ctx).textTheme.titleLarge,
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'How to Use Smart Excel',
+                    style: Theme.of(ctx).textTheme.titleLarge,
+                  ),
+                ),
+                IconButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
             ),
             const SizedBox(height: 12),
             for (final step in const [
@@ -465,8 +703,8 @@ class ProfileSettingsScreen extends ConsumerWidget {
               ),
               (
                 num: '3',
-                title: 'Edit & Share',
-                desc: 'Tap any cell in the Sheet Editor to edit, clean columns, export PDF, or share .xlsx.',
+                title: 'Edit, Sum & Share',
+                desc: 'Tap any cell to edit, search to highlight cells, long-press to select ranges for =SUM, or share .xlsx.',
               ),
             ])
               Padding(
@@ -524,6 +762,7 @@ class ProfileSettingsScreen extends ConsumerWidget {
       text: AppTheme.toHexString(initCustom?.accent ?? initPal.accent),
     );
     var activeThemeSlot = 0; // 0 = Primary Color, 1 = Accent Color
+    var showCustomHex = initCustom != null;
 
     const themeSwatches = <Color>[
       Color(0xFF1D4ED8),
@@ -552,9 +791,6 @@ class ProfileSettingsScreen extends ConsumerWidget {
           final isDarkPreview = mode == ThemeMode.dark ||
               (mode == ThemeMode.system &&
                   MediaQuery.platformBrightnessOf(ctx) == Brightness.dark);
-          final previewBg = isDarkPreview
-              ? const Color(0xFF0F172A)
-              : const Color(0xFFF3F6FA);
           final previewCard = isDarkPreview
               ? const Color(0xFF1E293B)
               : Colors.white;
@@ -596,17 +832,29 @@ class ProfileSettingsScreen extends ConsumerWidget {
                     ),
                     const SizedBox(height: 10),
 
-                    // Telegram-style Live Theme Preview
+                    // Telegram + Blinkit Live Dual Preview
                     AnimatedContainer(
-                      duration: const Duration(milliseconds: 300),
+                      duration: const Duration(milliseconds: 360),
                       curve: Curves.easeInOutCubic,
                       width: double.infinity,
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
-                        color: previewBg,
+                        gradient: LinearGradient(
+                          colors: isDarkPreview
+                              ? [
+                                  const Color(0xFF0B1120),
+                                  const Color(0xFF172554).withValues(alpha: 0.45),
+                                ]
+                              : [
+                                  const Color(0xFFF0F7FF),
+                                  const Color(0xFFF8FAFC),
+                                ],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                        ),
                         borderRadius: BorderRadius.circular(18),
                         border: Border.all(
-                          color: activePrimary.withValues(alpha: 0.32),
+                          color: activePrimary.withValues(alpha: 0.36),
                         ),
                       ),
                       child: Column(
@@ -636,24 +884,74 @@ class ProfileSettingsScreen extends ConsumerWidget {
                                 ),
                               ),
                               const Spacer(),
-                              AnimatedContainer(
-                                duration: const Duration(milliseconds: 280),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 9,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: activeAccent.withValues(alpha: 0.2),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Text(
-                                  isDarkPreview ? 'Dark' : 'Light',
-                                  style: TextStyle(
-                                    color: isDarkPreview
-                                        ? Colors.white
-                                        : activePrimary,
-                                    fontWeight: FontWeight.w700,
-                                    fontSize: 11.5,
+                              Tooltip(
+                                message: 'Tap to flip Day / Night',
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(20),
+                                  onTap: () {
+                                    HapticFeedback.mediumImpact();
+                                    sheetRef
+                                        .read(themeModeProvider.notifier)
+                                        .setThemeMode(
+                                          isDarkPreview
+                                              ? ThemeMode.light
+                                              : ThemeMode.dark,
+                                        );
+                                  },
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 300),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: isDarkPreview
+                                          ? const Color(0xFF1E293B)
+                                          : Colors.white,
+                                      borderRadius: BorderRadius.circular(20),
+                                      border: Border.all(
+                                        color: activeAccent.withValues(
+                                          alpha: 0.55,
+                                        ),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        AnimatedSwitcher(
+                                          duration:
+                                              const Duration(milliseconds: 300),
+                                          transitionBuilder: (child, anim) =>
+                                              RotationTransition(
+                                            turns: Tween(begin: 0.65, end: 1.0)
+                                                .animate(anim),
+                                            child: FadeTransition(
+                                              opacity: anim,
+                                              child: child,
+                                            ),
+                                          ),
+                                          child: Icon(
+                                            isDarkPreview
+                                                ? Icons.dark_mode_rounded
+                                                : Icons.light_mode_rounded,
+                                            key: ValueKey(isDarkPreview),
+                                            size: 15,
+                                            color: isDarkPreview
+                                                ? const Color(0xFF93C5FD)
+                                                : const Color(0xFFF59E0B),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 5),
+                                        Text(
+                                          isDarkPreview ? 'Night' : 'Day',
+                                          style: TextStyle(
+                                            color: previewFg,
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 11.5,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
@@ -665,32 +963,94 @@ class ProfileSettingsScreen extends ConsumerWidget {
                             padding: const EdgeInsets.all(11),
                             decoration: BoxDecoration(
                               color: previewCard,
-                              borderRadius: BorderRadius.circular(12),
+                              borderRadius: BorderRadius.circular(13),
+                              border: Border.all(
+                                color: isDarkPreview
+                                    ? Colors.white.withValues(alpha: 0.08)
+                                    : Colors.black.withValues(alpha: 0.05),
+                              ),
                             ),
-                            child: Row(
+                            child: Column(
                               children: [
-                                Icon(
-                                  Icons.table_chart_rounded,
-                                  color: activePrimary,
-                                  size: 20,
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    'Invoices_May.xlsx • 12 rows synced',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: previewFg,
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 12.5,
+                                Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.all(6),
+                                      decoration: BoxDecoration(
+                                        color:
+                                            activePrimary.withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Icon(
+                                        Icons.table_chart_rounded,
+                                        color: activePrimary,
+                                        size: 16,
+                                      ),
                                     ),
-                                  ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        'Invoices_May.xlsx • 12 rows synced',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: previewFg,
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 12.5,
+                                        ),
+                                      ),
+                                    ),
+                                    Icon(
+                                      Icons.check_circle_rounded,
+                                      color: activeAccent,
+                                      size: 17,
+                                    ),
+                                  ],
                                 ),
-                                Icon(
-                                  Icons.check_circle_rounded,
-                                  color: activeAccent,
-                                  size: 18,
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color:
+                                            activeAccent.withValues(alpha: 0.18),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        'Σ ₹1,170',
+                                        style: TextStyle(
+                                          color: isDarkPreview
+                                              ? Colors.white
+                                              : activePrimary,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                    const Spacer(),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 4,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: activePrimary,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: const Text(
+                                        'Quick Scan',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
@@ -736,18 +1096,15 @@ class ProfileSettingsScreen extends ConsumerWidget {
                                     .setThemeMode(opt.mode);
                               },
                               child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 220),
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 12,
-                                  horizontal: 8,
-                                ),
+                                duration: const Duration(milliseconds: 240),
+                                padding: const EdgeInsets.all(8),
                                 decoration: BoxDecoration(
                                   color: mode == opt.mode
                                       ? activePrimary.withValues(alpha: 0.12)
                                       : Theme.of(ctx)
                                           .colorScheme
                                           .surfaceContainerHighest
-                                          .withValues(alpha: 0.5),
+                                          .withValues(alpha: 0.45),
                                   borderRadius: BorderRadius.circular(14),
                                   border: Border.all(
                                     color: mode == opt.mode
@@ -755,28 +1112,43 @@ class ProfileSettingsScreen extends ConsumerWidget {
                                         : Theme.of(ctx)
                                             .colorScheme
                                             .outlineVariant,
-                                    width: mode == opt.mode ? 1.8 : 1.0,
+                                    width: mode == opt.mode ? 2.0 : 1.0,
                                   ),
                                 ),
                                 child: Column(
                                   children: [
-                                    Icon(
-                                      opt.icon,
-                                      color: mode == opt.mode
-                                          ? activePrimary
-                                          : Theme.of(ctx)
-                                              .colorScheme
-                                              .onSurfaceVariant,
+                                    _MiniModePhonePreview(
+                                      mode: opt.mode,
+                                      primary: activePrimary,
+                                      accent: activeAccent,
+                                      selected: mode == opt.mode,
                                     ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      opt.label,
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: mode == opt.mode
-                                            ? FontWeight.w700
-                                            : FontWeight.w500,
-                                      ),
+                                    const SizedBox(height: 6),
+                                    Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          opt.icon,
+                                          size: 14,
+                                          color: mode == opt.mode
+                                              ? activePrimary
+                                              : Theme.of(ctx)
+                                                  .colorScheme
+                                                  .onSurfaceVariant,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          opt.label,
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: mode == opt.mode
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ],
                                 ),
@@ -868,9 +1240,8 @@ class ProfileSettingsScreen extends ConsumerWidget {
                       }).toList(),
                     ),
                     const SizedBox(height: 14),
-                    // Custom Theme 2-Color & Hex Code Picker
+                    // Clean expandable Custom Hex section
                     Container(
-                      padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
                         color: Theme.of(ctx)
                             .colorScheme
@@ -884,11 +1255,41 @@ class ProfileSettingsScreen extends ConsumerWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            'Custom 2-Color & Hex Theme',
-                            style: Theme.of(ctx).textTheme.titleSmall,
+                          InkWell(
+                            borderRadius: BorderRadius.circular(14),
+                            onTap: () =>
+                                setLocal(() => showCustomHex = !showCustomHex),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.colorize_rounded, size: 18),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Custom 2-Color & Hex Theme',
+                                      style: Theme.of(ctx).textTheme.titleSmall,
+                                    ),
+                                  ),
+                                  Icon(
+                                    showCustomHex
+                                        ? Icons.keyboard_arrow_up_rounded
+                                        : Icons.keyboard_arrow_down_rounded,
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
-                          const SizedBox(height: 8),
+                          if (showCustomHex)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                          const SizedBox(height: 4),
                           Wrap(
                             spacing: 8,
                             runSpacing: 6,
@@ -1036,6 +1437,9 @@ class ProfileSettingsScreen extends ConsumerWidget {
                               ),
                             ],
                           ),
+                                ],
+                              ),
+                            ),
                         ],
                       ),
                     ),
@@ -1074,9 +1478,21 @@ class ProfileSettingsScreen extends ConsumerWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                Text(
-                  'Advanced',
-                  style: Theme.of(ctx).textTheme.titleLarge,
+                Row(
+                  children: [
+                    const Icon(Icons.tune_rounded),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Advanced',
+                        style: Theme.of(ctx).textTheme.titleLarge,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: AppTheme.s8),
                 ListTile(
@@ -1181,85 +1597,114 @@ class ProfileSettingsScreen extends ConsumerWidget {
   }
 
   void _showTemplatesSheet(BuildContext context, WidgetRef ref) {
-    final ws = ref.read(workspaceProvider);
     showMobileBottomSheet(
       context: context,
-      builder: (ctx) => ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
-        ),
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.all(AppTheme.s16),
-          children: [
-            Text(
-              'Saved Templates',
-              style: Theme.of(ctx).textTheme.titleLarge,
+      builder: (ctx) => Consumer(
+        builder: (ctx, sheetRef, _) {
+          final ws = sheetRef.watch(workspaceProvider);
+          final totalTemplates =
+              ws.areaTemplates.length + ws.tableTemplates.length;
+          return ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
             ),
-            const SizedBox(height: AppTheme.s8),
-            if (ws.areaTemplates.isEmpty && ws.tableTemplates.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(24),
-                child: Center(child: Text('No saved templates yet.')),
-              ),
-            ...ws.areaTemplates.map(
-              (t) => ListTile(
-                leading: const Icon(Icons.crop_free_rounded),
-                title: Text(t.name),
-                subtitle: Text('Col ${t.targetColumn} • ${t.valueType.label}'),
-                trailing: IconButton(
-                  icon: const Icon(Icons.delete_outline, color: AppTheme.danger),
-                  onPressed: () async {
-                    await ref
-                        .read(storageRepositoryProvider)
-                        .deleteAreaTemplate(t.id);
-                    await ref.read(workspaceProvider.notifier).loadAll();
-                    if (ctx.mounted) Navigator.pop(ctx);
-                  },
-                ),
-              ),
-            ),
-            ...ws.tableTemplates.map(
-              (t) => ListTile(
-                leading: const Icon(Icons.grid_on_rounded),
-                title: Text(t.name),
-                subtitle: Text(
-                  '${t.colDividers.length - 1} columns • ${t.rowDividers.length - 1} rows',
-                ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.all(AppTheme.s16),
+              children: [
+                Row(
                   children: [
-                    IconButton(
-                      tooltip: 'Copy shareable link',
-                      icon: const Icon(Icons.share_outlined),
-                      onPressed: () async {
-                        final link = DocumentPack.encodeTableTemplateLink(t);
-                        await Clipboard.setData(ClipboardData(text: link));
-                        if (ctx.mounted) {
-                          ScaffoldMessenger.of(ctx).showSnackBar(
-                            const SnackBar(
-                              content: Text('Shareable template link copied!'),
-                            ),
-                          );
-                        }
-                      },
+                    const Icon(Icons.bookmarks_outlined),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Saved Templates ($totalTemplates)',
+                        style: Theme.of(ctx).textTheme.titleLarge,
+                      ),
                     ),
                     IconButton(
-                      tooltip: 'Delete template',
-                      icon: const Icon(Icons.delete_outline, color: AppTheme.danger),
-                      onPressed: () async {
-                        await ref
-                            .read(workspaceProvider.notifier)
-                            .deleteTableTemplate(t.id);
-                        if (ctx.mounted) Navigator.pop(ctx);
-                      },
+                      onPressed: () => Navigator.pop(ctx),
+                      icon: const Icon(Icons.close_rounded),
                     ),
                   ],
                 ),
-              ),
+                const SizedBox(height: AppTheme.s8),
+                if (totalTemplates == 0)
+                  const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Center(
+                      child: Text(
+                        'No saved templates yet. Save a scan layout or table grid from Scan to reuse it in 1 tap.',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ),
+                ...ws.areaTemplates.map(
+                  (t) => ListTile(
+                    leading: const Icon(Icons.crop_free_rounded),
+                    title: Text(t.name),
+                    subtitle: Text('Col ${t.targetColumn} • ${t.valueType.label}'),
+                    trailing: IconButton(
+                      icon: const Icon(
+                        Icons.delete_outline,
+                        color: AppTheme.danger,
+                      ),
+                      onPressed: () async {
+                        await sheetRef
+                            .read(storageRepositoryProvider)
+                            .deleteAreaTemplate(t.id);
+                        await sheetRef.read(workspaceProvider.notifier).loadAll();
+                      },
+                    ),
+                  ),
+                ),
+                ...ws.tableTemplates.map(
+                  (t) => ListTile(
+                    leading: const Icon(Icons.grid_on_rounded),
+                    title: Text(t.name),
+                    subtitle: Text(
+                      '${t.colDividers.length - 1} columns • ${t.rowDividers.length - 1} rows',
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Copy shareable link',
+                          icon: const Icon(Icons.share_outlined),
+                          onPressed: () async {
+                            final link = DocumentPack.encodeTableTemplateLink(t);
+                            await Clipboard.setData(ClipboardData(text: link));
+                            if (ctx.mounted) {
+                              ScaffoldMessenger.of(ctx).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Shareable template link copied!',
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                        ),
+                        IconButton(
+                          tooltip: 'Delete template',
+                          icon: const Icon(
+                            Icons.delete_outline,
+                            color: AppTheme.danger,
+                          ),
+                          onPressed: () async {
+                            await sheetRef
+                                .read(workspaceProvider.notifier)
+                                .deleteTableTemplate(t.id);
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -1868,6 +2313,192 @@ class ProfileSettingsScreen extends ConsumerWidget {
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+class _TelegramDayNightSwitch extends StatelessWidget {
+  final bool isDark;
+  final Color accentColor;
+  final VoidCallback onToggle;
+
+  const _TelegramDayNightSwitch({
+    required this.isDark,
+    required this.accentColor,
+    required this.onToggle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: 'Day / Night toggle',
+      child: GestureDetector(
+        onTap: onToggle,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeInOutCubic,
+          width: 52,
+          height: 28,
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            gradient: LinearGradient(
+              colors: isDark
+                  ? const [Color(0xFF1E293B), Color(0xFF334155)]
+                  : [
+                      const Color(0xFFBAE6FD),
+                      accentColor.withValues(alpha: 0.35),
+                    ],
+            ),
+            border: Border.all(
+              color: isDark
+                  ? const Color(0xFF60A5FA).withValues(alpha: 0.45)
+                  : accentColor.withValues(alpha: 0.4),
+            ),
+          ),
+          child: AnimatedAlign(
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeOutBack,
+            alignment: isDark ? Alignment.centerRight : Alignment.centerLeft,
+            child: Container(
+              width: 22,
+              height: 22,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: isDark ? const Color(0xFF0F172A) : Colors.white,
+              ),
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 260),
+                transitionBuilder: (child, anim) => RotationTransition(
+                  turns: Tween(begin: 0.65, end: 1.0).animate(anim),
+                  child: ScaleTransition(scale: anim, child: child),
+                ),
+                child: Icon(
+                  isDark ? Icons.dark_mode_rounded : Icons.light_mode_rounded,
+                  key: ValueKey(isDark),
+                  size: 14,
+                  color: isDark
+                      ? const Color(0xFF93C5FD)
+                      : const Color(0xFFF59E0B),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniModePhonePreview extends StatelessWidget {
+  final ThemeMode mode;
+  final Color primary;
+  final Color accent;
+  final bool selected;
+
+  const _MiniModePhonePreview({
+    required this.mode,
+    required this.primary,
+    required this.accent,
+    required this.selected,
+  });
+
+  Widget _halfCard({
+    required bool dark,
+  }) {
+    final bg = dark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC);
+    final card = dark ? const Color(0xFF1E293B) : Colors.white;
+    final line = dark ? const Color(0xFF475569) : const Color(0xFFCBD5E1);
+    return Container(
+      color: bg,
+      padding: const EdgeInsets.all(5),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            height: 5,
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: primary,
+              borderRadius: BorderRadius.circular(3),
+            ),
+          ),
+          const SizedBox(height: 5),
+          Expanded(
+            child: Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: card,
+                borderRadius: BorderRadius.circular(5),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Container(
+                    height: 3.5,
+                    width: 24,
+                    decoration: BoxDecoration(
+                      color: line,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Container(
+                    height: 3.5,
+                    width: 16,
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.7),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 44,
+      width: double.infinity,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(
+          color: Theme.of(context).colorScheme.outlineVariant.withValues(
+                alpha: 0.65,
+              ),
+        ),
+      ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (mode == ThemeMode.system)
+            Row(
+              children: [
+                Expanded(child: _halfCard(dark: false)),
+                Expanded(child: _halfCard(dark: true)),
+              ],
+            )
+          else
+            _halfCard(dark: mode == ThemeMode.dark),
+          if (selected)
+            Positioned(
+              right: 4,
+              bottom: 4,
+              child: Icon(
+                Icons.check_circle_rounded,
+                size: 14,
+                color: accent,
+              ),
+            ),
+        ],
       ),
     );
   }
