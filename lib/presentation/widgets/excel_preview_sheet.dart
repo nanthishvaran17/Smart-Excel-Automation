@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
@@ -57,12 +58,37 @@ Future<ExcelWorkbookPreview?> pickAndUploadExcelWorkbook(
 
     final picked = pickedFiles.first;
 
-    final pickedBytes =
+    var pickedBytes =
         await picked.readAsBytes().catchError((_) => Uint8List(0));
+    if (pickedBytes.isEmpty &&
+        picked.path != null &&
+        picked.path!.trim().isNotEmpty) {
+      try {
+        final f = File(picked.path!);
+        if (await f.exists()) {
+          pickedBytes = await f.readAsBytes();
+        }
+      } catch (_) {}
+    }
+
+    final ext = p.extension(picked.name).toLowerCase();
+    const directMarkupOrLegacyExts = {
+      '.xls',
+      '.ods',
+      '.fods',
+      '.xltx',
+      '.xltm',
+      '.xlam',
+      '.tab',
+      '.html',
+      '.htm',
+      '.xml',
+    };
     final isNativeSheet = DocumentImportService.isNativeSpreadsheet(
-      picked.name,
-      bytes: pickedBytes.isNotEmpty ? pickedBytes : null,
-    );
+          picked.name,
+          bytes: pickedBytes.isNotEmpty ? pickedBytes : null,
+        ) ||
+        directMarkupOrLegacyExts.contains(ext);
 
     if (!isNativeSheet && allowDocumentConversion && context.mounted) {
       final progressNotifier = ValueNotifier<String>(
@@ -178,14 +204,22 @@ Future<ExcelWorkbookPreview?> pickAndUploadExcelWorkbook(
       ).whenComplete(() => dialogOpen = false);
     }
 
-    final preview = await ref
-        .read(workspaceProvider.notifier)
-        .uploadWorkbookFromPickedFile(
-          sourcePath: picked.path,
-          bytes: pickedBytes.isNotEmpty ? pickedBytes : null,
-          originalFileName: picked.name,
-          activateOnCurrentSession: activateOnCurrentSession,
-        );
+    final ExcelWorkbookPreview preview;
+    try {
+      preview = await ref
+          .read(workspaceProvider.notifier)
+          .uploadWorkbookFromPickedFile(
+            sourcePath: picked.path,
+            bytes: pickedBytes.isNotEmpty ? pickedBytes : null,
+            originalFileName: picked.name,
+            activateOnCurrentSession: activateOnCurrentSession,
+          );
+    } finally {
+      if (dialogOpen && context.mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        dialogOpen = false;
+      }
+    }
 
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -283,12 +317,23 @@ Future<ExcelWorkbookPreview?> _importMultiplePickedFiles(
       final pf = pickedFiles[i];
       progressNotifier.value =
           'Checking ${i + 1} of ${pickedFiles.length}: ${pf.name}';
-      final bytes = await pf.readAsBytes().catchError((_) => Uint8List(0));
+      var bytes = await pf.readAsBytes().catchError((_) => Uint8List(0));
+      if (bytes.isEmpty &&
+          pf.path != null &&
+          pf.path!.trim().isNotEmpty) {
+        try {
+          final f = File(pf.path!);
+          if (await f.exists()) bytes = await f.readAsBytes();
+        } catch (_) {}
+      }
       final ext = p.extension(pf.name).toLowerCase();
       final isDirect = DocumentImportService.isNativeSpreadsheet(
             pf.name,
             bytes: bytes.isNotEmpty ? bytes : null,
           ) ||
+          ext == '.xls' ||
+          ext == '.ods' ||
+          ext == '.fods' ||
           ext == '.html' ||
           ext == '.htm' ||
           ext == '.xml';
@@ -3242,22 +3287,38 @@ class _ExcelWorkbookEditorSheetState
     final googleCfg = ws.googleExcelConfig;
     final isDriveLinked =
         googleCfg != null && googleCfg.localMirrorPath == _preview.filePath;
-    final headerBgColor = fmt.plainWhite
+    final isDarkTheme = Theme.of(context).brightness == Brightness.dark;
+    final rawHeaderBg = fmt.plainWhite
         ? scheme.surface
         : parseExcelHexColor(fmt.headerBgHex, scheme.primary);
+    final headerBgColor = (!fmt.plainWhite &&
+            isDarkTheme &&
+            ThemeData.estimateBrightnessForColor(rawHeaderBg) == Brightness.light)
+        ? (Color.lerp(scheme.surfaceContainerHigh, rawHeaderBg, 0.28) ??
+            scheme.surfaceContainerHigh)
+        : rawHeaderBg;
     final headerFgColor = fmt.plainWhite
         ? scheme.onSurface
-        : parseExcelHexColor(fmt.headerTextHex, Colors.white);
+        : AppTheme.contrastInkOn(headerBgColor);
+    final rawStripeColor = parseExcelHexColor(
+      fmt.stripeBgHex,
+      scheme.surfaceContainerHighest.withValues(alpha: 0.22),
+    );
     final customStripeColor = (fmt.plainWhite || !fmt.zebraStripes)
         ? scheme.surface
-        : parseExcelHexColor(
-            fmt.stripeBgHex,
-            scheme.surfaceContainerHighest.withValues(alpha: 0.22),
-          );
-    final customBorderColor = parseExcelHexColor(
+        : (isDarkTheme &&
+                ThemeData.estimateBrightnessForColor(rawStripeColor) ==
+                    Brightness.light)
+            ? scheme.surfaceContainerHigh.withValues(alpha: 0.42)
+            : rawStripeColor;
+    final rawBorderColor = parseExcelHexColor(
       fmt.borderColorHex,
       scheme.outlineVariant.withValues(alpha: 0.65),
     );
+    final customBorderColor = isDarkTheme
+        ? (Color.lerp(scheme.outlineVariant, rawBorderColor, 0.45) ??
+            scheme.outlineVariant)
+        : rawBorderColor;
     final previewSerif = fmt.fontFamily.toLowerCase().contains('times') ||
         fmt.fontFamily.toLowerCase().contains('georgia') ||
         fmt.fontFamily.toLowerCase().contains('cambria');

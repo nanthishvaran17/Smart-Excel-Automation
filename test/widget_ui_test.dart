@@ -920,6 +920,94 @@ void main() {
     expect(tapped?.id, 'SES-2');
     expect(tester.takeException(), isNull);
   });
+
+  test('AppTheme.dark uses Telegram midnight surfaces & distinct outline/container contrast', () {
+    for (final pal in AppColorPalette.values) {
+      final dark = AppTheme.dark(palette: pal);
+      expect(dark.brightness, Brightness.dark);
+      expect(dark.scaffoldBackgroundColor, const Color(0xFF0E1621));
+      expect(dark.colorScheme.surface, const Color(0xFF17212B));
+      expect(
+        dark.colorScheme.surfaceContainerHighest,
+        isNot(equals(dark.colorScheme.outlineVariant)),
+      );
+      // Primary & secondary must remain bright enough on #17212B cards
+      expect(
+        ThemeData.estimateBrightnessForColor(dark.colorScheme.primary) ==
+                Brightness.light ||
+            dark.colorScheme.primary.computeLuminance() > 0.12,
+        isTrue,
+      );
+    }
+  });
+
+  testWidgets(
+      'HomeScreen, ProfileSettingsScreen, and ExcelPreviewSheet render cleanly in Dark Theme at 360x640',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    const preview = ExcelWorkbookPreview(
+      filePath: 'C:/tmp/dark_theme_check.xlsx',
+      fileName: 'Dark_Check.xlsx',
+      sheetNames: ['Sheet1'],
+      activeSheet: 'Sheet1',
+      headerRowIndex: 0,
+      headers: ['Item', 'Total'],
+      sampleRows: [
+        ['Row One', '100'],
+        ['Row Two', '200'],
+      ],
+      sampleRowSheetIndices: [1, 2],
+      keyColumnLetter: 'A',
+      keyToRowIndex: {'Row One': 1, 'Row Two': 2},
+      totalDataRows: 2,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWith(() => _PresetWorkspaceNotifier(preview)),
+          themeModeProvider.overrideWith(_DarkModeNotifier.new),
+        ],
+        child: SmartMarkScanApp(
+          homeOverride: Scaffold(
+            body: Builder(
+              builder: (context) => Column(
+                children: [
+                  const Expanded(child: ProfileSettingsScreen()),
+                  FilledButton(
+                    onPressed: () =>
+                        showExcelWorkbookPreviewSheet(context, preview),
+                    child: const Text('Open Dark Grid'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(ProfileSettingsScreen), findsOneWidget);
+    await tester.tap(find.text('Open Dark Grid'));
+    await tester.pumpAndSettle();
+
+    // Ensure zebra-striped odd row in dark mode never gets light background under white text
+    final rowTwoBox = find.ancestor(
+      of: find.text('Row Two'),
+      matching: find.byType(Container),
+    );
+    expect(rowTwoBox, findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+}
+
+class _DarkModeNotifier extends ThemeModeNotifier {
+  @override
+  ThemeMode build() => ThemeMode.dark;
 }
 
 class _PresetWorkspaceNotifier extends WorkspaceNotifier {

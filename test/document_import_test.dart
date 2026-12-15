@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_mark_scan/data/services/document_import_service.dart';
+import 'package:smart_mark_scan/data/services/excel_service.dart';
+import 'package:smart_mark_scan/data/services/universal_spreadsheet_parser.dart';
 
 Uint8List _buildMinimalZip(Map<String, String> entries) {
   final archive = Archive();
@@ -189,4 +191,275 @@ void main() {
       ['A101', '450'],
     ]);
   });
+
+  test('persistUploadedWorkbook opens quirky OOXML (.xlsm/inlineStr/richText), .ods, binary BIFF8 .xls & UTF-16LE .tsv',
+      () async {
+    final tmp = await Directory.systemTemp.createTemp('sms_all_excel_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tmp);
+
+    // 1. Quirky .xlsm without styles.xml, with rich-text sharedStrings & inlineStr
+    final quirkyXlsm = _buildMinimalZip({
+      'xl/workbook.xml': '''
+<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main" xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships">
+  <sheets><sheet name="Invoices" sheetId="1" r:id="rId1"/></sheets>
+</workbook>''',
+      'xl/_rels/workbook.xml.rels': '''
+<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>''',
+      'xl/sharedStrings.xml': '''
+<?xml version="1.0" encoding="UTF-8"?>
+<sst count="2" uniqueCount="2">
+  <si><r><t>Client</t></r><r><t> Name</t></r></si>
+  <si><t>Arun Traders</t></si>
+</sst>''',
+      'xl/worksheets/sheet1.xml': '''
+<?xml version="1.0" encoding="UTF-8"?>
+<worksheet>
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="s"><v>0</v></c>
+      <c r="B1" t="inlineStr"><is><t>Amount</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="s"><v>1</v></c>
+      <c r="B2"><v>4500</v></c>
+    </row>
+  </sheetData>
+</worksheet>''',
+    });
+
+    final xlsmPath = await excelSvc.persistUploadedWorkbook(
+      bytes: quirkyXlsm,
+      originalFileName: 'Tally_Report.xlsm',
+    );
+    final xlsmPreview = await excelSvc.inspectWorkbook(xlsmPath);
+    expect(xlsmPreview.sheetNames, ['Invoices']);
+    expect(xlsmPreview.headers, ['Client Name', 'Amount']);
+    expect(xlsmPreview.sampleRows.first, ['Arun Traders', '4500']);
+
+    // 2. Multi-sheet OpenDocument (.ods)
+    final odsBytes = _buildMinimalZip({
+      'mimetype': 'application/vnd.oasis.opendocument.spreadsheet',
+      'content.xml': '''
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+  <office:body><office:spreadsheet>
+    <table:table table:name="Sales">
+      <table:table-row>
+        <table:table-cell><text:p>SKU</text:p></table:table-cell>
+        <table:table-cell><text:p>Qty</text:p></table:table-cell>
+      </table:table-row>
+      <table:table-row>
+        <table:table-cell><text:p>PEN-10</text:p></table:table-cell>
+        <table:table-cell office:value="24"><text:p>24</text:p></table:table-cell>
+      </table:table-row>
+    </table:table>
+    <table:table table:name="Summary">
+      <table:table-row>
+        <table:table-cell><text:p>Total</text:p></table:table-cell>
+        <table:table-cell><text:p>24</text:p></table:table-cell>
+      </table:table-row>
+    </table:table>
+  </office:spreadsheet></office:body>
+</office:document-content>''',
+    });
+
+    final odsPath = await excelSvc.persistUploadedWorkbook(
+      bytes: odsBytes,
+      originalFileName: 'LibreOffice_Ledger.ods',
+    );
+    final odsPreview = await excelSvc.inspectWorkbook(odsPath);
+    expect(odsPreview.sheetNames, ['Sales', 'Summary']);
+    expect(odsPreview.headers, ['SKU', 'Qty']);
+    expect(odsPreview.sampleRows.first, ['PEN-10', '24']);
+
+    // 3. UTF-16LE BOM .tsv ("Excel Unicode Text")
+    const tsvText = 'RegNo\tName\tTotal\n24CS01\tNanthish\t98\n';
+    final utf16Bytes = BytesBuilder()
+      ..add(const [0xFF, 0xFE]);
+    for (final unit in tsvText.codeUnits) {
+      utf16Bytes.add([unit & 0xFF, (unit >> 8) & 0xFF]);
+    }
+    final tsvPath = await excelSvc.persistUploadedWorkbook(
+      bytes: utf16Bytes.takeBytes(),
+      originalFileName: 'Unicode_Export.tsv',
+    );
+    final tsvPreview = await excelSvc.inspectWorkbook(tsvPath);
+    expect(tsvPreview.headers, ['RegNo', 'Name', 'Total']);
+    expect(tsvPreview.sampleRows.first, ['24CS01', 'Nanthish', '98']);
+
+    // 4. Legacy Binary OLE2 BIFF8 .xls
+    final xlsBytes = _buildMinimalBiff8Xls(
+      sheetName: 'BankStmt',
+      headers: const ['Ref', 'Credit'],
+      rows: const [
+        ['TXN99', '1250'],
+      ],
+    );
+    expect(UniversalSpreadsheetParser.isOle2Binary(xlsBytes), isTrue);
+    final xlsPath = await excelSvc.persistUploadedWorkbook(
+      bytes: xlsBytes,
+      originalFileName: 'Legacy_Bank_97.xls',
+    );
+    final xlsPreview = await excelSvc.inspectWorkbook(xlsPath);
+    expect(xlsPreview.sheetNames, ['BankStmt']);
+    expect(xlsPreview.headers, ['Ref', 'Credit']);
+    expect(xlsPreview.sampleRows.first, ['TXN99', '1250']);
+
+    final xlsExtract = await importer.extractFromFile(
+      bytes: xlsBytes,
+      originalFileName: 'Legacy_Bank_97.xls',
+    );
+    expect(xlsExtract.isDirectWorkbook, isTrue);
+    expect(xlsExtract.formatLabel, 'XLS');
+  });
+}
+
+Uint8List _buildMinimalBiff8Xls({
+  required String sheetName,
+  required List<String> headers,
+  required List<List<String>> rows,
+}) {
+  List<int> rec(int id, List<int> payload) {
+    final bd = ByteData(4);
+    bd.setUint16(0, id, Endian.little);
+    bd.setUint16(2, payload.length, Endian.little);
+    return [...bd.buffer.asUint8List(), ...payload];
+  }
+
+  List<int> u16(int v) => [v & 0xFF, (v >> 8) & 0xFF];
+  List<int> u32(int v) =>
+      [v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF];
+
+  final globalsBof = rec(0x0809, [
+    ...u16(0x0600), // BIFF8
+    ...u16(0x0005), // Workbook globals
+    ...List<int>.filled(12, 0),
+  ]);
+  final sheetNameBytes = latin1.encode(sheetName);
+  final bsPayload = [
+    ...u32(0), // bofOffset patched below
+    ...u16(0x0000), // visible worksheet
+    sheetNameBytes.length,
+    0x00, // compressed 8-bit
+    ...sheetNameBytes,
+  ];
+  final boundsheetLen = 4 + bsPayload.length;
+  final globalsEof = rec(0x000A, []);
+  final sheetStart = globalsBof.length + boundsheetLen + globalsEof.length;
+
+  final patchedBs = rec(0x0085, [
+    ...u32(sheetStart),
+    ...u16(0x0000),
+    sheetNameBytes.length,
+    0x00,
+    ...sheetNameBytes,
+  ]);
+
+  final sheetRecs = <int>[
+    ...rec(0x0809, [...u16(0x0600), ...u16(0x0010), ...List<int>.filled(12, 0)]),
+  ];
+  final allRows = [headers, ...rows];
+  for (var r = 0; r < allRows.length; r++) {
+    for (var c = 0; c < allRows[r].length; c++) {
+      final text = allRows[r][c];
+      final numVal = double.tryParse(text);
+      if (numVal != null) {
+        final fbd = ByteData(8)..setFloat64(0, numVal, Endian.little);
+        sheetRecs.addAll(
+          rec(0x0203, [...u16(r), ...u16(c), ...u16(0), ...fbd.buffer.asUint8List()]),
+        );
+      } else {
+        final chars = latin1.encode(text);
+        sheetRecs.addAll(
+          rec(0x0204, [...u16(r), ...u16(c), ...u16(0), ...u16(chars.length), 0x00, ...chars]),
+        );
+      }
+    }
+  }
+  sheetRecs.addAll(rec(0x000A, []));
+
+  final wbStream = Uint8List.fromList([
+    ...globalsBof,
+    ...patchedBs,
+    ...globalsEof,
+    ...sheetRecs,
+  ]);
+
+  // Wrap wbStream inside minimal OLE2 Compound File:
+  // Sector 0..N-1: workbook sectors; Sector N: Directory; Sector N+1: FAT
+  const sectorSize = 512;
+  final wbSectors = (wbStream.length + sectorSize - 1) ~/ sectorSize;
+  final dirSector = wbSectors;
+  final fatSector = wbSectors + 1;
+  final totalSectors = wbSectors + 2;
+
+  final image = Uint8List((1 + totalSectors) * sectorSize);
+  final hbd = ByteData.sublistView(image);
+  // OLE2 Signature
+  image.setAll(0, const [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+  hbd.setUint16(0x18, 0x003E, Endian.little); // minor version
+  hbd.setUint16(0x1A, 0x0003, Endian.little); // major version 3
+  hbd.setUint16(0x1C, 0xFFFE, Endian.little); // little endian BOM
+  hbd.setUint16(0x1E, 9, Endian.little); // sectorShift 512
+  hbd.setUint16(0x20, 6, Endian.little); // miniSectorShift 64
+  hbd.setUint32(0x2C, 1, Endian.little); // numFatSectors
+  hbd.setUint32(0x30, dirSector, Endian.little); // firstDirSector
+  hbd.setUint32(0x38, 0, Endian.little); // miniCutoff = 0 (use FAT for Workbook)
+  hbd.setUint32(0x3C, 0xFFFFFFFE, Endian.little); // no minifat
+  hbd.setUint32(0x44, 0xFFFFFFFE, Endian.little); // no difat chain
+  for (var i = 0; i < 109; i++) {
+    hbd.setUint32(0x4C + i * 4, i == 0 ? fatSector : 0xFFFFFFFF, Endian.little);
+  }
+
+  // Copy workbook stream starting at sector 0 (file offset 512)
+  image.setAll(512, wbStream);
+
+  // Directory Entry 0 (Root) + Entry 1 (Workbook) at dirSector
+  final dirOff = 512 + dirSector * sectorSize;
+  final dirBd = ByteData.sublistView(image, dirOff, dirOff + sectorSize);
+  const rootName = 'Root Entry';
+  for (var i = 0; i < rootName.length; i++) {
+    dirBd.setUint16(i * 2, rootName.codeUnitAt(i), Endian.little);
+  }
+  dirBd.setUint16(0x40, (rootName.length + 1) * 2, Endian.little);
+  dirBd.setUint8(0x42, 5); // Root storage
+  dirBd.setUint32(0x4C, 0xFFFFFFFF, Endian.little);
+  dirBd.setUint32(0x50, 0xFFFFFFFF, Endian.little);
+  dirBd.setUint32(0x54, 1, Endian.little); // child = Workbook
+  dirBd.setUint32(0x74, 0xFFFFFFFE, Endian.little);
+
+  const wbName = 'Workbook';
+  final e1Off = dirOff + 128;
+  final e1Bd = ByteData.sublistView(image, e1Off, e1Off + 128);
+  for (var i = 0; i < wbName.length; i++) {
+    e1Bd.setUint16(i * 2, wbName.codeUnitAt(i), Endian.little);
+  }
+  e1Bd.setUint16(0x40, (wbName.length + 1) * 2, Endian.little);
+  e1Bd.setUint8(0x42, 2); // Stream
+  e1Bd.setUint32(0x4C, 0xFFFFFFFF, Endian.little);
+  e1Bd.setUint32(0x50, 0xFFFFFFFF, Endian.little);
+  e1Bd.setUint32(0x54, 0xFFFFFFFF, Endian.little);
+  e1Bd.setUint32(0x74, 0, Endian.little); // startSector 0
+  e1Bd.setUint32(0x78, wbStream.length, Endian.little);
+
+  // FAT at fatSector
+  final fatOff = 512 + fatSector * sectorSize;
+  final fatBd = ByteData.sublistView(image, fatOff, fatOff + sectorSize);
+  for (var i = 0; i < 128; i++) {
+    int val = 0xFFFFFFFF;
+    if (i < wbSectors - 1) {
+      val = i + 1;
+    } else if (i == wbSectors - 1 || i == dirSector) {
+      val = 0xFFFFFFFE;
+    } else if (i == fatSector) {
+      val = 0xFFFFFFFD;
+    }
+    fatBd.setUint32(i * 4, val, Endian.little);
+  }
+  return image;
 }

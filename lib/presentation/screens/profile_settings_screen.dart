@@ -787,16 +787,20 @@ class _ProfileSettingsScreenState
           final mode = sheetRef.watch(themeModeProvider);
           final pal = sheetRef.watch(colorPaletteProvider);
           final customColors = sheetRef.watch(customThemeColorsProvider);
-          final activePrimary = customColors?.primary ?? pal.primary;
-          final activeAccent = customColors?.accent ?? pal.accent;
+          final rawPrimary = customColors?.primary ?? pal.primary;
+          final rawAccent = customColors?.accent ?? pal.accent;
           final isDarkPreview = mode == ThemeMode.dark ||
               (mode == ThemeMode.system &&
                   MediaQuery.platformBrightnessOf(ctx) == Brightness.dark);
+          final activePrimary =
+              isDarkPreview ? AppTheme.adaptForDark(rawPrimary) : rawPrimary;
+          final activeAccent =
+              isDarkPreview ? AppTheme.adaptForDark(rawAccent) : rawAccent;
           final previewCard = isDarkPreview
-              ? const Color(0xFF1E293B)
+              ? const Color(0xFF17212B)
               : Colors.white;
           final previewFg = isDarkPreview
-              ? const Color(0xFFF8FAFC)
+              ? const Color(0xFFF1F5F9)
               : const Color(0xFF0F172A);
 
           return StatefulBuilder(
@@ -843,8 +847,12 @@ class _ProfileSettingsScreenState
                         gradient: LinearGradient(
                           colors: isDarkPreview
                               ? [
-                                  const Color(0xFF0B1120),
-                                  const Color(0xFF172554).withValues(alpha: 0.45),
+                                  const Color(0xFF0E1621),
+                                  Color.lerp(
+                                    const Color(0xFF0E1621),
+                                    activePrimary,
+                                    0.18,
+                                  )!,
                                 ]
                               : [
                                   const Color(0xFFF0F7FF),
@@ -877,8 +885,9 @@ class _ProfileSettingsScreenState
                                   customColors != null
                                       ? 'Smart Excel • Custom Theme'
                                       : 'Smart Excel • ${pal.label}',
-                                  style: const TextStyle(
-                                    color: Colors.white,
+                                  style: TextStyle(
+                                    color:
+                                        AppTheme.contrastInkOn(activePrimary),
                                     fontWeight: FontWeight.w700,
                                     fontSize: 12,
                                   ),
@@ -907,7 +916,7 @@ class _ProfileSettingsScreenState
                                     ),
                                     decoration: BoxDecoration(
                                       color: isDarkPreview
-                                          ? const Color(0xFF1E293B)
+                                          ? const Color(0xFF17212B)
                                           : Colors.white,
                                       borderRadius: BorderRadius.circular(20),
                                       border: Border.all(
@@ -1042,10 +1051,12 @@ class _ProfileSettingsScreenState
                                         color: activePrimary,
                                         borderRadius: BorderRadius.circular(8),
                                       ),
-                                      child: const Text(
+                                      child: Text(
                                         'Quick Scan',
                                         style: TextStyle(
-                                          color: Colors.white,
+                                          color: AppTheme.contrastInkOn(
+                                            activePrimary,
+                                          ),
                                           fontSize: 10.5,
                                           fontWeight: FontWeight.w700,
                                         ),
@@ -2278,7 +2289,7 @@ class _TelegramDayNightSwitch extends StatelessWidget {
             borderRadius: BorderRadius.circular(20),
             gradient: LinearGradient(
               colors: isDark
-                  ? const [Color(0xFF1E293B), Color(0xFF334155)]
+                  ? const [Color(0xFF17212B), Color(0xFF22303F)]
                   : [
                       const Color(0xFFBAE6FD),
                       accentColor.withValues(alpha: 0.35),
@@ -2286,7 +2297,7 @@ class _TelegramDayNightSwitch extends StatelessWidget {
             ),
             border: Border.all(
               color: isDark
-                  ? const Color(0xFF60A5FA).withValues(alpha: 0.45)
+                  ? const Color(0xFF38BDF8).withValues(alpha: 0.45)
                   : accentColor.withValues(alpha: 0.4),
             ),
           ),
@@ -2299,7 +2310,7 @@ class _TelegramDayNightSwitch extends StatelessWidget {
               height: 22,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: isDark ? const Color(0xFF0F172A) : Colors.white,
+                color: isDark ? const Color(0xFF0E1621) : Colors.white,
               ),
               child: AnimatedSwitcher(
                 duration: const Duration(milliseconds: 260),
@@ -2340,9 +2351,9 @@ class _MiniModePhonePreview extends StatelessWidget {
   Widget _halfCard({
     required bool dark,
   }) {
-    final bg = dark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC);
-    final card = dark ? const Color(0xFF1E293B) : Colors.white;
-    final line = dark ? const Color(0xFF475569) : const Color(0xFFCBD5E1);
+    final bg = dark ? const Color(0xFF0E1621) : const Color(0xFFF8FAFC);
+    final card = dark ? const Color(0xFF17212B) : Colors.white;
+    final line = dark ? const Color(0xFF334155) : const Color(0xFFCBD5E1);
     return Container(
       color: bg,
       padding: const EdgeInsets.all(5),
@@ -2445,14 +2456,16 @@ class _SettingsIconBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final fg = isDark ? AppTheme.adaptForDark(color) : color;
     return Container(
       width: 34,
       height: 34,
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.14),
+        color: fg.withValues(alpha: isDark ? 0.18 : 0.14),
         borderRadius: BorderRadius.circular(10),
       ),
-      child: Icon(icon, size: 19, color: color),
+      child: Icon(icon, size: 19, color: fg),
     );
   }
 }

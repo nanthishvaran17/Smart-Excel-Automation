@@ -29,7 +29,8 @@ class SmartCard extends StatelessWidget {
         color: color ?? scheme.surface,
         borderRadius: BorderRadius.circular(AppTheme.cardRadius),
         border: Border.all(
-          color: borderColor ?? scheme.outlineVariant.withValues(alpha: 0.56),
+          color: borderColor ??
+              scheme.outlineVariant.withValues(alpha: isLight ? 0.56 : 0.78),
         ),
         boxShadow: isLight && color == null
             ? [

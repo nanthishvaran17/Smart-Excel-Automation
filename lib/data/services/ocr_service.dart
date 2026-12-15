@@ -175,27 +175,110 @@ class OcrService {
     }
   }
 
-  static ({int width, int height})? _readJpegDimensionsFast(Uint8List data) {
+  /// Reads JPEG SOF dimensions + EXIF orientation or PNG IHDR dimensions
+  /// directly from raw header bytes in microseconds without pixel decoding.
+  static ({int width, int height, int orientation, bool isJpeg})?
+      readImageHeaderFast(Uint8List data) {
+    // PNG: 8-byte signature + IHDR chunk (width at 16..19, height at 20..23)
+    if (data.length >= 24 &&
+        data[0] == 0x89 &&
+        data[1] == 0x50 &&
+        data[2] == 0x4E &&
+        data[3] == 0x47) {
+      final w = (data[16] << 24) | (data[17] << 16) | (data[18] << 8) | data[19];
+      final h = (data[20] << 24) | (data[21] << 16) | (data[22] << 8) | data[23];
+      if (w > 0 && h > 0) {
+        return (width: w, height: h, orientation: 1, isJpeg: false);
+      }
+      return null;
+    }
+
+    // JPEG: SOI (FF D8), optional APP1 EXIF Orientation (tag 0x0112), and SOF0..2
     if (data.length < 24 || data[0] != 0xFF || data[1] != 0xD8) return null;
+    var orientation = 1;
+    int? width;
+    int? height;
     var i = 2;
-    while (i + 9 < data.length) {
+    while (i + 4 < data.length) {
       if (data[i] != 0xFF) break;
       final marker = data[i + 1];
       if (marker == 0xD9 || marker == 0xDA) break;
-      if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
+      if (marker == 0x00 ||
+          marker == 0x01 ||
+          (marker >= 0xD0 && marker <= 0xD7)) {
         i += 2;
         continue;
       }
       final segLen = (data[i + 2] << 8) | data[i + 3];
       if (segLen < 2 || i + 2 + segLen > data.length) break;
-      if (marker == 0xC0 || marker == 0xC1 || marker == 0xC2) {
+
+      if (marker == 0xE1 && segLen >= 18) {
+        orientation = _parseExifOrientation(data, i + 4, i + 2 + segLen);
+      } else if ((marker == 0xC0 || marker == 0xC1 || marker == 0xC2) &&
+          i + 9 < data.length) {
         final h = (data[i + 5] << 8) | data[i + 6];
         final w = (data[i + 7] << 8) | data[i + 8];
-        if (w > 0 && h > 0) return (width: w, height: h);
+        if (w > 0 && h > 0) {
+          width = w;
+          height = h;
+          break;
+        }
       }
       i += 2 + segLen;
     }
-    return null;
+    if (width == null || height == null) return null;
+    return (
+      width: width,
+      height: height,
+      orientation: orientation,
+      isJpeg: true,
+    );
+  }
+
+  static int _parseExifOrientation(Uint8List data, int start, int end) {
+    if (start + 14 > end) return 1;
+    // Expect "Exif\0\0"
+    if (data[start] != 0x45 ||
+        data[start + 1] != 0x78 ||
+        data[start + 2] != 0x69 ||
+        data[start + 3] != 0x66 ||
+        data[start + 4] != 0x00 ||
+        data[start + 5] != 0x00) {
+      return 1;
+    }
+    final tiff = start + 6;
+    if (tiff + 8 > end) return 1;
+    final littleEndian = data[tiff] == 0x49 && data[tiff + 1] == 0x49;
+    final bigEndian = data[tiff] == 0x4D && data[tiff + 1] == 0x4D;
+    if (!littleEndian && !bigEndian) return 1;
+
+    int readU16(int o) => littleEndian
+        ? (data[o] | (data[o + 1] << 8))
+        : ((data[o] << 8) | data[o + 1]);
+    int readU32(int o) => littleEndian
+        ? (data[o] |
+            (data[o + 1] << 8) |
+            (data[o + 2] << 16) |
+            (data[o + 3] << 24))
+        : ((data[o] << 24) |
+            (data[o + 1] << 16) |
+            (data[o + 2] << 8) |
+            data[o + 3]);
+
+    final ifdOffset = readU32(tiff + 4);
+    final ifdStart = tiff + ifdOffset;
+    if (ifdStart + 2 > end) return 1;
+    final count = readU16(ifdStart);
+    for (var idx = 0; idx < count; idx++) {
+      final entry = ifdStart + 2 + idx * 12;
+      if (entry + 12 > end) break;
+      final tag = readU16(entry);
+      if (tag == 0x0112) {
+        final val = readU16(entry + 8);
+        return (val >= 1 && val <= 8) ? val : 1;
+      }
+    }
+    return 1;
   }
 
   static Future<({Uint8List bytes, int width, int height})>
@@ -203,10 +286,14 @@ class OcrService {
     Uint8List imageBytes, {
     bool isPreProcessed = false,
   }) async {
-    if (isPreProcessed) {
-      final dims = _readJpegDimensionsFast(imageBytes);
-      if (dims != null) {
-        return (bytes: imageBytes, width: dims.width, height: dims.height);
+    final hdr = readImageHeaderFast(imageBytes);
+    if (hdr != null) {
+      final minDim = math.min(hdr.width, hdr.height);
+      final maxDim = math.max(hdr.width, hdr.height);
+      final upright = hdr.orientation <= 1;
+      // Fast zero-decode pass for camera photos, screenshots, & pre-processed frames.
+      if (upright && (isPreProcessed || minDim >= 680 || maxDim >= 1100)) {
+        return (bytes: imageBytes, width: hdr.width, height: hdr.height);
       }
     }
     if (Platform.environment['FLUTTER_TEST'] == 'true') {
@@ -371,7 +458,7 @@ class OcrService {
         'ocr_${DateTime.now().microsecondsSinceEpoch}_${_tempSeq++}.jpg',
       ),
     );
-    await tempFile.writeAsBytes(prep.bytes, flush: true);
+    await tempFile.writeAsBytes(prep.bytes);
 
     final inputImage = InputImage.fromFilePath(tempFile.path);
 
@@ -522,9 +609,7 @@ class OcrService {
         positionedElements: positionedElements,
       );
     } finally {
-      if (await tempFile.exists()) {
-        await tempFile.delete();
-      }
+      tempFile.delete().then<void>((_) {}, onError: (_) {});
     }
   }
 
@@ -550,7 +635,7 @@ class OcrService {
         'tbl_ocr_${DateTime.now().microsecondsSinceEpoch}_${_tempSeq++}.jpg',
       ),
     );
-    await tempFile.writeAsBytes(prep.bytes, flush: true);
+    await tempFile.writeAsBytes(prep.bytes);
 
     final inputImage = InputImage.fromFilePath(tempFile.path);
 
@@ -594,9 +679,7 @@ class OcrService {
       }
       return elements;
     } finally {
-      if (await tempFile.exists()) {
-        await tempFile.delete();
-      }
+      tempFile.delete().then<void>((_) {}, onError: (_) {});
     }
   }
 

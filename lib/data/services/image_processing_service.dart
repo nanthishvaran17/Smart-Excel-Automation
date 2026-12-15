@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../domain/entities/scanning.dart';
 import 'auth_security_service.dart';
+import 'ocr_service.dart';
 
 class ImageQualityReport {
   final double sharpnessScore; // 0..1
@@ -68,6 +69,34 @@ class ImageProcessingService {
     bool autoDeskew = true,
     bool fastMode = false,
   }) async {
+    final isFullFrame = selectedArea.left <= 0.03 &&
+        selectedArea.top <= 0.03 &&
+        selectedArea.width >= 0.94 &&
+        selectedArea.height >= 0.94;
+    if (fastMode && isFullFrame) {
+      final hdr = OcrService.readImageHeaderFast(sourceBytes);
+      if (hdr != null &&
+          hdr.orientation <= 1 &&
+          math.max(hdr.width, hdr.height) <= 1920) {
+        return ProcessedScanImage(
+          enhancedBytes: sourceBytes,
+          croppedRegionBytes: sourceBytes,
+          ocrPaperBytes: null,
+          detectedDocumentBounds: const NormalizedRect(
+            left: 0.04,
+            top: 0.06,
+            width: 0.92,
+            height: 0.88,
+          ),
+          quality: const ImageQualityReport(
+            sharpnessScore: 0.82,
+            brightnessScore: 0.62,
+            skewAngleDegrees: 0.0,
+            wasAutoEnhanced: false,
+          ),
+        );
+      }
+    }
     if (Platform.environment['FLUTTER_TEST'] == 'true') {
       return _processInIsolate(
         sourceBytes: sourceBytes,
@@ -102,10 +131,13 @@ class ImageProcessingService {
     if (decodedRaw == null) {
       throw ArgumentError('Unable to decode captured image bytes.');
     }
-    final uprightRaw = img.bakeOrientation(decodedRaw);
+    final needsBake = decodedRaw.exif.imageIfd.hasOrientation &&
+        decodedRaw.exif.imageIfd.orientation != 1;
+    final uprightRaw =
+        needsBake ? img.bakeOrientation(decodedRaw) : decodedRaw;
 
     // Downscale oversized photos early to prevent 32-bit RAM spikes while keeping digits crisp
-    final maxDim = fastMode ? 1600 : 2000;
+    const maxDim = 1600;
     final decoded = (uprightRaw.width > maxDim || uprightRaw.height > maxDim)
         ? (uprightRaw.width >= uprightRaw.height
             ? img.copyResize(uprightRaw, width: maxDim)
@@ -113,39 +145,38 @@ class ImageProcessingService {
         : uprightRaw;
 
     if (fastMode) {
-      final working = autoFixLowLight
-          ? img.adjustColor(decoded, contrast: 1.06)
-          : decoded;
-      final cropped = (working.width < 4 || working.height < 4)
-          ? working
+      final cropped = (decoded.width < 4 || decoded.height < 4)
+          ? decoded
           : () {
-              final cropX = (selectedArea.left * working.width)
+              final cropX = (selectedArea.left * decoded.width)
                   .round()
-                  .clamp(0, working.width - 2);
-              final cropY = (selectedArea.top * working.height)
+                  .clamp(0, decoded.width - 2);
+              final cropY = (selectedArea.top * decoded.height)
                   .round()
-                  .clamp(0, working.height - 2);
-              final cropW = (selectedArea.width * working.width)
+                  .clamp(0, decoded.height - 2);
+              final cropW = (selectedArea.width * decoded.width)
                   .round()
-                  .clamp(2, working.width - cropX);
-              final cropH = (selectedArea.height * working.height)
+                  .clamp(2, decoded.width - cropX);
+              final cropH = (selectedArea.height * decoded.height)
                   .round()
-                  .clamp(2, working.height - cropY);
+                  .clamp(2, decoded.height - cropY);
               return img.copyCrop(
-                working,
+                decoded,
                 x: cropX,
                 y: cropY,
                 width: cropW,
                 height: cropH,
               );
             }();
-      final fastFullJpg = Uint8List.fromList(img.encodeJpg(working, quality: 88));
-      final fastCropJpg = (selectedArea.left <= 0.02 &&
-              selectedArea.top <= 0.02 &&
-              selectedArea.width >= 0.96 &&
-              selectedArea.height >= 0.96)
-          ? fastFullJpg
-          : Uint8List.fromList(img.encodeJpg(cropped, quality: 90));
+      final isFull = selectedArea.left <= 0.03 &&
+          selectedArea.top <= 0.03 &&
+          selectedArea.width >= 0.94 &&
+          selectedArea.height >= 0.94;
+      final fastCropJpg =
+          Uint8List.fromList(img.encodeJpg(cropped, quality: 84));
+      final fastFullJpg = isFull
+          ? fastCropJpg
+          : Uint8List.fromList(img.encodeJpg(decoded, quality: 82));
       return ProcessedScanImage(
         enhancedBytes: fastFullJpg,
         croppedRegionBytes: fastCropJpg,
@@ -236,10 +267,10 @@ class ImageProcessingService {
 
     final ocrNormalized = _normalizePaperForOcr(cropped);
 
-    final enhancedJpg = Uint8List.fromList(img.encodeJpg(working, quality: 92));
-    final croppedJpg = Uint8List.fromList(img.encodeJpg(cropped, quality: 95));
+    final enhancedJpg = Uint8List.fromList(img.encodeJpg(working, quality: 86));
+    final croppedJpg = Uint8List.fromList(img.encodeJpg(cropped, quality: 88));
     final ocrPaperJpg =
-        Uint8List.fromList(img.encodeJpg(ocrNormalized, quality: 97));
+        Uint8List.fromList(img.encodeJpg(ocrNormalized, quality: 90));
 
     return ProcessedScanImage(
       enhancedBytes: enhancedJpg,

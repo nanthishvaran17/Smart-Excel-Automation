@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
@@ -11,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../domain/entities/scanning.dart';
 import '../../domain/entities/templates.dart';
+import 'universal_spreadsheet_parser.dart';
 
 class ExcelWorkbookPreview {
   final String filePath;
@@ -314,7 +314,10 @@ class ExcelService {
 
   static String cleanDisplayTitle(String fileName) {
     final withoutExt = fileName.replaceAll(
-      RegExp(r'\.(xlsx|xlsm|csv|tsv|txt)$', caseSensitive: false),
+      RegExp(
+        r'\.(xlsx|xlsm|xltx|xltm|xlam|xls|ods|fods|csv|tsv|tab|txt|xml|html|htm)$',
+        caseSensitive: false,
+      ),
       '',
     );
     return withoutExt.replaceAll(RegExp(r'_\d{10,}$'), '').trim();
@@ -586,8 +589,10 @@ class ExcelService {
     }
   }
 
-  /// Persists a user-picked `.xlsx` or `.csv` workbook into the app's permanent
-  /// `excel_sheets` directory (converting `.csv` to `.xlsx`) and validates it.
+  /// Persists ANY uploaded spreadsheet (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xls`
+  /// binary BIFF8 or HTML/XML, `.ods`, `.fods`, `.csv`, `.tsv`, `.tab`, `.txt`,
+  /// `.xml`, `.html`, or extensionless spreadsheet payloads) into `excel_sheets`
+  /// as a clean normalized `.xlsx` workbook ready for instant editing.
   Future<String> persistUploadedWorkbook({
     String? sourcePath,
     Uint8List? bytes,
@@ -614,30 +619,35 @@ class ExcelService {
       throw const FormatException('The selected Excel file is empty.');
     }
 
-    if (data.length >= 4 &&
-        data[0] == 0xD0 &&
-        data[1] == 0xCF &&
-        data[2] == 0x11 &&
-        data[3] == 0xE0) {
-      throw const FormatException(
-        'Older .xls (Excel 97-2003) or password-protected files cannot be opened directly. '
-        'Please save/export as an unprotected .xlsx or .csv file and upload again.',
-      );
-    }
-
     final ext = p.extension(originalFileName).toLowerCase();
-    final isZipXlsx = data.length >= 2 && data[0] == 0x50 && data[1] == 0x4B;
-    final isExcelOpenXml = ext == '.xlsx' || ext == '.xlsm';
-    final isTabularText = ext == '.csv' || ext == '.tsv' || ext == '.txt';
-    final isMarkupOrLegacyExt =
-        ext == '.xls' || ext == '.html' || ext == '.htm' || ext == '.xml';
+    final isZip = UniversalSpreadsheetParser.isZipBytes(data);
+    final isOle2 = UniversalSpreadsheetParser.isOle2Binary(data);
+
+    const supportedExts = {
+      '.xlsx',
+      '.xlsm',
+      '.xltx',
+      '.xltm',
+      '.xlam',
+      '.xls',
+      '.ods',
+      '.fods',
+      '.csv',
+      '.tsv',
+      '.tab',
+      '.txt',
+      '.html',
+      '.htm',
+      '.xml',
+      '.json',
+    };
 
     if (ext.isNotEmpty &&
-        !isExcelOpenXml &&
-        !isTabularText &&
-        !isMarkupOrLegacyExt) {
+        !supportedExts.contains(ext) &&
+        !isZip &&
+        !isOle2) {
       throw FormatException(
-        'Unsupported file type "$ext". Please select an .xlsx, .csv, or .tsv file.',
+        'Unsupported file type "$ext". Please select an Excel (.xlsx/.xlsm/.xls/.ods), CSV, TSV, HTML, or XML file.',
       );
     }
 
@@ -653,68 +663,93 @@ class ExcelService {
     final safeBase = baseName.isEmpty ? 'Uploaded_Sheet' : baseName;
     final outPath = await _uniqueWorkbookPath(excelDir, safeBase);
 
-    if (!isZipXlsx) {
-      final rawText = utf8.decode(data, allowMalformed: true);
-      final markupTables = _tryParseMarkupTables(rawText);
-      if (markupTables.isNotEmpty) {
-        await _writeMultiSheetRowsToXlsx(markupTables, outPath);
-        return outPath;
+    // 1. Standard OOXML ZIP workbooks (.xlsx / .xlsm / .xltx): keep raw bytes
+    // only when `package:excel` cleanly decodes & reads every cell AND file
+    // is a true .xlsx/.xlsm; otherwise normalize via UniversalSpreadsheetParser.
+    if (isZip) {
+      final zipKind = UniversalSpreadsheetParser.detectZipKind(data);
+      if (zipKind == 'encrypted_ooxml') {
+        throw const FormatException(
+          'This Excel file is password-protected. Please remove the password and upload again.',
+        );
       }
-
-      final looksLikeDelimitedText = isTabularText ||
-          ext.isEmpty ||
-          (!isMarkupOrLegacyExt &&
-              !rawText.trimLeft().startsWith('<') &&
-              (rawText.contains(',') ||
-                  rawText.contains('\t') ||
-                  rawText.contains(';')));
-      if (looksLikeDelimitedText) {
-        final rows = _parseCsvRows(rawText);
-        if (rows.isEmpty) {
-          throw const FormatException(
-            'The selected CSV file has no readable rows.',
-          );
+      if (zipKind == 'docx' || zipKind == 'pptx') {
+        throw FormatException(
+          'This file is a ${zipKind.toUpperCase()} document, not an Excel spreadsheet.',
+        );
+      }
+      if (zipKind == 'xlsx' && (ext.isEmpty || ext == '.xlsx')) {
+        final decodedCleanly = (data.length > 32768 &&
+                Platform.environment['FLUTTER_TEST'] != 'true')
+            ? await Isolate.run(() => _hasReadableXlsxTables(data))
+            : _hasReadableXlsxTables(data);
+        if (decodedCleanly) {
+          await File(outPath).writeAsBytes(data, flush: true);
+          return outPath;
         }
-        await _writeMultiSheetRowsToXlsx({'Sheet1': rows}, outPath);
-        return outPath;
       }
 
-      if (ext == '.xls') {
+      // Rescue .xlsx with quirks (strict OOXML / richText / inlineStr / missing
+      // styles / openpyxl / Apple Numbers), plus .xlsm/.xltx/.xltm/.ods!
+      final parsed = (data.length > 32768 &&
+              Platform.environment['FLUTTER_TEST'] != 'true')
+          ? await Isolate.run(
+              () => UniversalSpreadsheetParser.parseBytes(
+                data,
+                fileName: originalFileName,
+              ),
+            )
+          : UniversalSpreadsheetParser.parseBytes(
+              data,
+              fileName: originalFileName,
+            );
+      if (parsed.isEmpty) {
         throw const FormatException(
-          'Older .xls (Excel 97-2003) binary files cannot be opened directly. '
-          'Please save/export as .xlsx or .csv and upload again.',
+          'This Excel workbook contains no readable worksheets.',
         );
       }
-      if (isMarkupOrLegacyExt) {
-        throw const FormatException(
-          'No readable table found in this file. Please export as .xlsx or .csv.',
-        );
-      }
+      await _writeMultiSheetRowsToXlsx(parsed, outPath);
+      return outPath;
     }
 
-    final hasTables = (data.length > 32768 &&
+    // 2. Binary .xls (OLE2 BIFF8), .fods, XML SpreadsheetML, HTML tables,
+    // CSV/TSV/TAB (UTF-8 / UTF-16LE/BE / Latin-1), and JSON tables.
+    final sheets = (data.length > 32768 &&
             Platform.environment['FLUTTER_TEST'] != 'true')
-        ? await Isolate.run(() => _hasReadableXlsxTables(data))
-        : _hasReadableXlsxTables(data);
-    if (!hasTables) {
+        ? await Isolate.run(
+            () => UniversalSpreadsheetParser.parseBytes(
+              data,
+              fileName: originalFileName,
+            ),
+          )
+        : UniversalSpreadsheetParser.parseBytes(
+            data,
+            fileName: originalFileName,
+          );
+    if (sheets.isEmpty) {
       throw const FormatException(
-        'This Excel workbook contains no readable worksheets.',
+        'No readable rows or tables were found in the selected spreadsheet.',
       );
     }
-
-    await File(outPath).writeAsBytes(data, flush: true);
+    await _writeMultiSheetRowsToXlsx(sheets, outPath);
     return outPath;
   }
 
   static bool _hasReadableXlsxTables(Uint8List data) {
     try {
       final workbook = Excel.decodeBytes(data);
-      return workbook.tables.isNotEmpty;
+      if (workbook.tables.isEmpty) return false;
+      final svc = ExcelService();
+      for (final table in workbook.tables.values) {
+        for (final row in table.rows) {
+          for (final cell in row) {
+            svc._cellToString(cell?.value);
+          }
+        }
+      }
+      return true;
     } catch (_) {
-      throw const FormatException(
-        'Could not read this .xlsx file. Make sure it is a valid, '
-        'non-password-protected Excel (.xlsx) workbook.',
-      );
+      return false;
     }
   }
 
@@ -749,22 +784,59 @@ class ExcelService {
     required String filePath,
     String? preferredSheet,
   }) {
-    final workbook = Excel.decodeBytes(bytes);
-    final sheets = workbook.tables.keys.toList();
+    List<String> sheets;
+    Map<String, List<List<String>>>? fallbackTables;
+    Excel? workbook;
+    try {
+      workbook = Excel.decodeBytes(bytes);
+      sheets = workbook.tables.keys.toList();
+      if (sheets.isEmpty) {
+        fallbackTables = UniversalSpreadsheetParser.parseBytes(
+          bytes,
+          fileName: filePath,
+        );
+        sheets = fallbackTables.keys.toList();
+      }
+    } catch (_) {
+      fallbackTables = UniversalSpreadsheetParser.parseBytes(
+        bytes,
+        fileName: filePath,
+      );
+      sheets = fallbackTables.keys.toList();
+    }
+
     String activeSheet;
     if (preferredSheet != null && sheets.contains(preferredSheet)) {
       activeSheet = preferredSheet;
     } else if (sheets.isNotEmpty) {
       activeSheet = sheets.firstWhere(
-        (name) => (workbook.tables[name]?.rows.isNotEmpty ?? false),
+        (name) {
+          if (fallbackTables != null) {
+            return fallbackTables[name]?.isNotEmpty ?? false;
+          }
+          return workbook?.tables[name]?.rows.isNotEmpty ?? false;
+        },
         orElse: () => sheets.first,
       );
     } else {
       activeSheet = 'Sheet1';
     }
 
-    final sheet = workbook.tables[activeSheet];
-    if (sheet == null || sheet.rows.isEmpty) {
+    List<List<String>> allRows;
+    if (fallbackTables != null) {
+      allRows = fallbackTables[activeSheet] ?? const [];
+    } else {
+      final sheet = workbook?.tables[activeSheet];
+      if (sheet == null || sheet.rows.isEmpty) {
+        allRows = const [];
+      } else {
+        allRows = sheet.rows
+            .map((row) => row.map((c) => _cellToString(c?.value)).toList())
+            .toList();
+      }
+    }
+
+    if (allRows.isEmpty) {
       return ExcelWorkbookPreview(
         filePath: filePath,
         fileName: p.basename(filePath),
@@ -775,10 +847,6 @@ class ExcelService {
         keyToRowIndex: const {},
       );
     }
-
-    final allRows = sheet.rows
-        .map((row) => row.map((c) => _cellToString(c?.value)).toList())
-        .toList();
     final headerRowIdx = _detectHeaderRowIndex(allRows);
     final rawHeaders = allRows[headerRowIdx];
     final maxColCount = allRows.fold<int>(
@@ -1520,35 +1588,6 @@ class ExcelService {
     return null;
   }
 
-  List<List<String>> _parseCsvRows(String csvContent) {
-    final cleaned = csvContent
-        .replaceFirst('\uFEFF', '')
-        .replaceAll('\r\n', '\n')
-        .replaceAll('\r', '\n');
-    if (cleaned.trim().isEmpty) return const [];
-
-    var rows = const CsvToListConverter(eol: '\n').convert(cleaned);
-    if (rows.isNotEmpty && rows.first.length == 1) {
-      final firstLine = cleaned.split('\n').first;
-      if (firstLine.contains(';')) {
-        rows = const CsvToListConverter(
-          eol: '\n',
-          fieldDelimiter: ';',
-        ).convert(cleaned);
-      } else if (firstLine.contains('\t')) {
-        rows = const CsvToListConverter(
-          eol: '\n',
-          fieldDelimiter: '\t',
-        ).convert(cleaned);
-      }
-    }
-
-    return rows
-        .map((r) => r.map((c) => c.toString().trim()).toList())
-        .where((r) => r.any((c) => c.isNotEmpty))
-        .toList();
-  }
-
   Future<void> _writeMultiSheetRowsToXlsx(
     Map<String, List<List<String>>> sheets,
     String outPath,
@@ -1557,20 +1596,29 @@ class ExcelService {
     final defaultSheet = workbook.getDefaultSheet();
     var firstRenamed = false;
     var index = 1;
+    final usedNames = <String>{};
     for (final entry in sheets.entries) {
       final rows = entry.value;
-      if (rows.isEmpty) continue;
-      final safeName = _sanitizeSheetTabName(
+      if (rows.isEmpty && sheets.values.any((r) => r.isNotEmpty)) continue;
+      var safeName = _sanitizeSheetTabName(
         entry.key.isEmpty ? 'Sheet$index' : entry.key,
       );
+      while (usedNames.contains(safeName)) {
+        safeName = _sanitizeSheetTabName('${safeName}_$index');
+      }
+      usedNames.add(safeName);
       index++;
       if (!firstRenamed && defaultSheet != null && defaultSheet != safeName) {
         workbook.rename(defaultSheet, safeName);
       }
       firstRenamed = true;
       final sheet = workbook[safeName];
-      for (final row in rows) {
-        sheet.appendRow(row.map((cell) => TextCellValue(cell)).toList());
+      if (rows.isEmpty) {
+        sheet.appendRow([TextCellValue('')]);
+      } else {
+        for (final row in rows) {
+          sheet.appendRow(row.map((cell) => TextCellValue(cell)).toList());
+        }
       }
       _applyProfessionalSheetStyle(sheet);
     }
@@ -1581,128 +1629,6 @@ class ExcelService {
       );
     }
     await File(outPath).writeAsBytes(outBytes, flush: true);
-  }
-
-  static Map<String, List<List<String>>> _tryParseMarkupTables(String raw) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return const {};
-    final lower = trimmed.toLowerCase();
-
-    // 1. Excel 2003 SpreadsheetML XML (<Workbook ...><Worksheet ss:Name="...">)
-    if (lower.contains('<worksheet') &&
-        (lower.contains('<row') || lower.contains('urn:schemas-microsoft-com'))) {
-      final sheets = <String, List<List<String>>>{};
-      final wsRegex = RegExp(
-        r'<(?:\w+:)?Worksheet\b([^>]*)>([\s\S]*?)</(?:\w+:)?Worksheet>',
-        caseSensitive: false,
-      );
-      final nameAttr = RegExp(
-        r'(?:\w+:)?Name="([^"]+)"',
-        caseSensitive: false,
-      );
-      final rowRegex = RegExp(
-        r'<(?:\w+:)?Row\b[^>]*>([\s\S]*?)</(?:\w+:)?Row>',
-        caseSensitive: false,
-      );
-      final cellRegex = RegExp(
-        r'<(?:\w+:)?Cell\b([^>]*)>([\s\S]*?)</(?:\w+:)?Cell>',
-        caseSensitive: false,
-      );
-      final idxAttr = RegExp(r'(?:\w+:)?Index="(\d+)"', caseSensitive: false);
-      final dataRegex = RegExp(
-        r'<(?:\w+:)?Data\b[^>]*>([\s\S]*?)</(?:\w+:)?Data>',
-        caseSensitive: false,
-      );
-
-      var wsCounter = 1;
-      for (final wsMatch in wsRegex.allMatches(trimmed)) {
-        final rawName =
-            nameAttr.firstMatch(wsMatch.group(1) ?? '')?.group(1) ??
-                'Sheet$wsCounter';
-        wsCounter++;
-        final wsBody = wsMatch.group(2) ?? '';
-        final rows = <List<String>>[];
-        for (final rowMatch in rowRegex.allMatches(wsBody)) {
-          final rowBody = rowMatch.group(1) ?? '';
-          final row = <String>[];
-          for (final cellMatch in cellRegex.allMatches(rowBody)) {
-            final idxStr = idxAttr.firstMatch(cellMatch.group(1) ?? '')?.group(1);
-            if (idxStr != null) {
-              final targetIdx = (int.tryParse(idxStr) ?? 1) - 1;
-              while (row.length < targetIdx) {
-                row.add('');
-              }
-            }
-            final dataMatch = dataRegex.firstMatch(cellMatch.group(2) ?? '');
-            final value = _decodeXmlHtmlEntities(
-              (dataMatch?.group(1) ?? cellMatch.group(2) ?? '')
-                  .replaceAll(RegExp(r'<[^>]*>'), ''),
-            ).trim();
-            row.add(value);
-          }
-          if (row.any((c) => c.isNotEmpty)) {
-            rows.add(row);
-          }
-        }
-        if (rows.isNotEmpty) {
-          sheets[rawName] = rows;
-        }
-      }
-      if (sheets.isNotEmpty) return sheets;
-    }
-
-    // 2. HTML <table> export (common from college/ERP/bank portals saved as .xls/.xlsx)
-    if (lower.contains('<tr') &&
-        (lower.contains('<td') || lower.contains('<th'))) {
-      final rows = <List<String>>[];
-      final trRegex = RegExp(
-        r'<tr\b[^>]*>([\s\S]*?)</tr>',
-        caseSensitive: false,
-      );
-      final cellRegex = RegExp(
-        r'<t[hd]\b[^>]*>([\s\S]*?)</t[hd]>',
-        caseSensitive: false,
-      );
-      for (final tr in trRegex.allMatches(trimmed)) {
-        final body = tr.group(1) ?? '';
-        final row = <String>[];
-        for (final cell in cellRegex.allMatches(body)) {
-          final text = _decodeXmlHtmlEntities(
-            (cell.group(1) ?? '')
-                .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), ' ')
-                .replaceAll(RegExp(r'<[^>]*>'), ''),
-          ).replaceAll(RegExp(r'\s+'), ' ').trim();
-          row.add(text);
-        }
-        if (row.any((c) => c.isNotEmpty)) {
-          rows.add(row);
-        }
-      }
-      if (rows.isNotEmpty) return {'Sheet1': rows};
-    }
-    return const {};
-  }
-
-  static String _decodeXmlHtmlEntities(String input) {
-    var out = input
-        .replaceAll('&nbsp;', ' ')
-        .replaceAll('&amp;', '&')
-        .replaceAll('&lt;', '<')
-        .replaceAll('&gt;', '>')
-        .replaceAll('&quot;', '"')
-        .replaceAll('&apos;', "'")
-        .replaceAll('&#39;', "'");
-    out = out.replaceAllMapped(
-      RegExp(r'&#(\d+);'),
-      (m) => String.fromCharCode(int.tryParse(m.group(1) ?? '') ?? 32),
-    );
-    out = out.replaceAllMapped(
-      RegExp(r'&#x([0-9a-fA-F]+);'),
-      (m) => String.fromCharCode(
-        int.tryParse(m.group(1) ?? '', radix: 16) ?? 32,
-      ),
-    );
-    return out;
   }
 
   static String _sanitizeSheetTabName(String name) {

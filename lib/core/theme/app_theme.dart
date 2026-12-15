@@ -130,29 +130,66 @@ class AppTheme {
     return _buildTheme(scheme, const Color(0xFFF3F6FA), Brightness.light);
   }
 
+  /// Adapts any palette color cleanly for dark surfaces by preserving saturation
+  /// and ensuring sufficient luminance on `#17212B` cards without washing out.
+  static Color adaptForDark(Color color) {
+    var hsl = HSLColor.fromColor(color);
+    hsl = hsl
+        .withLightness(hsl.lightness.clamp(0.54, 0.68))
+        .withSaturation((hsl.saturation * 1.04).clamp(0.0, 1.0));
+    var out = hsl.toColor();
+    var step = 0;
+    while (out.computeLuminance() < 0.20 && step < 5) {
+      step++;
+      hsl = hsl.withLightness((hsl.lightness + 0.06).clamp(0.0, 0.78));
+      out = hsl.toColor();
+    }
+    return out;
+  }
+
+  static Color contrastInkOn(Color background) {
+    return ThemeData.estimateBrightnessForColor(background) == Brightness.dark
+        ? Colors.white
+        : const Color(0xFF0B1120);
+  }
+
   static ThemeData dark({
     AppColorPalette palette = AppColorPalette.royalBlue,
     CustomThemeColors? customColors,
   }) {
     final basePrimary = customColors?.primary ?? palette.primary;
     final baseAccent = customColors?.accent ?? palette.accent;
-    final lightenedPrimary =
-        Color.lerp(basePrimary, Colors.white, 0.35) ?? basePrimary;
-    final lightenedAccent =
-        Color.lerp(baseAccent, Colors.white, 0.25) ?? baseAccent;
+    final darkPrimary = adaptForDark(basePrimary);
+    final darkAccent = adaptForDark(baseAccent);
+
+    const bg = Color(0xFF0E1621); // Telegram Midnight Slate
+    const cardSurface = Color(0xFF17212B);
+    final primaryContainer = Color.lerp(cardSurface, darkPrimary, 0.24)!;
+    final secondaryContainer = Color.lerp(cardSurface, darkAccent, 0.22)!;
+
     final scheme = ColorScheme.dark(
-      primary: lightenedPrimary,
-      onPrimary: const Color(0xFF0B1120),
-      secondary: lightenedAccent,
-      onSecondary: const Color(0xFF06281E),
+      primary: darkPrimary,
+      onPrimary: contrastInkOn(darkPrimary),
+      primaryContainer: primaryContainer,
+      onPrimaryContainer: Color.lerp(darkPrimary, Colors.white, 0.72)!,
+      secondary: darkAccent,
+      onSecondary: contrastInkOn(darkAccent),
+      secondaryContainer: secondaryContainer,
+      onSecondaryContainer: Color.lerp(darkAccent, Colors.white, 0.72)!,
       error: const Color(0xFFF87171),
       onError: const Color(0xFF2D0A0A),
-      surface: const Color(0xFF1E293B),
-      onSurface: const Color(0xFFF8FAFC),
-      surfaceContainerHighest: const Color(0xFF334155),
-      outlineVariant: const Color(0xFF334155),
+      surface: cardSurface,
+      onSurface: const Color(0xFFF1F5F9),
+      onSurfaceVariant: const Color(0xFF94A3B8),
+      surfaceContainerLowest: const Color(0xFF0B121B),
+      surfaceContainerLow: const Color(0xFF141D28),
+      surfaceContainer: const Color(0xFF1B2632),
+      surfaceContainerHigh: const Color(0xFF22303F),
+      surfaceContainerHighest: const Color(0xFF2A3A4B),
+      outline: const Color(0xFF475569),
+      outlineVariant: const Color(0xFF2C3E50),
     );
-    return _buildTheme(scheme, const Color(0xFF0F172A), Brightness.dark);
+    return _buildTheme(scheme, bg, Brightness.dark);
   }
 
   static ThemeData _buildTheme(
@@ -267,7 +304,9 @@ class AppTheme {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: scheme.surfaceContainerHighest.withValues(alpha: 0.36),
+        fillColor: brightness == Brightness.dark
+            ? scheme.surfaceContainerHigh.withValues(alpha: 0.68)
+            : scheme.surfaceContainerHighest.withValues(alpha: 0.36),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: s16,
           vertical: 13,
@@ -327,19 +366,35 @@ class AppTheme {
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
+        backgroundColor: brightness == Brightness.dark
+            ? scheme.surfaceContainerHigh
+            : const Color(0xFF1E293B),
+        contentTextStyle: TextStyle(
+          color: scheme.onSurface == const Color(0xFF0F172A)
+              ? Colors.white
+              : scheme.onSurface,
+          fontSize: 13.5,
+          fontWeight: FontWeight.w500,
+        ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),
         ),
       ),
       chipTheme: ChipThemeData(
+        backgroundColor: brightness == Brightness.dark
+            ? scheme.surfaceContainer
+            : null,
+        selectedColor: scheme.primaryContainer,
         side: BorderSide(
-          color: scheme.outlineVariant.withValues(alpha: 0.58),
+          color: scheme.outlineVariant.withValues(alpha: 0.65),
         ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
         ),
       ),
       dialogTheme: DialogThemeData(
+        backgroundColor: scheme.surface,
+        surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(24),
         ),

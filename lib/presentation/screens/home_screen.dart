@@ -786,16 +786,26 @@ class _PrimaryActionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final bg = filled
-        ? color
+        ? (isDark ? AppTheme.adaptForDark(color) : color)
         : scheme.surface;
     final border = filled
-        ? color
-        : color.withValues(alpha: 0.35);
-    final fg = filled ? Colors.white : scheme.onSurface;
+        ? bg
+        : (isDark
+            ? scheme.outlineVariant.withValues(alpha: 0.85)
+            : color.withValues(alpha: 0.35));
+    final fg = filled ? AppTheme.contrastInkOn(bg) : scheme.onSurface;
     final subFg = filled
-        ? Colors.white.withValues(alpha: 0.88)
-        : scheme.onSurface.withValues(alpha: 0.65);
+        ? fg.withValues(alpha: 0.84)
+        : scheme.onSurfaceVariant;
+    final tileIconBg = filled
+        ? fg.withValues(alpha: 0.18)
+        : (isDark
+            ? AppTheme.adaptForDark(color).withValues(alpha: 0.16)
+            : color.withValues(alpha: 0.12));
+    final tileIconFg =
+        filled ? fg : (isDark ? AppTheme.adaptForDark(color) : color);
 
     return Container(
       decoration: BoxDecoration(
@@ -805,7 +815,7 @@ class _PrimaryActionTile extends StatelessWidget {
         boxShadow: filled
             ? [
                 BoxShadow(
-                  color: color.withValues(alpha: 0.22),
+                  color: bg.withValues(alpha: isDark ? 0.14 : 0.22),
                   blurRadius: 14,
                   offset: const Offset(0, 6),
                 ),
@@ -828,14 +838,12 @@ class _PrimaryActionTile extends StatelessWidget {
                   width: 40,
                   height: 40,
                   decoration: BoxDecoration(
-                    color: filled
-                        ? Colors.white.withValues(alpha: 0.20)
-                        : color.withValues(alpha: 0.12),
+                    color: tileIconBg,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Icon(
                     icon,
-                    color: filled ? Colors.white : color,
+                    color: tileIconFg,
                     size: 22,
                   ),
                 ),

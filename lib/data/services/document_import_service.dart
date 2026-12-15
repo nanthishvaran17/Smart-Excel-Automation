@@ -15,6 +15,7 @@ import '../../domain/entities/scanning.dart';
 import 'ai_vision_ocr_service.dart';
 import 'ocr_service.dart';
 import 'table_detector_service.dart';
+import 'universal_spreadsheet_parser.dart';
 
 /// Result of inspecting or extracting an uploaded file of any supported format
 /// (`Excel`, `CSV`, `PDF`, `PPTX`/`PPT`, `DOCX`, `TXT`, `JSON`, `HTML`, `JPG`/`PNG`).
@@ -51,8 +52,14 @@ class DocumentImportService {
   static const Set<String> nativeSpreadsheetExtensions = {
     '.xlsx',
     '.xlsm',
+    '.xltx',
+    '.xltm',
+    '.xlam',
+    '.ods',
+    '.fods',
     '.csv',
     '.tsv',
+    '.tab',
   };
 
   static const Set<String> imageExtensions = {
@@ -70,7 +77,13 @@ class DocumentImportService {
     '.xlsm',
     '.csv',
     '.tsv',
+    '.tab',
     '.xls',
+    '.ods',
+    '.fods',
+    '.xltx',
+    '.xltm',
+    '.xlam',
     '.pdf',
     '.pptx',
     '.ppt',
@@ -94,11 +107,25 @@ class DocumentImportService {
   static bool isNativeSpreadsheet(String fileName, {Uint8List? bytes}) {
     final ext = p.extension(fileName).toLowerCase();
     if (nativeSpreadsheetExtensions.contains(ext)) {
-      if (ext == '.xlsx' && bytes != null && bytes.isNotEmpty) {
-        return _detectZipOOxmlKind(bytes) != 'pptx' &&
-            _detectZipOOxmlKind(bytes) != 'docx';
+      if ((ext == '.xlsx' || ext == '.ods') &&
+          bytes != null &&
+          bytes.isNotEmpty &&
+          UniversalSpreadsheetParser.isZipBytes(bytes)) {
+        final kind = UniversalSpreadsheetParser.detectZipKind(bytes);
+        return kind != 'pptx' && kind != 'docx';
       }
       return true;
+    }
+    if (bytes != null && bytes.isNotEmpty) {
+      if (ext.isEmpty && UniversalSpreadsheetParser.isZipBytes(bytes)) {
+        final kind = UniversalSpreadsheetParser.detectZipKind(bytes);
+        return kind == 'xlsx' || kind == 'ods' || kind == 'encrypted_ooxml';
+      }
+      if (ext == '.xls' &&
+          (UniversalSpreadsheetParser.isOle2Binary(bytes) ||
+              UniversalSpreadsheetParser.isZipBytes(bytes))) {
+        return true;
+      }
     }
     return false;
   }
@@ -201,9 +228,21 @@ class DocumentImportService {
           summaryLabel: 'XLS • ${grid.cells.length} rows × ${grid.colCount} cols',
         );
       }
+      final parsedSheets = UniversalSpreadsheetParser.parseBytes(
+        data,
+        fileName: originalFileName,
+      );
+      if (parsedSheets.isNotEmpty) {
+        return DocumentImportExtraction(
+          sourceFileName: originalFileName,
+          suggestedSheetTitle: suggestedTitle,
+          formatLabel: 'XLS',
+          isDirectWorkbook: true,
+          summaryLabel: 'XLS • ${parsedSheets.length} sheet(s) ready',
+        );
+      }
       throw const FormatException(
-        'Legacy binary .xls (Excel 97-2003) cannot be parsed directly unless HTML/XML formatted. '
-        'Save/export it as .xlsx or .csv and upload again.',
+        'No readable worksheets found inside this .xls file.',
       );
     }
 

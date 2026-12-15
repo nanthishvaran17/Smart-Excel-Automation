@@ -136,4 +136,53 @@ void main() {
     expect(receiptGrid.cells.length, 2);
     expect(receiptGrid.cells.first[1], 'Rice 5kg');
   });
+
+  test('Fast scan header reader & zero-decode fastMode bypass avoid redundant image re-encodes', () async {
+    // JPEG header inspection
+    final jpgCanvas = img.Image(width: 1280, height: 720);
+    final jpgBytes = Uint8List.fromList(img.encodeJpg(jpgCanvas, quality: 75));
+    final jpgHdr = OcrService.readImageHeaderFast(jpgBytes);
+    expect(jpgHdr, isNotNull);
+    expect(jpgHdr!.isJpeg, isTrue);
+    expect(jpgHdr.width, 1280);
+    expect(jpgHdr.height, 720);
+    expect(jpgHdr.orientation, 1);
+
+    // PNG header inspection
+    final pngCanvas = img.Image(width: 800, height: 1000);
+    final pngBytes = Uint8List.fromList(img.encodePng(pngCanvas));
+    final pngHdr = OcrService.readImageHeaderFast(pngBytes);
+    expect(pngHdr, isNotNull);
+    expect(pngHdr!.isJpeg, isFalse);
+    expect(pngHdr.width, 800);
+    expect(pngHdr.height, 1000);
+
+    // Zero-decode fastMode returns exact source bytes when full-frame upright
+    final service = ImageProcessingService(AuthSecurityService());
+    final fast = await service.processForOcr(
+      sourceBytes: jpgBytes,
+      selectedArea: const NormalizedRect(left: 0.0, top: 0.0, width: 1.0, height: 1.0),
+      fastMode: true,
+    );
+    expect(identical(fast.croppedRegionBytes, jpgBytes), isTrue);
+    expect(fast.ocrPaperBytes, isNull);
+    expect(fast.quality.wasAutoEnhanced, isFalse);
+
+    // Parallel divider detection helper detects drawn bordered grid
+    final gridImg = img.Image(width: 320, height: 240);
+    img.fill(gridImg, color: img.ColorRgb8(255, 255, 255));
+    for (final y in [20, 80, 140, 200]) {
+      img.drawLine(gridImg, x1: 20, y1: y, x2: 300, y2: y, color: img.ColorRgb8(0, 0, 0), thickness: 3);
+    }
+    for (final x in [20, 120, 220, 300]) {
+      img.drawLine(gridImg, x1: x, y1: 20, x2: x, y2: 200, color: img.ColorRgb8(0, 0, 0), thickness: 3);
+    }
+    final divs = await TableDetectorService().detectRawDividers(
+      Uint8List.fromList(img.encodePng(gridImg)),
+    );
+    expect(divs.$3, isTrue);
+    expect(divs.$4, isTrue);
+    expect(divs.$1.length, greaterThanOrEqualTo(3));
+    expect(divs.$2.length, greaterThanOrEqualTo(3));
+  });
 }

@@ -141,8 +141,17 @@ class AiVisionOcrService {
     await _security.saveAiQuotaJson(jsonEncode(updated.toJson()));
   }
 
-  /// Compresses image cleanly inside a background isolate so UI stays 60fps.
+  /// Compresses image cleanly inside a background isolate only when oversized or rotated.
   static Uint8List _prepareImagePayloadSync(Uint8List sourceBytes) {
+    final hdr = OcrService.readImageHeaderFast(sourceBytes);
+    if (hdr != null &&
+        hdr.isJpeg &&
+        hdr.orientation <= 1 &&
+        hdr.width <= 1600 &&
+        hdr.height <= 1600 &&
+        sourceBytes.length <= 900 * 1024) {
+      return sourceBytes;
+    }
     try {
       final decoded = img.decodeImage(sourceBytes);
       if (decoded == null) return sourceBytes;
@@ -150,13 +159,13 @@ class AiVisionOcrService {
               decoded.exif.imageIfd.orientation != 1
           ? img.bakeOrientation(decoded)
           : decoded;
-      const maxDim = 1800;
+      const maxDim = 1600;
       final resized = (upright.width > maxDim || upright.height > maxDim)
           ? (upright.width >= upright.height
               ? img.copyResize(upright, width: maxDim)
               : img.copyResize(upright, height: maxDim))
           : upright;
-      return Uint8List.fromList(img.encodeJpg(resized, quality: 92));
+      return Uint8List.fromList(img.encodeJpg(resized, quality: 84));
     } catch (_) {
       return sourceBytes;
     }
@@ -307,7 +316,7 @@ Return ONLY valid JSON with this exact schema:
     );
 
     final client = _httpClientFactory()
-      ..connectionTimeout = const Duration(seconds: 15);
+      ..connectionTimeout = const Duration(seconds: 6);
     try {
       final req = await client.postUrl(uri);
       req.headers.contentType = ContentType.json;
@@ -333,8 +342,8 @@ Return ONLY valid JSON with this exact schema:
           },
         }),
       );
-      final res = await req.close().timeout(const Duration(seconds: 35));
-      final body = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 25));
+      final res = await req.close().timeout(const Duration(seconds: 18));
+      final body = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 15));
       if (res.statusCode == 400 || res.statusCode == 401 || res.statusCode == 403) {
         throw const AiVisionException(
           'Gemini API key was rejected. Check your API key in Settings.',
@@ -371,7 +380,7 @@ Return ONLY valid JSON with this exact schema:
     String? hintContext,
   }) async {
     final client = _httpClientFactory()
-      ..connectionTimeout = const Duration(seconds: 15);
+      ..connectionTimeout = const Duration(seconds: 6);
     try {
       final req = await client.postUrl(
         proxyUri.replace(path: '${proxyUri.path.replaceAll(RegExp(r'/+$'), '')}/v1/vision-ocr'),
@@ -384,8 +393,8 @@ Return ONLY valid JSON with this exact schema:
           'hintContext': hintContext ?? '',
         }),
       );
-      final res = await req.close().timeout(const Duration(seconds: 35));
-      final body = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 25));
+      final res = await req.close().timeout(const Duration(seconds: 18));
+      final body = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 15));
       if (res.statusCode == 429) {
         throw const AiVisionException(
           'Managed Cloud AI rate limit reached. Add your own key or retry shortly.',
@@ -502,7 +511,7 @@ Return ONLY valid JSON with this exact schema:
   }) async {
     final uri = Uri.parse('https://api.openai.com/v1/chat/completions');
     final client = _httpClientFactory()
-      ..connectionTimeout = const Duration(seconds: 15);
+      ..connectionTimeout = const Duration(seconds: 6);
     try {
       final req = await client.postUrl(uri);
       req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $apiKey');

@@ -68,6 +68,13 @@ class TableDetectorService {
     );
   }
 
+  /// Runs line divider detection on a background isolate so callers can
+  /// overlap it with native ML Kit OCR via `Future.wait`.
+  Future<(List<double>, List<double>, bool, bool)> detectRawDividers(
+    Uint8List imageBytes,
+  ) =>
+      Isolate.run(() => _detectDividersInIsolate(imageBytes));
+
   /// Detects table lines AND maps recognized OCR elements into rows & columns.
   /// Works for both bordered tables and borderless printed/handwritten lists.
   Future<DetectedTableGrid> detectTableGridWithOcr(
@@ -75,7 +82,7 @@ class TableDetectorService {
     required List<OcrPositionedElement> ocrElements,
   }) async {
     final (rowDivs, colDivs, hasRowLines, hasColLines) =
-        await Isolate.run(() => _detectDividersInIsolate(imageBytes));
+        await detectRawDividers(imageBytes);
 
     return buildGridFromOcrElements(
       rowDividers: rowDivs,
@@ -286,17 +293,24 @@ class TableDetectorService {
       );
     }
 
-    // Downscale before scanning dark border ratios (~40x faster on 1600-2400px frames)
-    const gridMaxDim = 560;
-    final scaled = (decoded.width > gridMaxDim || decoded.height > gridMaxDim)
-        ? (decoded.width >= decoded.height
-            ? img.copyResize(decoded, width: gridMaxDim)
-            : img.copyResize(decoded, height: gridMaxDim))
-        : decoded;
+    // Sample on a compact 480px virtual grid directly from decoded pixels
+    // without allocating extra resized or grayscale image buffers.
+    const gridMaxDim = 480;
+    final srcW = decoded.width;
+    final srcH = decoded.height;
+    final w = srcW > gridMaxDim || srcH > gridMaxDim
+        ? (srcW >= srcH ? gridMaxDim : math.max(1, (srcW * gridMaxDim) ~/ srcH))
+        : srcW;
+    final h = srcW > gridMaxDim || srcH > gridMaxDim
+        ? (srcH >= srcW ? gridMaxDim : math.max(1, (srcH * gridMaxDim) ~/ srcW))
+        : srcH;
 
-    final gray = img.grayscale(scaled);
-    final w = gray.width;
-    final h = gray.height;
+    int lumaAt(int vx, int vy) {
+      final sx = ((vx * srcW) ~/ w).clamp(0, srcW - 1);
+      final sy = ((vy * srcH) ~/ h).clamp(0, srcH - 1);
+      final px = decoded.getPixel(sx, sy);
+      return (px.r.toInt() * 3 + px.g.toInt() * 6 + px.b.toInt()) ~/ 10;
+    }
 
     var lumaSum = 0;
     var sampleCount = 0;
@@ -304,7 +318,7 @@ class TableDetectorService {
     final stepY = math.max(1, h ~/ 36);
     for (var y = 0; y < h; y += stepY) {
       for (var x = 0; x < w; x += stepX) {
-        lumaSum += gray.getPixel(x, y).r.toInt();
+        lumaSum += lumaAt(x, y);
         sampleCount++;
       }
     }
@@ -322,7 +336,7 @@ class TableDetectorService {
     for (var y = 0; y < h; y++) {
       var hits = 0;
       for (var x = 0; x < w; x += colStep) {
-        final v = gray.getPixel(x, y).r;
+        final v = lumaAt(x, y);
         if (isDarkCanvas ? v > lightCutoff : v < darkCutoff) hits++;
       }
       rowLineRatio[y] = hits / colSamples;
@@ -333,7 +347,7 @@ class TableDetectorService {
     for (var x = 0; x < w; x++) {
       var hits = 0;
       for (var y = 0; y < h; y += rowStep) {
-        final v = gray.getPixel(x, y).r;
+        final v = lumaAt(x, y);
         if (isDarkCanvas ? v > lightCutoff : v < darkCutoff) hits++;
       }
       colLineRatio[x] = hits / rowSamples;

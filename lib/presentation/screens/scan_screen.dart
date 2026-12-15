@@ -188,6 +188,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         enableAudio: false,
       );
       await controller.initialize();
+      unawaited(controller.setFocusMode(FocusMode.auto).catchError((_) {}));
       final maxZoom = await controller.getMaxZoomLevel().catchError((_) => 1.0);
       if (!mounted) {
         await controller.dispose();
@@ -259,7 +260,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
 
   void _startAutoCaptureTimer() {
     _autoCaptureTimer?.cancel();
-    _autoCaptureTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+    _autoCaptureTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) {
       if (!_isProcessing && !_isOverlayOpen && mounted && _cameraReady) {
         _captureAndProcess(fromAutoCapture: true);
       }
@@ -391,14 +392,16 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         return processedCache!;
       }
 
-      // Skip eager image decode/re-encode on Gallery uploads in Table/Form mode;
-      // ML Kit runs directly on gallery bytes and only invokes CV enhancement if Pass 1 is weak.
-      final useLazyUpload = fromUploadedImage && mode != ScanMode.singleValue;
-      var processed = useLazyUpload
+      // Skip eager Dart JPEG decode/re-encode whenever the selected box covers the full frame;
+      // ML Kit + ImageProcessing fastMode bypass both read dimensions straight from headers in <0.1ms.
+      final isFullFrameArea = effectiveSelectedArea.left <= 0.03 &&
+          effectiveSelectedArea.top <= 0.03 &&
+          effectiveSelectedArea.width >= 0.94 &&
+          effectiveSelectedArea.height >= 0.94;
+      final useLazyFast = fromUploadedImage || isFullFrameArea;
+      var processed = useLazyFast
           ? null
-          : await ensureProcessed(
-              fastMode: fromUploadedImage || mode != ScanMode.singleValue,
-            );
+          : await ensureProcessed(fastMode: true);
       final numbersOnlyMode =
           _numbersOnlyMode || session.valueType == ColumnValueType.number;
 
@@ -407,77 +410,67 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         if (isSample) {
           finalGrid = TableDetectorService.defaultSampleGrid();
         } else {
-          DetectedTableGrid? aiGrid;
-          if (settings.useAiVisionOcr) {
-            final aiSvc = ref.read(aiVisionOcrServiceProvider);
-            if (await aiSvc.hasConfiguredApiKey()) {
-              try {
-                final aiBytes = fromUploadedImage
-                    ? rawBytes
-                    : (processed ?? await ensureProcessed(fastMode: true))
-                        .croppedRegionBytes;
-                aiGrid = await aiSvc.extractStructuredTableWithAi(
-                  imageBytes: aiBytes,
-                  hintContext: ws.excelPreview?.headers.join(', '),
-                );
-              } catch (_) {
-                aiGrid = null;
-              }
-            }
+          final ocrSvc = ref.read(ocrServiceProvider);
+          final detector = ref.read(tableDetectorServiceProvider);
+          final croppedOrRaw = useLazyFast
+              ? rawBytes
+              : (processed ?? await ensureProcessed(fastMode: true))
+                  .croppedRegionBytes;
+
+          // Local-first parallel Pass 1: native ML Kit + divider scan overlap concurrently.
+          var grid1 = await _extractLocalTableFast(
+            croppedOrRaw,
+            ocrSvc: ocrSvc,
+            detector: detector,
+            preProcessed: !useLazyFast,
+          );
+          if (grid1 == null && croppedOrRaw != rawBytes) {
+            grid1 = await _extractLocalTableFast(
+              rawBytes,
+              ocrSvc: ocrSvc,
+              detector: detector,
+            );
           }
 
-          if (aiGrid != null &&
-              aiGrid.cells.any((r) => r.any((c) => c.trim().isNotEmpty))) {
-            finalGrid = aiGrid;
-          } else {
-            final ocrSvc = ref.read(ocrServiceProvider);
-            final detector = ref.read(tableDetectorServiceProvider);
-            final croppedOrRaw = fromUploadedImage
-                ? rawBytes
-                : (processed ?? await ensureProcessed(fastMode: true))
-                    .croppedRegionBytes;
+          final pass1Good = grid1 != null &&
+              TableDetectorService.isCoherentTableGrid(grid1) &&
+              grid1.cells.isNotEmpty &&
+              (grid1.cells.length >= 2 || _avgGridConfidence(grid1) >= 0.72) &&
+              _avgGridConfidence(grid1) >= 0.68 &&
+              !TableDetectorService.isLikelyGarbledOrSparseOcr(grid1);
 
-            Future<DetectedTableGrid?> extractPass(
-              Uint8List imgBytes, {
-              bool preProcessed = false,
-            }) async {
-              try {
-                final elems = await ocrSvc.recognizeTableElementsFromBytes(
-                  imgBytes,
-                  isPreProcessed: preProcessed,
-                );
-                if (elems.isEmpty) return null;
-                return await detector.detectTableGridWithOcr(
-                  imgBytes,
-                  ocrElements: elems,
-                );
-              } catch (_) {
-                return null;
+          if (pass1Good) {
+            finalGrid = grid1;
+          } else {
+            // Only escalate to Cloud AI or heavy Paper Normalization when Pass 1 was weak/garbled.
+            DetectedTableGrid? aiGrid;
+            if (settings.useAiVisionOcr) {
+              final aiSvc = ref.read(aiVisionOcrServiceProvider);
+              if (await aiSvc.hasConfiguredApiKey()) {
+                try {
+                  final candidate = await aiSvc.extractStructuredTableWithAi(
+                    imageBytes: croppedOrRaw,
+                    hintContext: ws.excelPreview?.headers.join(', '),
+                  );
+                  if (candidate.cells
+                      .any((r) => r.any((c) => c.trim().isNotEmpty))) {
+                    aiGrid = candidate;
+                  }
+                } catch (_) {
+                  aiGrid = null;
+                }
               }
             }
 
-            // Fast single pass first; run paper-normalized dual pass only if weak/garbled.
-            var grid1 = await extractPass(
-              croppedOrRaw,
-              preProcessed: !fromUploadedImage,
-            );
-            if (grid1 == null && croppedOrRaw != rawBytes) {
-              grid1 = await extractPass(rawBytes);
-            }
-
-            final pass1Good = grid1 != null &&
-                TableDetectorService.isCoherentTableGrid(grid1) &&
-                grid1.cells.length >= 2 &&
-                _avgGridConfidence(grid1) >= 0.84 &&
-                !TableDetectorService.isLikelyGarbledOrSparseOcr(grid1);
-
-            if (pass1Good) {
-              finalGrid = grid1;
+            if (aiGrid != null) {
+              finalGrid = aiGrid;
             } else {
               processed = await ensureProcessed(fastMode: false);
               final paperNormalized = processed.bestOcrBytes;
-              final grid2 = await extractPass(
+              final grid2 = await _extractLocalTableFast(
                 paperNormalized,
+                ocrSvc: ocrSvc,
+                detector: detector,
                 preProcessed: true,
               );
 
@@ -496,43 +489,43 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                 );
               }
             }
+          }
 
-            if (!TableDetectorService.isCoherentTableGrid(finalGrid)) {
-              processed ??= await ensureProcessed(fastMode: false);
-              final paperNormalized = processed.bestOcrBytes;
-              OcrRecognitionResult? fallbackOcr;
-              try {
+          if (!TableDetectorService.isCoherentTableGrid(finalGrid)) {
+            processed ??= await ensureProcessed(fastMode: false);
+            final paperNormalized = processed.bestOcrBytes;
+            OcrRecognitionResult? fallbackOcr;
+            try {
+              fallbackOcr = await ocrSvc.recognizeFromBytes(
+                imageBytes: paperNormalized,
+                valueType: session.valueType,
+                isPreProcessed: true,
+                includeBarcode: false,
+              );
+              if (fallbackOcr.rawText.trim().isEmpty &&
+                  fallbackOcr.extractedLines.isEmpty) {
                 fallbackOcr = await ocrSvc.recognizeFromBytes(
-                  imageBytes: paperNormalized,
+                  imageBytes: rawBytes,
                   valueType: session.valueType,
-                  isPreProcessed: true,
-                  includeBarcode: false,
                 );
-                if (fallbackOcr.rawText.trim().isEmpty &&
-                    fallbackOcr.extractedLines.isEmpty) {
-                  fallbackOcr = await ocrSvc.recognizeFromBytes(
-                    imageBytes: rawBytes,
-                    valueType: session.valueType,
-                  );
-                }
-              } catch (_) {
-                fallbackOcr = null;
               }
-              if (fallbackOcr != null &&
-                  (fallbackOcr.extractedLines.isNotEmpty ||
-                      fallbackOcr.extractedKeyValues.isNotEmpty ||
-                      fallbackOcr.filteredValue.trim().isNotEmpty)) {
-                final structured = numbersOnlyMode
-                    ? TableDetectorService.buildNumbersGridFromText(
-                        fallbackOcr.rawText,
-                      )
-                    : TableDetectorService.buildStructuredGridFromOcrResult(
-                        fallbackOcr,
-                      );
-                if (structured.cells
-                    .any((r) => r.any((c) => c.trim().isNotEmpty))) {
-                  finalGrid = structured;
-                }
+            } catch (_) {
+              fallbackOcr = null;
+            }
+            if (fallbackOcr != null &&
+                (fallbackOcr.extractedLines.isNotEmpty ||
+                    fallbackOcr.extractedKeyValues.isNotEmpty ||
+                    fallbackOcr.filteredValue.trim().isNotEmpty)) {
+              final structured = numbersOnlyMode
+                  ? TableDetectorService.buildNumbersGridFromText(
+                      fallbackOcr.rawText,
+                    )
+                  : TableDetectorService.buildStructuredGridFromOcrResult(
+                      fallbackOcr,
+                    );
+              if (structured.cells
+                  .any((r) => r.any((c) => c.trim().isNotEmpty))) {
+                finalGrid = structured;
               }
             }
           }
@@ -664,59 +657,72 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         return;
       }
 
-      // Form / Text / Single Value OCR
-      final corrections = await ref
+      // Form / Text / Single Value OCR (local-first parallel path)
+      final correctionsFuture = ref
           .read(storageRepositoryProvider)
           .getOcrCorrections(user?.id ?? 'USR-LOCAL-01');
       final knownKeys = <String>{
         ...?ws.excelPreview?.keyToRowIndex.keys,
       };
 
-      final primaryOcrBytes = fromUploadedImage
+      final primaryOcrBytes = useLazyFast
           ? rawBytes
           : (processed ?? await ensureProcessed(fastMode: true))
               .croppedRegionBytes;
-      final proofBytes = fromUploadedImage
-          ? rawBytes
-          : (processed ?? await ensureProcessed(fastMode: true))
-              .croppedRegionBytes;
+      final proofBytes = primaryOcrBytes;
 
       OcrRecognitionResult? ocr;
-      if (!isSample && mode != ScanMode.singleValue && settings.useAiVisionOcr) {
-        final aiSvc = ref.read(aiVisionOcrServiceProvider);
-        if (await aiSvc.hasConfiguredApiKey()) {
-          try {
-            final aiGrid = await aiSvc.extractStructuredTableWithAi(
-              imageBytes: primaryOcrBytes,
-              hintContext: ws.excelPreview?.headers.join(', '),
-            );
-            if (aiGrid.cells.any((r) => r.any((c) => c.trim().isNotEmpty))) {
-              ocr = AiVisionOcrService.gridToOcrResult(aiGrid);
-            }
-          } catch (_) {
-            ocr = null;
-          }
-        }
-      }
-
       var bestOcrBytesUsed = primaryOcrBytes;
-      if (ocr == null) {
-        final ocrSvc = ref.read(ocrServiceProvider);
-        final effectiveType =
-            numbersOnlyMode ? ColumnValueType.number : session.valueType;
-        try {
-          var firstOcr = await ocrSvc.recognizeFromBytes(
+      final ocrSvc = ref.read(ocrServiceProvider);
+      final effectiveType =
+          numbersOnlyMode ? ColumnValueType.number : session.valueType;
+
+      try {
+        final (firstRaw, corrections) = await (
+          ocrSvc.recognizeFromBytes(
             imageBytes: primaryOcrBytes,
             valueType: effectiveType,
-            ocrCorrections: corrections,
             knownKeys: knownKeys,
-            isPreProcessed: !fromUploadedImage,
-          );
-          final needPaperPass = firstOcr.filteredValue.trim().isEmpty ||
-              firstOcr.rawText.trim().isEmpty ||
-              firstOcr.overallConfidence < 0.84 ||
-              TableDetectorService.isLikelyGarbledRawText(firstOcr.rawText);
-          if (needPaperPass) {
+            isPreProcessed: !useLazyFast,
+          ),
+          correctionsFuture,
+        ).wait;
+
+        var firstOcr = corrections.isEmpty
+            ? firstRaw
+            : ocrSvc.interpretRecognizedText(
+                rawText: firstRaw.rawText,
+                barcodeValue: firstRaw.detectedBarcode,
+                valueType: effectiveType,
+                ocrCorrections: corrections,
+                knownKeys: knownKeys,
+                mlConfidence: firstRaw.overallConfidence,
+                positionedElements: firstRaw.positionedElements,
+              );
+
+        final localLooksGood = firstOcr.rawText.trim().isNotEmpty &&
+            firstOcr.overallConfidence >= 0.68 &&
+            !TableDetectorService.isLikelyGarbledRawText(firstOcr.rawText);
+
+        if (!localLooksGood) {
+          if (!isSample &&
+              mode != ScanMode.singleValue &&
+              settings.useAiVisionOcr) {
+            final aiSvc = ref.read(aiVisionOcrServiceProvider);
+            if (await aiSvc.hasConfiguredApiKey()) {
+              try {
+                final aiGrid = await aiSvc.extractStructuredTableWithAi(
+                  imageBytes: primaryOcrBytes,
+                  hintContext: ws.excelPreview?.headers.join(', '),
+                );
+                if (aiGrid.cells.any((r) => r.any((c) => c.trim().isNotEmpty))) {
+                  ocr = AiVisionOcrService.gridToOcrResult(aiGrid);
+                }
+              } catch (_) {}
+            }
+          }
+
+          if (ocr == null) {
             processed = await ensureProcessed(fastMode: false);
             try {
               final paperOcr = await ocrSvc.recognizeFromBytes(
@@ -733,29 +739,28 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                 bestOcrBytesUsed = processed.bestOcrBytes;
               }
             } catch (_) {}
-          }
-          if (firstOcr.filteredValue.isEmpty && firstOcr.rawText.isEmpty) {
-            processed ??= await ensureProcessed(fastMode: true);
-            final fallbackBytes = primaryOcrBytes == rawBytes
-                ? processed.enhancedBytes
-                : rawBytes;
-            final fullPageOcr = await ocrSvc.recognizeFromBytes(
-              imageBytes: fallbackBytes,
-              valueType: effectiveType,
-              ocrCorrections: corrections,
-              knownKeys: knownKeys,
-              isPreProcessed: fallbackBytes != rawBytes,
-            );
-            if (fullPageOcr.filteredValue.isNotEmpty ||
-                fullPageOcr.rawText.isNotEmpty) {
-              firstOcr = fullPageOcr;
-              bestOcrBytesUsed = fallbackBytes;
+            if (firstOcr.filteredValue.isEmpty && firstOcr.rawText.isEmpty) {
+              final fallbackBytes = primaryOcrBytes == rawBytes
+                  ? processed.enhancedBytes
+                  : rawBytes;
+              final fullPageOcr = await ocrSvc.recognizeFromBytes(
+                imageBytes: fallbackBytes,
+                valueType: effectiveType,
+                ocrCorrections: corrections,
+                knownKeys: knownKeys,
+                isPreProcessed: fallbackBytes != rawBytes,
+              );
+              if (fullPageOcr.filteredValue.isNotEmpty ||
+                  fullPageOcr.rawText.isNotEmpty) {
+                firstOcr = fullPageOcr;
+                bestOcrBytesUsed = fallbackBytes;
+              }
             }
           }
-          ocr = firstOcr;
-        } catch (_) {
-          ocr = null;
         }
+        ocr ??= firstOcr;
+      } catch (_) {
+        ocr = null;
       }
 
       if (ocr == null || (ocr.filteredValue.isEmpty && ocr.rawText.isEmpty)) {
@@ -1181,6 +1186,35 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     );
   }
 
+  /// Overlaps native ML Kit word recognition and pixel divider extraction in
+  /// parallel for sub-second table grid construction.
+  Future<DetectedTableGrid?> _extractLocalTableFast(
+    Uint8List imgBytes, {
+    required OcrService ocrSvc,
+    required TableDetectorService detector,
+    bool preProcessed = false,
+  }) async {
+    try {
+      final (elems, dividers) = await (
+        ocrSvc.recognizeTableElementsFromBytes(
+          imgBytes,
+          isPreProcessed: preProcessed,
+        ),
+        detector.detectRawDividers(imgBytes),
+      ).wait;
+      if (elems.isEmpty) return null;
+      return TableDetectorService.buildGridFromOcrElements(
+        rowDividers: dividers.$1,
+        colDividers: dividers.$2,
+        hasDetectedRowLines: dividers.$3,
+        hasDetectedColLines: dividers.$4,
+        ocrElements: elems,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<DetectedTableGrid?> _extractGridForBatchPage(
     Uint8List rawBytes,
     ScanSession session,
@@ -1190,6 +1224,18 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     final detector = ref.read(tableDetectorServiceProvider);
     final numbersOnly =
         _numbersOnlyMode || session.valueType == ColumnValueType.number;
+
+    var grid = await _extractLocalTableFast(
+      rawBytes,
+      ocrSvc: ocrSvc,
+      detector: detector,
+    );
+    if (grid != null &&
+        TableDetectorService.isCoherentTableGrid(grid) &&
+        !TableDetectorService.isLikelyGarbledOrSparseOcr(grid)) {
+      grid = TableDetectorService.predictSemanticHeadersAndRelations(grid);
+      return numbersOnly ? TableDetectorService.toNumbersOnlyGrid(grid) : grid;
+    }
 
     if (settings.useAiVisionOcr) {
       final aiSvc = ref.read(aiVisionOcrServiceProvider);
@@ -1208,18 +1254,9 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
       }
     }
 
-    final elems = await ocrSvc.recognizeTableElementsFromBytes(rawBytes);
-    if (elems.isNotEmpty) {
-      var grid = await detector.detectTableGridWithOcr(
-        rawBytes,
-        ocrElements: elems,
-      );
-      if (TableDetectorService.isCoherentTableGrid(grid)) {
-        grid = TableDetectorService.predictSemanticHeadersAndRelations(grid);
-        return numbersOnly
-            ? TableDetectorService.toNumbersOnlyGrid(grid)
-            : grid;
-      }
+    if (grid != null && TableDetectorService.isCoherentTableGrid(grid)) {
+      grid = TableDetectorService.predictSemanticHeadersAndRelations(grid);
+      return numbersOnly ? TableDetectorService.toNumbersOnlyGrid(grid) : grid;
     }
 
     final ocr = await ocrSvc.recognizeFromBytes(
@@ -2843,54 +2880,66 @@ class _OfflinePreviewBackdrop extends StatelessWidget {
         ),
       ),
       child: Center(
-        child: Container(
-          width: 268,
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.95),
-            borderRadius: BorderRadius.circular(24),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.25),
-                blurRadius: 24,
-                offset: const Offset(0, 10),
+        child: Builder(
+          builder: (cardCtx) {
+            final cardScheme = Theme.of(cardCtx).colorScheme;
+            final cardDark =
+                Theme.of(cardCtx).brightness == Brightness.dark;
+            return Container(
+              width: 268,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+              decoration: BoxDecoration(
+                color: cardDark
+                    ? cardScheme.surface.withValues(alpha: 0.94)
+                    : Colors.white.withValues(alpha: 0.95),
+                borderRadius: BorderRadius.circular(24),
+                border: cardDark
+                    ? Border.all(
+                        color: cardScheme.outlineVariant.withValues(alpha: 0.7),
+                      )
+                    : null,
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.25),
+                    blurRadius: 24,
+                    offset: const Offset(0, 10),
+                  ),
+                ],
               ),
-            ],
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: AppTheme.accent.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: const Icon(
-                  Icons.document_scanner_rounded,
-                  color: AppTheme.accent,
-                  size: 32,
-                ),
-              ),
-              const SizedBox(height: 12),
-              const Text(
-                'Ready to Scan',
-                style: TextStyle(
-                  color: Colors.black87,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 17,
-                ),
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Point camera at your sheet or pick a photo directly.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Colors.black54,
-                  fontSize: 12.5,
-                  height: 1.35,
-                ),
-              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppTheme.accent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: const Icon(
+                      Icons.document_scanner_rounded,
+                      color: AppTheme.accent,
+                      size: 32,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Ready to Scan',
+                    style: TextStyle(
+                      color: cardScheme.onSurface,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 17,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Point camera at your sheet or pick a photo directly.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: cardScheme.onSurfaceVariant,
+                      fontSize: 12.5,
+                      height: 1.35,
+                    ),
+                  ),
               if (onPickGallery != null) ...[
                 const SizedBox(height: 14),
                 SizedBox(
@@ -2909,8 +2958,10 @@ class _OfflinePreviewBackdrop extends StatelessWidget {
               ],
             ],
           ),
-        ),
-      ),
+        );
+      },
+    ),
+  ),
     );
   }
 }
