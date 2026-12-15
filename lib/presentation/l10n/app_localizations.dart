@@ -181,6 +181,14 @@ class AppLocalizations {
     'restore_backup': 'Restore Encrypted Backup',
     'import_template_link': 'Import Template Link',
     'brand_pdf': 'PDF Brand Header',
+    'upload_excel': 'Upload Any File',
+    'upload_excel_sub': 'Excel, PDF, PPT, TXT, JPG, PNG',
+    'scan_paper': 'Scan Paper',
+    'scan_paper_sub': 'Photo or camera to Excel rows',
+    'active_sheet_label': 'ACTIVE SHEET',
+    'open_sheet': 'Open Sheet',
+    'new_blank_sheet': 'New Sheet',
+    'browse_drive': 'Google Drive',
   };
 
   static const Map<String, String> _ta = {
@@ -316,6 +324,14 @@ class AppLocalizations {
     'restore_backup': 'மறைகுறியாக்கப்பட்ட காப்பு மீட்டெடுப்பு',
     'import_template_link': 'டெம்ப்ளேட் இணைப்பை இறக்குமதி செய்',
     'brand_pdf': 'PDF பிராண்ட் தலைப்பு',
+    'upload_excel': 'கோப்பு பதிவேற்று',
+    'upload_excel_sub': 'Excel, PDF, PPT, TXT, JPG, PNG',
+    'scan_paper': 'தாள் ஸ்கேன் செய்',
+    'scan_paper_sub': 'கேமரா அல்லது படம் → Excel',
+    'active_sheet_label': 'தற்போதைய ஷீட்',
+    'open_sheet': 'ஷீட் திற',
+    'new_blank_sheet': 'புதிய ஷீட்',
+    'browse_drive': 'Google Drive',
   };
 
   static const Map<String, String> _hi = {

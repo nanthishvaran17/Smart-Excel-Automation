@@ -1901,25 +1901,6 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                 title: const Text('Sheet Access & Ownership'),
                 onTap: () => Navigator.pop(ctx, 'access'),
               ),
-            const Divider(height: 12),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.content_paste_go_rounded),
-              title: const Text('Paste Text → Excel'),
-              onTap: () => Navigator.pop(ctx, 'paste'),
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.compare_arrows_rounded),
-              title: const Text('Compare Two Sheets'),
-              onTap: () => Navigator.pop(ctx, 'compare'),
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.call_merge_rounded),
-              title: const Text('Merge / Split Workbooks'),
-              onTap: () => Navigator.pop(ctx, 'merge'),
-            ),
           ],
         ),
       ),
@@ -2014,22 +1995,6 @@ class _SheetsAndDriveTab extends ConsumerWidget {
       }
     } else if (action == 'access') {
       await showSheetAccessDialog(context, ref);
-    } else if (action == 'paste') {
-      final updated = await showPasteTextToExcelSheet(context, ref, preview);
-      if (updated != null && context.mounted) {
-        await showExcelWorkbookPreviewSheet(context, updated);
-      }
-    } else if (action == 'compare') {
-      final updated = await showCompareTwoSheetsSheet(context, ref, preview);
-      if (updated != null && context.mounted) {
-        await showExcelWorkbookPreviewSheet(context, updated);
-      }
-    } else if (action == 'merge') {
-      final updated =
-          await showMergeOrSplitWorkbooksSheet(context, ref, preview);
-      if (updated != null && context.mounted) {
-        await showExcelWorkbookPreviewSheet(context, updated);
-      }
     }
   }
 
@@ -2120,31 +2085,15 @@ class _SheetsAndDriveTab extends ConsumerWidget {
           AppTheme.s24,
         ),
         children: [
-          // 1. Clean Top Workbook Actions Bar
+          // 1. Clean Top Workbook Actions Bar (Upload highlighted + New + Google)
           Row(
             children: [
               Expanded(
-                child: FilledButton.tonalIcon(
+                flex: 3,
+                child: FilledButton.icon(
                   style: FilledButton.styleFrom(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 11,
-                    ),
-                  ),
-                  onPressed: () => showCreateNewSheetBottomSheet(context, ref),
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text('New', maxLines: 1),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
+                      horizontal: 10,
                       vertical: 11,
                     ),
                   ),
@@ -2152,6 +2101,7 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                     context,
                     ref,
                     activateOnCurrentSession: true,
+                    openEditorOnSuccess: true,
                   ),
                   icon: const Icon(Icons.upload_file_rounded, size: 18),
                   label: const FittedBox(
@@ -2162,6 +2112,30 @@ class _SheetsAndDriveTab extends ConsumerWidget {
               ),
               const SizedBox(width: 8),
               Expanded(
+                flex: 2,
+                child: FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 11,
+                    ),
+                  ),
+                  onPressed: () async {
+                    final created = await showCreateNewSheetBottomSheet(context, ref);
+                    if (created != null && context.mounted) {
+                      await showExcelWorkbookPreviewSheet(context, created);
+                    }
+                  },
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('New', maxLines: 1),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 2,
                 child: OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(
@@ -2321,38 +2295,51 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                     ],
                   ),
                 ] else ...[
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: scheme.primary.withValues(alpha: 0.10),
-                          borderRadius: BorderRadius.circular(12),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => pickAndUploadExcelWorkbook(
+                      context,
+                      ref,
+                      activateOnCurrentSession: true,
+                      openEditorOnSuccess: true,
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: scheme.primary.withValues(alpha: 0.10),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(
+                            Icons.upload_file_rounded,
+                            color: scheme.primary,
+                            size: 22,
+                          ),
                         ),
-                        child: Icon(
-                          Icons.table_view_rounded,
-                          color: scheme.primary,
-                          size: 22,
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'No Active Sheet',
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Tap to upload Excel, PDF, PPT, TXT, or Image — or pick a saved sheet below.',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'No Active Sheet',
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              'Tap New, Upload, or pick a saved sheet below to preview and edit cells.',
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                          ],
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          color: scheme.onSurface.withValues(alpha: 0.5),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ],
               ],
@@ -2462,7 +2449,7 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                                 children: [
                                   Expanded(
                                     child: Text(
-                                      '${s.sheetName} • Col ${s.targetColumn} • ${s.scannedCount} scanned • ${_formatRelativeSheetTime(s.updatedAt)}',
+                                      '${s.sheetName} • ${s.scannedCount == 0 ? 'Ready' : '${s.scannedCount} entries'} • ${_formatRelativeSheetTime(s.updatedAt)}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style:

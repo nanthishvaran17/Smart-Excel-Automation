@@ -214,17 +214,21 @@ class _SheetCopilotModalState extends ConsumerState<_SheetCopilotModal> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        AppTheme.s16,
-        AppTheme.s8,
-        AppTheme.s16,
-        AppTheme.s24,
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.85,
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          AppTheme.s16,
+          AppTheme.s8,
+          AppTheme.s16,
+          MediaQuery.viewInsetsOf(context).bottom + AppTheme.s24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
           Row(
             children: [
               Icon(Icons.auto_awesome_rounded, color: scheme.primary),
@@ -308,6 +312,7 @@ class _SheetCopilotModalState extends ConsumerState<_SheetCopilotModal> {
             ),
           ],
         ],
+      ),
       ),
     );
   }

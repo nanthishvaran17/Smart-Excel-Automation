@@ -21,39 +21,48 @@ class _SplashOnboardingScreenState
     extends ConsumerState<SplashOnboardingScreen> {
   final PageController _pageController = PageController();
   Timer? _splashTimer;
+  late final Future<void> _restoreFuture;
   bool _showSplash = true;
   int _pageIndex = 0;
 
   @override
   void initState() {
     super.initState();
-    _splashTimer = Timer(const Duration(milliseconds: 900), () async {
-      try {
-        if (!mounted) return;
-        await ref
-            .read(authProvider.notifier)
-            .restoreSession()
-            .timeout(const Duration(seconds: 4));
-        if (!mounted) return;
-        final auth = ref.read(authProvider);
-        if (auth.isAuthenticated) {
-          await ref
-              .read(workspaceProvider.notifier)
-              .loadAll()
-              .timeout(const Duration(seconds: 6));
-          if (!mounted) return;
-          Navigator.of(context).pushReplacement(
-            MaterialPageRoute(builder: (_) => const MainShell()),
-          );
-          return;
-        }
-      } catch (_) {
-        // Fall through cleanly to onboarding/login if session restore stalls or fails.
+    _restoreFuture = ref
+        .read(authProvider.notifier)
+        .restoreSession()
+        .timeout(const Duration(seconds: 4))
+        .catchError((_) {});
+    _splashTimer = Timer(
+      const Duration(milliseconds: 350),
+      _finishBootstrapAfterSplash,
+    );
+  }
+
+  Future<void> _finishBootstrapAfterSplash() async {
+    try {
+      await _restoreFuture;
+      if (!mounted) return;
+      final auth = ref.read(authProvider);
+      if (auth.isAuthenticated) {
+        final wsNotifier = ref.read(workspaceProvider.notifier);
+        // Load local SQLite/workbook immediately without blocking on network silent auth.
+        unawaited(
+          wsNotifier.loadAll(skipGoogleSilentAuth: true).then((_) {
+            wsNotifier.loadAll();
+          }).catchError((_) {}),
+        );
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (_) => const MainShell()),
+        );
+        return;
       }
-      if (mounted) {
-        setState(() => _showSplash = false);
-      }
-    });
+    } catch (_) {
+      // Fall through cleanly to onboarding/login if session restore fails.
+    }
+    if (mounted) {
+      setState(() => _showSplash = false);
+    }
   }
 
   @override

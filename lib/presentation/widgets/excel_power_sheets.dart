@@ -15,6 +15,7 @@ import '../../core/widgets/top_pull_down_drawer.dart';
 import '../../data/services/excel_automation_service.dart';
 import '../../data/services/excel_service.dart';
 import '../providers/app_providers.dart';
+import 'excel_preview_sheet.dart';
 
 String _colLabel(ExcelWorkbookPreview preview, int idx) {
   final ltr = ExcelService.indexToColumnLetter(idx);
@@ -217,12 +218,16 @@ Future<ExcelWorkbookPreview?> showFormulaToolsSheet(
                 const SizedBox(height: 10),
                 DropdownButtonFormField<int>(
                   initialValue: colA,
+                  isExpanded: true,
                   decoration: const InputDecoration(labelText: 'Column A'),
                   items: List.generate(
                     colCount,
                     (i) => DropdownMenuItem(
                       value: i,
-                      child: Text(_colLabel(preview, i)),
+                      child: Text(
+                        _colLabel(preview, i),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                   onChanged: busy ? null : (v) => setS(() => colA = v ?? 0),
@@ -240,12 +245,16 @@ Future<ExcelWorkbookPreview?> showFormulaToolsSheet(
                 else
                   DropdownButtonFormField<int>(
                     initialValue: colB,
+                    isExpanded: true,
                     decoration: const InputDecoration(labelText: 'Column B'),
                     items: List.generate(
                       colCount,
                       (i) => DropdownMenuItem(
                         value: i,
-                        child: Text(_colLabel(preview, i)),
+                        child: Text(
+                          _colLabel(preview, i),
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     ),
                     onChanged: busy ? null : (v) => setS(() => colB = v ?? 0),
@@ -513,17 +522,21 @@ Future<({int affectedCells, ExcelWorkbookPreview preview})?>
       builder: (ctx, setS) {
         final matchCount =
             action == BulkColumnAction.findAndReplace ? countMatches() : 0;
-        return SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(
-            AppTheme.s16,
-            AppTheme.s8,
-            AppTheme.s16,
-            MediaQuery.viewInsetsOf(ctx).bottom + AppTheme.s24,
+        return ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(
+              AppTheme.s16,
+              AppTheme.s8,
+              AppTheme.s16,
+              MediaQuery.viewInsetsOf(ctx).bottom + AppTheme.s24,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
               Row(
                 children: [
                   const Icon(Icons.find_replace_rounded, color: AppTheme.primary),
@@ -565,18 +578,25 @@ Future<({int affectedCells, ExcelWorkbookPreview preview})?>
               const SizedBox(height: 12),
               DropdownButtonFormField<int>(
                 initialValue: colIdx,
+                isExpanded: true,
                 decoration: const InputDecoration(labelText: 'Target Scope'),
                 items: [
                   if (action == BulkColumnAction.findAndReplace)
                     const DropdownMenuItem<int>(
                       value: -1,
-                      child: Text('All Columns (Whole Sheet)'),
+                      child: Text(
+                        'All Columns (Whole Sheet)',
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ...List.generate(
                     colCount,
                     (i) => DropdownMenuItem(
                       value: i,
-                      child: Text(_colLabel(preview, i)),
+                      child: Text(
+                        _colLabel(preview, i),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                 ],
@@ -633,7 +653,14 @@ Future<({int affectedCells, ExcelWorkbookPreview preview})?>
                   if (action == BulkColumnAction.findAndReplace &&
                       onHighlightMatches != null) ...[
                     Expanded(
+                      flex: 2,
                       child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 12,
+                          ),
+                        ),
                         onPressed: busy || findCtrl.text.trim().isEmpty
                             ? null
                             : () {
@@ -641,15 +668,28 @@ Future<({int affectedCells, ExcelWorkbookPreview preview})?>
                                 Navigator.pop(ctx);
                                 onHighlightMatches(q);
                               },
-                        icon: const Icon(Icons.highlight_rounded, size: 18),
-                        label: const Text('Highlight'),
+                        icon: const Icon(Icons.highlight_rounded, size: 17),
+                        label: const FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            'Highlight',
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
+                        ),
                       ),
                     ),
                     const SizedBox(width: 8),
                   ],
                   Expanded(
-                    flex: 2,
+                    flex: 3,
                     child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 12,
+                        ),
+                      ),
                       onPressed: busy ||
                               (action == BulkColumnAction.findAndReplace &&
                                   findCtrl.text.isEmpty)
@@ -680,13 +720,18 @@ Future<({int affectedCells, ExcelWorkbookPreview preview})?>
                                 }
                               }
                             },
-                      icon: const Icon(Icons.done_all_rounded),
-                      label: Text(
-                        busy
-                            ? 'Applying...'
-                            : (action == BulkColumnAction.findAndReplace
-                                ? 'Replace All'
-                                : 'Apply'),
+                      icon: const Icon(Icons.done_all_rounded, size: 18),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          busy
+                              ? 'Applying...'
+                              : (action == BulkColumnAction.findAndReplace
+                                  ? 'Replace All'
+                                  : 'Apply'),
+                          maxLines: 1,
+                          softWrap: false,
+                        ),
                       ),
                     ),
                   ),
@@ -694,7 +739,8 @@ Future<({int affectedCells, ExcelWorkbookPreview preview})?>
               ),
             ],
           ),
-        );
+        ),
+      );
       },
     ),
   ).whenComplete(() {
@@ -1763,8 +1809,11 @@ Future<ExcelWorkbookPreview?> showCompareTwoSheetsSheet(
                                     if (ctx.mounted) setS(() => busy = false);
                                   }
                                 },
-                          icon: const Icon(Icons.difference_outlined),
-                          label: const Text('Compare'),
+                          icon: const Icon(Icons.difference_outlined, size: 18),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('Compare', maxLines: 1, softWrap: false),
+                          ),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -2279,6 +2328,27 @@ Future<ExcelWorkbookPreview?> showCreateNewSheetBottomSheet(
               ],
             ),
             const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.tonalIcon(
+                onPressed: () async {
+                  Navigator.pop(ctx, false);
+                  await pickAndUploadExcelWorkbook(
+                    context,
+                    ref,
+                    activateOnCurrentSession: true,
+                    openEditorOnSuccess: true,
+                  );
+                },
+                icon: const Icon(Icons.upload_file_rounded, size: 18),
+                label: const Text(
+                  'Convert File -> New Excel (PDF, PPT, TXT, Image)',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
             Text(
               'Quick Real-Life Templates',
               style: Theme.of(ctx).textTheme.titleSmall,
@@ -2629,7 +2699,7 @@ Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
                         ),
                       ExcelBorderMode.outerAndHeader ||
                       ExcelBorderMode.headerOnly =>
-                        TableBorder(
+                        const TableBorder(
                           horizontalInside: BorderSide(
                             color: Colors.transparent,
                             width: 0,

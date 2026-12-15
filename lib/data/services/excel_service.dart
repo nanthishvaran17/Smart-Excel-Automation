@@ -314,7 +314,7 @@ class ExcelService {
 
   static String cleanDisplayTitle(String fileName) {
     final withoutExt = fileName.replaceAll(
-      RegExp(r'\.(xlsx|csv)$', caseSensitive: false),
+      RegExp(r'\.(xlsx|csv|tsv|txt)$', caseSensitive: false),
       '',
     );
     return withoutExt.replaceAll(RegExp(r'_\d{10,}$'), '').trim();
@@ -597,18 +597,19 @@ class ExcelService {
         data[2] == 0x11 &&
         data[3] == 0xE0) {
       throw const FormatException(
-        'Legacy .xls (Excel 97-2003) files are not supported. '
-        'Please save/export the sheet as .xlsx or .csv and upload again.',
+        'Older .xls (Excel 97-2003) or password-protected files cannot be opened directly. '
+        'Please save/export as an unprotected .xlsx or .csv file and upload again.',
       );
     }
 
     final ext = p.extension(originalFileName).toLowerCase();
     final isZipXlsx = data.length >= 2 && data[0] == 0x50 && data[1] == 0x4B;
-    final isCsv = ext == '.csv' || (!isZipXlsx && ext != '.xlsx');
+    final isTabularText = ext == '.csv' || ext == '.tsv' || ext == '.txt';
+    final isCsv = isTabularText || (!isZipXlsx && ext != '.xlsx');
 
-    if (ext.isNotEmpty && ext != '.xlsx' && ext != '.csv') {
+    if (ext.isNotEmpty && ext != '.xlsx' && !isTabularText) {
       throw FormatException(
-        'Unsupported file type "$ext". Please upload an .xlsx or .csv file.',
+        'Unsupported file type "$ext". Please select an .xlsx, .csv, or .tsv file.',
       );
     }
 

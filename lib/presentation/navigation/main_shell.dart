@@ -20,6 +20,7 @@ class MainShell extends ConsumerStatefulWidget {
 class _MainShellState extends ConsumerState<MainShell>
     with WidgetsBindingObserver {
   bool _wasBackgrounded = false;
+  final Set<int> _visitedTabs = <int>{0};
 
   @override
   void initState() {
@@ -50,7 +51,8 @@ class _MainShellState extends ConsumerState<MainShell>
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final index = ref.watch(navIndexProvider);
+    final index = ref.watch(navIndexProvider).clamp(0, 3);
+    _visitedTabs.add(index);
     final auth = ref.watch(authProvider);
 
     return PopScope(
@@ -66,12 +68,16 @@ class _MainShellState extends ConsumerState<MainShell>
         children: [
           Scaffold(
             body: IndexedStack(
-              index: index.clamp(0, 3),
+              index: index,
               children: [
                 const HomeScreen(),
                 index == 1 ? const ScanScreen() : const SizedBox.shrink(),
-                const FilesScreen(initialTab: 1),
-                const ProfileSettingsScreen(),
+                _visitedTabs.contains(2)
+                    ? const FilesScreen(initialTab: 1)
+                    : const SizedBox.shrink(),
+                _visitedTabs.contains(3)
+                    ? const ProfileSettingsScreen()
+                    : const SizedBox.shrink(),
               ],
             ),
             bottomNavigationBar: DecoratedBox(

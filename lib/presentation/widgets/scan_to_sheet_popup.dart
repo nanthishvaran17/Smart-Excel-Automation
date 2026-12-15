@@ -29,6 +29,11 @@ Future<bool?> showScanToSheetPopup(
   Uint8List? proofBytes,
   Uint8List? sourceImageBytes,
   bool initialNumbersOnly = false,
+  String? sourceFormatLabel,
+  String? sourceFileName,
+  String? suggestedNewSheetTitle,
+  bool defaultCreateNewSheet = false,
+  bool confirmOpensExcel = false,
 }) {
   return showMobileBottomSheet<bool>(
     context: context,
@@ -39,6 +44,11 @@ Future<bool?> showScanToSheetPopup(
       proofBytes: proofBytes,
       sourceImageBytes: sourceImageBytes,
       initialNumbersOnly: initialNumbersOnly,
+      sourceFormatLabel: sourceFormatLabel,
+      sourceFileName: sourceFileName,
+      suggestedNewSheetTitle: suggestedNewSheetTitle,
+      defaultCreateNewSheet: defaultCreateNewSheet,
+      confirmOpensExcel: confirmOpensExcel,
     ),
   );
 }
@@ -56,6 +66,11 @@ class ScanToSheetPopup extends ConsumerStatefulWidget {
   final Uint8List? proofBytes;
   final Uint8List? sourceImageBytes;
   final bool initialNumbersOnly;
+  final String? sourceFormatLabel;
+  final String? sourceFileName;
+  final String? suggestedNewSheetTitle;
+  final bool defaultCreateNewSheet;
+  final bool confirmOpensExcel;
 
   const ScanToSheetPopup({
     super.key,
@@ -64,6 +79,11 @@ class ScanToSheetPopup extends ConsumerStatefulWidget {
     this.proofBytes,
     this.sourceImageBytes,
     this.initialNumbersOnly = false,
+    this.sourceFormatLabel,
+    this.sourceFileName,
+    this.suggestedNewSheetTitle,
+    this.defaultCreateNewSheet = false,
+    this.confirmOpensExcel = false,
   });
 
   @override
@@ -116,6 +136,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
 
   // For creating a new sheet inline
   bool _creatingNewSheet = false;
+  late bool _createNewWorkbookOnConfirm;
   late TextEditingController _newSheetTitleCtrl;
   late TextEditingController _newTabNameCtrl;
   late TextEditingController _newHeadersCtrl;
@@ -209,14 +230,20 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
     };
 
     final suggestedHeaders = _computeSuggestedHeaders();
+    final initialNewTitle =
+        (widget.suggestedNewSheetTitle?.trim().isNotEmpty == true)
+            ? widget.suggestedNewSheetTitle!.trim()
+            : ExcelService.defaultSheetBaseName();
+    _createNewWorkbookOnConfirm = widget.defaultCreateNewSheet;
 
     if (isInit) {
       _newSheetTitleCtrl = TextEditingController(
-        text: ExcelService.defaultSheetBaseName(),
+        text: initialNewTitle,
       );
       _newTabNameCtrl = TextEditingController(text: 'Sheet1');
       _newHeadersCtrl = TextEditingController(text: suggestedHeaders);
     } else {
+      _newSheetTitleCtrl.text = initialNewTitle;
       _newHeadersCtrl.text = suggestedHeaders;
       _customColOverrides.clear();
       _customFieldColOverrides.clear();
@@ -905,6 +932,30 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
 
       final notifier = ref.read(workspaceProvider.notifier);
 
+      if (_createNewWorkbookOnConfirm) {
+        final rawTitle = _newSheetTitleCtrl.text.trim();
+        final newTitle = rawTitle.isEmpty
+            ? (widget.suggestedNewSheetTitle?.trim().isNotEmpty == true
+                ? widget.suggestedNewSheetTitle!.trim()
+                : ExcelService.defaultSheetBaseName())
+            : rawTitle;
+        final tabName = _newTabNameCtrl.text.trim().isEmpty
+            ? 'Sheet1'
+            : _newTabNameCtrl.text.trim();
+        final headers = _computeSuggestedHeaders()
+            .split(',')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+        final created = await notifier.createNewSheetWorkbook(
+          title: newTitle,
+          sheetName: tabName,
+          headers: headers,
+        );
+        if (!mounted) return;
+        _selectedSheetName = created.activeSheet;
+      }
+
       if (_isTableScan) {
         final rawGrid = _activeTableGrid!;
         final sortedRows = _includedTableRows.toList()..sort();
@@ -1164,16 +1215,44 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'Ready for Excel',
-                        style: Theme.of(context).textTheme.titleLarge,
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          Text(
+                            'Ready for Excel',
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                          if (widget.sourceFormatLabel != null)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppTheme.primary.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                widget.sourceFormatLabel!,
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppTheme.primary,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                       Text(
                         _isTableScan
-                            ? '${_activeTableGrid!.cells.length} rows × ${_activeTableGrid!.colCount} columns scanned'
+                            ? '${_activeTableGrid!.cells.length} rows × ${_activeTableGrid!.colCount} columns${widget.sourceFileName != null ? ' • ${widget.sourceFileName}' : ' scanned'}'
                             : (_detectedFields.length >= 2
                                 ? '${_detectedFields.length} details scanned'
                                 : 'Convert now to open or share'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ],
@@ -1277,7 +1356,9 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                 },
               ),
 
-            if (preview != null && _hasHeaderMismatchWithActiveTab(preview))
+            if (preview != null &&
+                !_createNewWorkbookOnConfirm &&
+                _hasHeaderMismatchWithActiveTab(preview))
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: Container(
@@ -1341,13 +1422,17 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              preview?.fileName ?? 'Quick_Scan_Sheet.xlsx',
+                              _createNewWorkbookOnConfirm
+                                  ? 'New Excel: ${_newSheetTitleCtrl.text.trim().isEmpty ? 'Imported_Sheet' : _newSheetTitleCtrl.text.trim()}.xlsx'
+                                  : (preview?.fileName ?? 'Quick_Scan_Sheet.xlsx'),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.titleSmall,
                             ),
                             Text(
-                              'Tab: $_selectedSheetName${_rememberForNextScans ? ' • Auto-save on' : ''}',
+                              _createNewWorkbookOnConfirm
+                                  ? 'Creates fresh .xlsx with auto-detected columns'
+                                  : 'Tab: $_selectedSheetName${_rememberForNextScans ? ' • Auto-save on' : ''}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.bodySmall,
@@ -1379,6 +1464,39 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                       ),
                     ],
                   ),
+                  if (widget.sourceFormatLabel != null) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          avatar: const Icon(Icons.note_add_outlined, size: 15),
+                          label: const Text('New Excel (.xlsx)'),
+                          selected: _createNewWorkbookOnConfirm,
+                          onSelected: _isSaving
+                              ? null
+                              : (_) => setState(
+                                    () => _createNewWorkbookOnConfirm = true,
+                                  ),
+                        ),
+                        ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          avatar: const Icon(Icons.table_view_outlined, size: 15),
+                          label: Text(
+                            'Add to ${preview != null ? ExcelService.cleanDisplayTitle(preview.fileName) : 'Current'}',
+                          ),
+                          selected: !_createNewWorkbookOnConfirm,
+                          onSelected: _isSaving
+                              ? null
+                              : (_) => setState(
+                                    () => _createNewWorkbookOnConfirm = false,
+                                  ),
+                        ),
+                      ],
+                    ),
+                  ],
                   if (_showSheetOptions) ...[
                     const Divider(height: 18),
                     Wrap(
@@ -1408,6 +1526,8 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                                     context,
                                     ref,
                                     activateOnCurrentSession: true,
+                                    openEditorOnSuccess: false,
+                                    allowDocumentConversion: false,
                                   );
                                   if (p != null && mounted) {
                                     setState(
@@ -1532,10 +1652,15 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
 
             // 2. Clean Scanned Content Section (extra mapping tucked behind Customize)
             if (_isTableScan) ...[
-              Row(
-                children: [
-                  Expanded(
-                    child: Column(
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
@@ -1548,31 +1673,39 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                         ),
                       ],
                     ),
-                  ),
-                  FilterChip(
-                    visualDensity: VisualDensity.compact,
-                    avatar: const Icon(Icons.pin_outlined, size: 15),
-                    label: const Text('123 Only'),
-                    selected: _numbersOnly,
-                    onSelected: _isSaving ? null : _toggleNumbersOnly,
-                  ),
-                  const SizedBox(width: 4),
-                  TextButton.icon(
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        FilterChip(
+                          visualDensity: VisualDensity.compact,
+                          avatar: const Icon(Icons.pin_outlined, size: 15),
+                          label: const Text('123 Only'),
+                          selected: _numbersOnly,
+                          onSelected: _isSaving ? null : _toggleNumbersOnly,
+                        ),
+                        const SizedBox(width: 4),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          onPressed: () => setState(
+                            () =>
+                                _showCustomizeColumns = !_showCustomizeColumns,
+                          ),
+                          icon: Icon(
+                            _showCustomizeColumns
+                                ? Icons.expand_less_rounded
+                                : Icons.tune_rounded,
+                            size: 16,
+                          ),
+                          label: Text(
+                            _showCustomizeColumns ? 'Done' : 'Customize',
+                          ),
+                        ),
+                      ],
                     ),
-                    onPressed: () => setState(
-                      () => _showCustomizeColumns = !_showCustomizeColumns,
-                    ),
-                    icon: Icon(
-                      _showCustomizeColumns
-                          ? Icons.expand_less_rounded
-                          : Icons.tune_rounded,
-                      size: 16,
-                    ),
-                    label: Text(_showCustomizeColumns ? 'Done' : 'Customize'),
-                  ),
-                ],
+                  ],
+                ),
               ),
               Builder(
                 builder: (context) {
@@ -1740,121 +1873,8 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                 ),
                 const SizedBox(height: 10),
               ],
-              // Clean Scanned Rows Preview Card
-              Builder(
-                builder: (ctx) {
-                  final selectedCols = _includedTableCols.toList()..sort();
-                  final previewLimit = _activeTableGrid!.cells.length <= 6
-                      ? _activeTableGrid!.cells.length
-                      : 5;
-                  return Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: scheme.surfaceContainerHighest.withValues(
-                        alpha: 0.35,
-                      ),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: scheme.outlineVariant.withValues(alpha: 0.6),
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (selectedCols.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: Text(
-                              selectedCols
-                                  .map(
-                                    (c) =>
-                                        _tableHeaders[c] ??
-                                        'Col ${ExcelService.indexToColumnLetter(c)}',
-                                  )
-                                  .join('  •  '),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .labelSmall
-                                  ?.copyWith(
-                                    color: scheme.primary,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                            ),
-                          ),
-                        for (var r = 0; r < previewLimit; r++)
-                          InkWell(
-                            borderRadius: BorderRadius.circular(6),
-                            onTap: _showCustomizeColumns
-                                ? () => setState(() {
-                                      if (_includedTableRows.contains(r) &&
-                                          _includedTableRows.length > 1) {
-                                        _includedTableRows.remove(r);
-                                      } else {
-                                        _includedTableRows.add(r);
-                                      }
-                                    })
-                                : null,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 3),
-                              child: Row(
-                                children: [
-                                  if (_showCustomizeColumns) ...[
-                                    Icon(
-                                      _includedTableRows.contains(r)
-                                          ? Icons.check_box_rounded
-                                          : Icons
-                                              .check_box_outline_blank_rounded,
-                                      size: 16,
-                                      color: _includedTableRows.contains(r)
-                                          ? scheme.primary
-                                          : scheme.outline,
-                                    ),
-                                    const SizedBox(width: 6),
-                                  ],
-                                  Expanded(
-                                    child: Text(
-                                      selectedCols
-                                          .map((c) => c <
-                                                  _activeTableGrid!.cells[r]
-                                                      .length
-                                              ? _activeTableGrid!.cells[r][c]
-                                              : '')
-                                          .where((s) => s.isNotEmpty)
-                                          .join('  •  '),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .bodySmall
-                                          ?.copyWith(
-                                            decoration:
-                                                _includedTableRows.contains(r)
-                                                    ? null
-                                                    : TextDecoration
-                                                        .lineThrough,
-                                          ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        if (_activeTableGrid!.cells.length > previewLimit)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Text(
-                              '+ ${_activeTableGrid!.cells.length - previewLimit} more rows ready',
-                              style: Theme.of(context).textTheme.labelSmall,
-                            ),
-                          ),
-                      ],
-                    ),
-                  );
-                },
-              ),
+              // Color-Coded Excel Row, Column & Header Style Preview Card
+              _buildColorCodedTablePreview(context, scheme),
               if (_showCustomizeColumns) ...[
                 const SizedBox(height: 8),
                 Align(
@@ -2238,7 +2258,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
 
             const SizedBox(height: 14),
 
-            // Clear 1-Tap Save Buttons (no surprise extra popups unless requested)
+            // Clear 1-Tap Confirm / Save Buttons
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
@@ -2249,7 +2269,11 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                 ),
                 onPressed: _isSaving
                     ? null
-                    : () => _convertAndSave(action: _PostSaveAction.showSummary),
+                    : () => _convertAndSave(
+                          action: widget.confirmOpensExcel
+                              ? _PostSaveAction.openExcel
+                              : _PostSaveAction.showSummary,
+                        ),
                 icon: _isSaving
                     ? const SizedBox(
                         width: 18,
@@ -2261,7 +2285,11 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                       )
                     : const Icon(Icons.check_circle_outline_rounded),
                 label: Text(
-                  _isSaving ? 'Saving to Excel...' : 'Save to Excel',
+                  _isSaving
+                      ? 'Saving to Excel...'
+                      : (widget.confirmOpensExcel
+                          ? 'Confirm & Open Excel'
+                          : 'Save to Excel'),
                 ),
               ),
             ),
@@ -2300,6 +2328,547 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                   ),
                 ),
               ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Color _parseHexColor(String hex, Color fallback) {
+    final cleaned = hex.trim().replaceFirst('#', '');
+    final full = cleaned.length == 6 ? 'FF$cleaned' : cleaned;
+    final val = int.tryParse(full, radix: 16);
+    return val == null ? fallback : Color(val);
+  }
+
+  Future<void> _editTablePreviewCell(int rowIdx, int colIdx) async {
+    final grid = _activeTableGrid;
+    if (grid == null || rowIdx >= grid.cells.length) return;
+    final row = grid.cells[rowIdx];
+    final current = colIdx < row.length ? row[colIdx] : '';
+    final header = _tableHeaders[colIdx] ??
+        'Col ${ExcelService.indexToColumnLetter(colIdx)}';
+    final ctrl = TextEditingController(text: current);
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Row ${rowIdx + 1} • $header'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'Cell Value'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text),
+            child: const Text('Update'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (updated == null || !mounted) return;
+    setState(() {
+      final newCells = [
+        for (var r = 0; r < grid.cells.length; r++)
+          if (r == rowIdx)
+            [
+              for (var c = 0; c < grid.colCount; c++)
+                c == colIdx
+                    ? updated.trim()
+                    : (c < grid.cells[r].length ? grid.cells[r][c] : ''),
+            ]
+          else
+            grid.cells[r],
+      ];
+      final newConfs = [
+        for (var r = 0; r < grid.cellConfidences.length; r++)
+          if (r == rowIdx)
+            [
+              for (var c = 0; c < grid.colCount; c++)
+                c == colIdx
+                    ? 1.0
+                    : (c < grid.cellConfidences[r].length
+                        ? grid.cellConfidences[r][c]
+                        : 0.95),
+            ]
+          else
+            grid.cellConfidences[r],
+      ];
+      _activeTableGrid = grid.copyWith(
+        cells: newCells,
+        cellConfidences: newConfs,
+      );
+      _unfilteredTableGrid = _activeTableGrid;
+    });
+  }
+
+  Widget _buildColorCodedTablePreview(
+    BuildContext context,
+    ColorScheme scheme,
+  ) {
+    final grid = _activeTableGrid!;
+    final selectedCols = _includedTableCols.toList()..sort();
+    final fmt = ref.watch(
+      appSettingsProvider.select((s) => s.excelFormatting),
+    );
+    final headerBg = fmt.plainWhite
+        ? scheme.surfaceContainerHighest
+        : _parseHexColor(fmt.headerBgHex, scheme.primary);
+    final headerFg = fmt.plainWhite
+        ? scheme.onSurface
+        : _parseHexColor(fmt.headerTextHex, Colors.white);
+    final currentColorName = fmt.plainWhite
+        ? 'Normal White'
+        : ExcelHeaderColorPreset.presets
+            .firstWhere(
+              (p) =>
+                  p.bgHex.toUpperCase() == fmt.headerBgHex.toUpperCase(),
+              orElse: () => const ExcelHeaderColorPreset(
+                name: 'Custom',
+                bgHex: '#1D4ED8',
+                textHex: '#FFFFFF',
+              ),
+            )
+            .name;
+
+    var lowConfCount = 0;
+    for (var r = 0; r < grid.cells.length; r++) {
+      if (!_includedTableRows.contains(r)) continue;
+      for (final c in selectedCols) {
+        final conf = (r < grid.cellConfidences.length &&
+                c < grid.cellConfidences[r].length)
+            ? grid.cellConfidences[r][c]
+            : 0.95;
+        if (conf < 0.78) lowConfCount++;
+      }
+    }
+
+    final previewTotals = _appendAutoTotal
+        ? TableDetectorService.computeColumnTotals(grid)
+        : const <int, double>{};
+
+    const rowNumWidth = 42.0;
+    final colWidth = selectedCols.length <= 2 ? 132.0 : 108.0;
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.75),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Header Color Picker Strip
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+            child: Row(
+              children: [
+                Icon(Icons.palette_outlined, size: 15, color: scheme.primary),
+                const SizedBox(width: 5),
+                Text(
+                  currentColorName,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: SizedBox(
+                    height: 22,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: ExcelHeaderColorPreset.presets.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 6),
+                      itemBuilder: (_, idx) {
+                        final preset = ExcelHeaderColorPreset.presets[idx];
+                        final isSelected =
+                            (preset.isPlainWhite && fmt.plainWhite) ||
+                                (!preset.isPlainWhite &&
+                                    !fmt.plainWhite &&
+                                    fmt.headerBgHex.toUpperCase() ==
+                                        preset.bgHex.toUpperCase());
+                        final swatch = _parseHexColor(
+                          preset.bgHex,
+                          Colors.white,
+                        );
+                        return Tooltip(
+                          message: preset.name,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: _isSaving
+                                ? null
+                                : () {
+                                    HapticFeedback.selectionClick();
+                                    final nextFmt = preset.isPlainWhite
+                                        ? ExcelFormattingOptions.normalWhite(
+                                            fontFamily: fmt.fontFamily,
+                                            headerFontSize: fmt.headerFontSize,
+                                            dataFontSize: fmt.dataFontSize,
+                                            borderMode: fmt.borderMode,
+                                            borderColorHex: fmt.borderColorHex,
+                                          )
+                                        : fmt.copyWith(
+                                            plainWhite: false,
+                                            headerBgHex: preset.bgHex,
+                                            headerTextHex: preset.textHex,
+                                          );
+                                    ref
+                                        .read(appSettingsProvider.notifier)
+                                        .setExcelFormatting(nextFmt);
+                                  },
+                            child: Container(
+                              width: 20,
+                              height: 20,
+                              decoration: BoxDecoration(
+                                color: swatch,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: isSelected
+                                      ? scheme.primary
+                                      : scheme.outlineVariant,
+                                  width: isSelected ? 2.4 : 1,
+                                ),
+                              ),
+                              child: isSelected
+                                  ? Icon(
+                                      Icons.check_rounded,
+                                      size: 12,
+                                      color: _parseHexColor(
+                                        preset.textHex,
+                                        Colors.black,
+                                      ),
+                                    )
+                                  : null,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // Scrollable Row x Column Excel Grid Preview
+          if (selectedCols.isNotEmpty)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Colored Excel Header Row
+                  Container(
+                    color: headerBg,
+                    padding: const EdgeInsets.symmetric(vertical: 7),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: rowNumWidth,
+                          child: Text(
+                            '#',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: headerFg.withValues(alpha: 0.85),
+                            ),
+                          ),
+                        ),
+                        for (final c in selectedCols)
+                          SizedBox(
+                            width: colWidth,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              child: Text(
+                                '${_tableColLetters[c] ?? ExcelService.indexToColumnLetter(c)} • ${_tableHeaders[c] ?? 'Column ${c + 1}'}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: headerFg,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+
+                  // Scrollable Body Rows
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 210),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (var r = 0; r < grid.cells.length; r++)
+                            InkWell(
+                              onTap: _showCustomizeColumns
+                                  ? () => setState(() {
+                                        if (_includedTableRows.contains(r) &&
+                                            _includedTableRows.length > 1) {
+                                          _includedTableRows.remove(r);
+                                        } else {
+                                          _includedTableRows.add(r);
+                                        }
+                                      })
+                                  : null,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: !_includedTableRows.contains(r)
+                                      ? scheme.errorContainer
+                                          .withValues(alpha: 0.14)
+                                      : (r.isOdd
+                                          ? scheme.surfaceContainerLow
+                                              .withValues(alpha: 0.6)
+                                          : Colors.transparent),
+                                  border: Border(
+                                    bottom: BorderSide(
+                                      color: scheme.outlineVariant
+                                          .withValues(alpha: 0.35),
+                                      width: 0.6,
+                                    ),
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    SizedBox(
+                                      width: rowNumWidth,
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 7,
+                                        ),
+                                        child: _showCustomizeColumns
+                                            ? Icon(
+                                                _includedTableRows.contains(r)
+                                                    ? Icons.check_box_rounded
+                                                    : Icons
+                                                        .check_box_outline_blank_rounded,
+                                                size: 16,
+                                                color: _includedTableRows
+                                                        .contains(r)
+                                                    ? scheme.primary
+                                                    : scheme.outline,
+                                              )
+                                            : Text(
+                                                '${r + 1}',
+                                                textAlign: TextAlign.center,
+                                                style: Theme.of(context)
+                                                    .textTheme
+                                                    .labelSmall
+                                                    ?.copyWith(
+                                                      color: scheme.outline,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                    ),
+                                              ),
+                                      ),
+                                    ),
+                                    for (final c in selectedCols)
+                                      _buildPreviewCell(
+                                        context: context,
+                                        scheme: scheme,
+                                        rowIdx: r,
+                                        colIdx: c,
+                                        width: colWidth,
+                                        value: c < grid.cells[r].length
+                                            ? grid.cells[r][c]
+                                            : '',
+                                        confidence:
+                                            (r < grid.cellConfidences.length &&
+                                                    c <
+                                                        grid.cellConfidences[r]
+                                                            .length)
+                                                ? grid.cellConfidences[r][c]
+                                                : 0.95,
+                                        skipped:
+                                            !_includedTableRows.contains(r),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          if (previewTotals.isNotEmpty)
+                            Container(
+                              color: AppTheme.accent.withValues(alpha: 0.14),
+                              padding: const EdgeInsets.symmetric(vertical: 7),
+                              child: Row(
+                                children: [
+                                  const SizedBox(
+                                    width: rowNumWidth,
+                                    child: Text(
+                                      'Σ',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w900,
+                                        color: AppTheme.accent,
+                                      ),
+                                    ),
+                                  ),
+                                  for (var pos = 0;
+                                      pos < selectedCols.length;
+                                      pos++)
+                                    SizedBox(
+                                      width: colWidth,
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                        ),
+                                        child: Text(
+                                          previewTotals.containsKey(
+                                            selectedCols[pos],
+                                          )
+                                              ? (previewTotals[selectedCols[pos]]! ==
+                                                      previewTotals[selectedCols[pos]]!
+                                                          .roundToDouble()
+                                                  ? previewTotals[
+                                                          selectedCols[pos]]!
+                                                      .toInt()
+                                                      .toString()
+                                                  : previewTotals[
+                                                          selectedCols[pos]]!
+                                                      .toStringAsFixed(2))
+                                              : (pos == 0 ? 'TOTAL' : ''),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w800,
+                                            color: AppTheme.accent,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+          // Compact Preview Legend / Tap-to-Edit hint
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            color: scheme.surfaceContainerHighest.withValues(alpha: 0.25),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Tap any cell to edit • ${_includedTableRows.length} rows ready',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurface.withValues(alpha: 0.72),
+                        ),
+                  ),
+                ),
+                if (lowConfCount > 0)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppTheme.warning.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      '$lowConfCount check',
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.warning,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPreviewCell({
+    required BuildContext context,
+    required ColorScheme scheme,
+    required int rowIdx,
+    required int colIdx,
+    required double width,
+    required String value,
+    required double confidence,
+    required bool skipped,
+  }) {
+    final isLowConf = confidence < 0.78 && value.trim().isNotEmpty;
+    final isNumeric = value.trim().isNotEmpty &&
+        double.tryParse(value.trim().replaceAll(',', '')) != null;
+    final cellBg = isLowConf
+        ? AppTheme.warning.withValues(alpha: 0.16)
+        : Colors.transparent;
+
+    return InkWell(
+      onTap: _isSaving || _showCustomizeColumns
+          ? null
+          : () => _editTablePreviewCell(rowIdx, colIdx),
+      child: Container(
+        width: width,
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+        decoration: BoxDecoration(
+          color: cellBg,
+          border: Border(
+            left: BorderSide(
+              color: scheme.outlineVariant.withValues(alpha: 0.3),
+              width: 0.6,
+            ),
+          ),
+        ),
+        child: Row(
+          children: [
+            if (isLowConf) ...[
+              Container(
+                width: 6,
+                height: 6,
+                margin: const EdgeInsets.only(right: 4),
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: AppTheme.warning,
+                ),
+              ),
+            ],
+            Expanded(
+              child: Text(
+                value.trim().isEmpty ? '—' : value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      fontWeight: isNumeric || isLowConf
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                      color: value.trim().isEmpty
+                          ? scheme.outline
+                          : (isLowConf
+                              ? AppTheme.warning
+                              : (isNumeric ? scheme.primary : scheme.onSurface)),
+                      decoration: skipped ? TextDecoration.lineThrough : null,
+                    ),
+              ),
             ),
           ],
         ),

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
 import '../../core/widgets/top_pull_down_drawer.dart';
+import '../../data/services/excel_service.dart';
 import '../../domain/entities/document_packs.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
@@ -36,13 +37,28 @@ class HomeScreen extends ConsumerWidget {
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.titleLarge,
             ),
-            Text(
-              googleAcc != null ? googleAcc.email : l10n.t('offline_mode'),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: scheme.onSurface.withValues(alpha: 0.6),
+            Row(
+              children: [
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: googleAcc != null ? AppTheme.accent : scheme.outline,
                   ),
+                ),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    googleAcc != null ? googleAcc.email : l10n.t('offline_mode'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurface.withValues(alpha: 0.62),
+                        ),
+                  ),
+                ),
+              ],
             ),
           ],
         ),
@@ -54,7 +70,7 @@ class HomeScreen extends ConsumerWidget {
                 googleAcc != null
                     ? Icons.cloud_done_rounded
                     : Icons.add_to_drive_rounded,
-                size: 18,
+                size: 17,
                 color: googleAcc != null ? AppTheme.accent : scheme.primary,
               ),
               label: Text(
@@ -76,51 +92,76 @@ class HomeScreen extends ConsumerWidget {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(
             AppTheme.s16,
-            AppTheme.s12,
+            AppTheme.s8,
             AppTheme.s16,
             AppTheme.s24,
           ),
           children: [
-            // 1. Primary Hero Card (Clear starting state or active workbook)
-            Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    scheme.primary,
-                    Color.lerp(scheme.primary, Colors.black, 0.22) ??
-                        scheme.primary,
-                  ],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: BorderRadius.circular(24),
-                boxShadow: [
-                  BoxShadow(
-                    color: scheme.primary.withValues(alpha: 0.20),
-                    blurRadius: 18,
-                    offset: const Offset(0, 8),
+            // 1. Two Primary 1-Tap Actions: Upload Excel & Scan Paper
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: _PrimaryActionTile(
+                      icon: Icons.upload_file_rounded,
+                      color: scheme.primary,
+                      title: l10n.t('upload_excel'),
+                      subtitle: l10n.t('upload_excel_sub'),
+                      filled: false,
+                      onTap: () => pickAndUploadExcelWorkbook(
+                        context,
+                        ref,
+                        activateOnCurrentSession: true,
+                        openEditorOnSuccess: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _PrimaryActionTile(
+                      icon: Icons.document_scanner_rounded,
+                      color: AppTheme.accent,
+                      title: l10n.t('scan_paper'),
+                      subtitle: l10n.t('scan_paper_sub'),
+                      filled: true,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        ref.read(navIndexProvider.notifier).setIndex(1);
+                      },
+                    ),
                   ),
                 ],
               ),
-              padding: const EdgeInsets.all(20),
+            ),
+            const SizedBox(height: AppTheme.s16),
+
+            // 2. Clean Active Sheet Card (Always clear what sheet you're working in)
+            SmartCard(
+              borderColor: preview != null
+                  ? scheme.primary.withValues(alpha: 0.25)
+                  : null,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Container(
-                        padding: const EdgeInsets.all(11),
+                        padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(14),
+                          color: (preview != null
+                                  ? AppTheme.accent
+                                  : scheme.primary)
+                              .withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(12),
                         ),
                         child: Icon(
                           preview != null
                               ? Icons.table_chart_rounded
-                              : Icons.auto_awesome_mosaic_rounded,
-                          color: Colors.white,
-                          size: 24,
+                              : Icons.note_add_outlined,
+                          color:
+                              preview != null ? AppTheme.accent : scheme.primary,
+                          size: 22,
                         ),
                       ),
                       const SizedBox(width: 12),
@@ -129,50 +170,100 @@ class HomeScreen extends ConsumerWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
+                              l10n.t('active_sheet_label'),
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.7,
+                                color: scheme.primary,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
                               preview != null
-                                  ? preview.fileName
+                                  ? ExcelService.cleanDisplayTitle(
+                                      preview.fileName,
+                                    )
                                   : l10n.t('app_name'),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 20,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: -0.3,
-                              ),
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w800),
                             ),
-                            const SizedBox(height: 3),
                             Text(
                               preview != null
-                                  ? '${preview.activeSheet} • ${preview.totalDataRows} rows ready'
-                                  : 'Create a sheet below or tap Scan tab to capture any paper',
-                              maxLines: 2,
+                                  ? '${preview.activeSheet} • ${preview.totalDataRows} rows • ${preview.headers.length} columns'
+                                  : 'Upload an Excel file or create a new sheet',
+                              maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.88),
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w500,
-                              ),
+                              style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ],
                         ),
                       ),
-                      if (preview != null) ...[
-                        const SizedBox(width: 6),
+                      if (preview != null)
                         TextButton(
                           style: TextButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            backgroundColor:
-                                Colors.white.withValues(alpha: 0.16),
                             visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
                           ),
                           onPressed: () =>
                               _showSwitchExcelOptions(context, ref),
                           child: Text(l10n.t('switch_sheet')),
                         ),
-                      ],
                     ],
                   ),
+                  if (preview != null && preview.headers.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final h in preview.headers
+                            .where((e) => e.trim().isNotEmpty)
+                            .take(4))
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.surfaceContainerHighest
+                                  .withValues(alpha: 0.55),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              h.trim(),
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .labelSmall
+                                  ?.copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        if (preview.headers
+                                .where((e) => e.trim().isNotEmpty)
+                                .length >
+                            4)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.surfaceContainerHighest
+                                  .withValues(alpha: 0.55),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              '+${preview.headers.where((e) => e.trim().isNotEmpty).length - 4}',
+                              style: Theme.of(context).textTheme.labelSmall,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
                   if (workspace.pendingSyncCount > 0) ...[
                     const SizedBox(height: 10),
                     GestureDetector(
@@ -191,31 +282,29 @@ class HomeScreen extends ConsumerWidget {
                       },
                       child: StatusPill(
                         label: '${workspace.pendingSyncCount} Pending Sync',
-                        color: const Color(0xFFFDE68A),
+                        color: AppTheme.warning,
                         icon: Icons.cloud_upload_outlined,
                       ),
                     ),
                   ],
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 14),
                   if (preview != null)
                     Row(
                       children: [
                         Expanded(
                           flex: 3,
                           child: FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: AppTheme.accent,
-                              foregroundColor: Colors.white,
-                            ),
                             onPressed: () => showExcelWorkbookPreviewSheet(
                               context,
                               preview,
                             ),
                             icon: const Icon(Icons.edit_note_rounded, size: 19),
-                            label: Text(
-                              l10n.t('open_and_use'),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            label: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                l10n.t('open_sheet'),
+                                maxLines: 1,
+                              ),
                             ),
                           ),
                         ),
@@ -223,22 +312,18 @@ class HomeScreen extends ConsumerWidget {
                         Expanded(
                           flex: 2,
                           child: OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: Colors.white,
-                              side: BorderSide(
-                                color: Colors.white.withValues(alpha: 0.45),
-                              ),
-                            ),
                             onPressed: () => shareExcelWorkbookSheet(
                               context,
                               ref,
                               preview: preview,
                             ),
                             icon: const Icon(Icons.share_outlined, size: 18),
-                            label: Text(
-                              l10n.t('share_xlsx'),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            label: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                l10n.t('share_xlsx'),
+                                maxLines: 1,
+                              ),
                             ),
                           ),
                         ),
@@ -248,39 +333,32 @@ class HomeScreen extends ConsumerWidget {
                     Row(
                       children: [
                         Expanded(
-                          flex: 3,
                           child: FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: AppTheme.accent,
-                              foregroundColor: Colors.white,
-                            ),
                             onPressed: () =>
                                 _showQuickCreateSheetDialog(context, ref),
                             icon: const Icon(Icons.add_rounded, size: 19),
-                            label: Text(
-                              l10n.t('create_sample_excel'),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            label: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                l10n.t('create_sample_excel'),
+                                maxLines: 1,
+                              ),
                             ),
                           ),
                         ),
                         const SizedBox(width: 8),
                         Expanded(
-                          flex: 2,
                           child: OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: Colors.white,
-                              side: BorderSide(
-                                color: Colors.white.withValues(alpha: 0.45),
-                              ),
+                            onPressed: () => pickAndUploadExcelWorkbook(
+                              context,
+                              ref,
+                              activateOnCurrentSession: true,
+                              openEditorOnSuccess: true,
                             ),
-                            onPressed: () =>
-                                _showSwitchExcelOptions(context, ref),
-                            icon: const Icon(Icons.folder_open_rounded, size: 18),
-                            label: const Text(
-                              'Open',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            icon: const Icon(Icons.upload_file_rounded, size: 18),
+                            label: const FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text('Upload', maxLines: 1),
                             ),
                           ),
                         ),
@@ -289,133 +367,43 @@ class HomeScreen extends ConsumerWidget {
                 ],
               ),
             ),
-            const SizedBox(height: AppTheme.s20),
+            const SizedBox(height: AppTheme.s12),
 
-            // 2. Clear Interactive Quick Actions List (every row is 1-tap & obvious)
-            const SectionHeader(title: 'Quick Actions'),
-            const SizedBox(height: AppTheme.s8),
-            SmartCard(
-              padding: EdgeInsets.zero,
-              child: Column(
-                children: [
-                  ListTile(
-                    leading: Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: AppTheme.accent.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(11),
-                      ),
-                      child: const Icon(
-                        Icons.document_scanner_rounded,
-                        color: AppTheme.accent,
-                        size: 20,
-                      ),
+            // 3. Compact 1-Row Quick Shortcuts (New Sheet & All Saved Sheets)
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    onPressed: () => _showQuickCreateSheetDialog(context, ref),
+                    icon: const Icon(Icons.add_box_outlined, size: 18),
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(l10n.t('new_blank_sheet'), maxLines: 1),
                     ),
-                    title: const Text('Scan Paper to Excel'),
-                    subtitle: const Text(
-                      'Capture paper or pick multiple photos to auto-fill',
-                    ),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      ref.read(navIndexProvider.notifier).setIndex(1);
-                    },
                   ),
-                  const Divider(indent: 66),
-                  ListTile(
-                    leading: Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: AppTheme.accent.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(11),
-                      ),
-                      child: const Icon(
-                        Icons.folder_copy_outlined,
-                        color: AppTheme.accent,
-                        size: 20,
-                      ),
-                    ),
-                    title: Text(
-                      '${l10n.t('saved_sheets')} (${workspace.sessions.length})',
-                    ),
-                    subtitle: const Text('View, edit, or export your workbooks'),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () {
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () {
                       HapticFeedback.selectionClick();
                       ref.read(navIndexProvider.notifier).setIndex(2);
                     },
-                  ),
-                  const Divider(indent: 66),
-                  ListTile(
-                    leading: Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: scheme.primary.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(11),
+                    icon: const Icon(Icons.folder_copy_outlined, size: 18),
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '${l10n.t('saved_sheets')} (${workspace.sessions.length})',
+                        maxLines: 1,
                       ),
-                      child: Icon(
-                        Icons.upload_file_rounded,
-                        color: scheme.primary,
-                        size: 20,
-                      ),
-                    ),
-                    title: const Text('Upload Excel / CSV File'),
-                    subtitle: const Text('Open any .xlsx or .csv from your phone'),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () => pickAndUploadExcelWorkbook(
-                      context,
-                      ref,
-                      activateOnCurrentSession: true,
                     ),
                   ),
-                  const Divider(indent: 66),
-                  ListTile(
-                    leading: Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF0F766E).withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(11),
-                      ),
-                      child: const Icon(
-                        Icons.add_to_drive_rounded,
-                        color: Color(0xFF0F766E),
-                        size: 20,
-                      ),
-                    ),
-                    title: Text(
-                      googleAcc != null
-                          ? 'Browse Google Drive Sheets'
-                          : 'Connect Google Drive',
-                    ),
-                    subtitle: Text(
-                      googleAcc != null
-                          ? 'Synced with ${googleAcc.email}'
-                          : 'Save and sync live Google Sheets',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () async {
-                      final outcome =
-                          await showGoogleDrivePickerSheet(context, ref);
-                      if (outcome != null && context.mounted) {
-                        await showExcelWorkbookPreviewSheet(
-                          context,
-                          outcome.preview,
-                        );
-                      }
-                    },
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
             const SizedBox(height: AppTheme.s20),
 
-            // 3. One-Tap Starter Templates
+            // 4. Ready-Made Templates (1-Tap Starter Sheets)
             SectionHeader(
               title: l10n.t('document_packs'),
               trailing: IconButton(
@@ -427,7 +415,7 @@ class HomeScreen extends ConsumerWidget {
             ),
             const SizedBox(height: AppTheme.s8),
             SizedBox(
-              height: 120,
+              height: 126,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 itemCount: DocumentPack.builtInPacks.length,
@@ -435,7 +423,7 @@ class HomeScreen extends ConsumerWidget {
                 itemBuilder: (ctx, idx) {
                   final pack = DocumentPack.builtInPacks[idx];
                   return SizedBox(
-                    width: 204,
+                    width: 206,
                     child: SmartCard(
                       padding: const EdgeInsets.all(12),
                       onTap: () async {
@@ -446,32 +434,48 @@ class HomeScreen extends ConsumerWidget {
                         if (!context.mounted) return;
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
+                            backgroundColor: AppTheme.accent,
                             content: Text(
-                              'Ready: ${created.fileName} (${pack.headers.length} columns). Point camera to scan!',
-                            ),
-                            action: SnackBarAction(
-                              label: l10n.t('nav_scan'),
-                              onPressed: () =>
-                                  ref.read(navIndexProvider.notifier).setIndex(1),
+                              'Created ${ExcelService.cleanDisplayTitle(created.fileName)} (${pack.headers.length} columns)',
                             ),
                           ),
                         );
+                        await showExcelWorkbookPreviewSheet(context, created);
                       },
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            pack.category.toUpperCase(),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 10,
-                              letterSpacing: 0.6,
-                              fontWeight: FontWeight.w700,
-                              color: scheme.primary,
-                            ),
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: scheme.primary.withValues(alpha: 0.1),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  pack.category.toUpperCase(),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    letterSpacing: 0.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: scheme.primary,
+                                  ),
+                                ),
+                              ),
+                              const Spacer(),
+                              Text(
+                                '${pack.headers.length} cols',
+                                style: Theme.of(context).textTheme.labelSmall,
+                              ),
+                            ],
                           ),
-                          const SizedBox(height: 5),
+                          const SizedBox(height: 8),
                           Text(
                             pack.title,
                             maxLines: 1,
@@ -481,12 +485,14 @@ class HomeScreen extends ConsumerWidget {
                               fontSize: 13.5,
                             ),
                           ),
-                          const SizedBox(height: 3),
-                          Text(
-                            pack.subtitle,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodySmall,
+                          const SizedBox(height: 4),
+                          Expanded(
+                            child: Text(
+                              pack.subtitle,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
                           ),
                         ],
                       ),
@@ -576,26 +582,27 @@ class HomeScreen extends ConsumerWidget {
             const SizedBox(height: 8),
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.add_rounded, color: AppTheme.accent),
-              title: const Text('Create New Blank Excel'),
-              subtitle: const Text('Start a fresh file or pick a template'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _showQuickCreateSheetDialog(context, ref);
-              },
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.upload_file_rounded),
-              title: const Text('Upload Excel / CSV File'),
-              subtitle: const Text('Pick a file from phone storage'),
+              leading: const Icon(Icons.upload_file_rounded, color: AppTheme.primary),
+              title: const Text('Upload Any File (Excel, PDF, PPT, TXT, Image)'),
+              subtitle: const Text('Auto-scan & convert to Excel with preview'),
               onTap: () {
                 Navigator.pop(ctx);
                 pickAndUploadExcelWorkbook(
                   context,
                   ref,
                   activateOnCurrentSession: true,
+                  openEditorOnSuccess: true,
                 );
+              },
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.add_rounded, color: AppTheme.accent),
+              title: const Text('Create New Blank Excel'),
+              subtitle: const Text('Start a fresh file or pick a template'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _showQuickCreateSheetDialog(context, ref);
               },
             ),
             ListTile(
@@ -640,6 +647,112 @@ class HomeScreen extends ConsumerWidget {
           content: Text('Created "${preview.fileName}" ready for scanning!'),
         ),
       );
+      await showExcelWorkbookPreviewSheet(context, preview);
     }
+  }
+}
+
+class _PrimaryActionTile extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final String title;
+  final String subtitle;
+  final bool filled;
+  final VoidCallback onTap;
+
+  const _PrimaryActionTile({
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.subtitle,
+    required this.filled,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final bg = filled
+        ? color
+        : scheme.surface;
+    final border = filled
+        ? color
+        : color.withValues(alpha: 0.35);
+    final fg = filled ? Colors.white : scheme.onSurface;
+    final subFg = filled
+        ? Colors.white.withValues(alpha: 0.88)
+        : scheme.onSurface.withValues(alpha: 0.65);
+
+    return Container(
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: border, width: filled ? 0 : 1.2),
+        boxShadow: filled
+            ? [
+                BoxShadow(
+                  color: color.withValues(alpha: 0.22),
+                  blurRadius: 14,
+                  offset: const Offset(0, 6),
+                ),
+              ]
+            : null,
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(20),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(20),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: filled
+                        ? Colors.white.withValues(alpha: 0.20)
+                        : color.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    icon,
+                    color: filled ? Colors.white : color,
+                    size: 22,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w800,
+                    color: fg,
+                    height: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  subtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: subFg,
+                    height: 1.25,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

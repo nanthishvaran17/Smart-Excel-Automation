@@ -1055,6 +1055,72 @@ void main() {
     expect(parsed.cells[1], ['Sub-2', '100', '', '', 'Very Good']);
     expect(TableDetectorService.isCoherentTableGrid(parsed), isTrue);
   });
+
+  test('uploadWorkbookFromPickedFile creates named session and supports .tsv & Unicode filenames', () async {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+
+    final tempDir = await Directory.systemTemp.createTemp('sms_upload_named_');
+    addTearDown(() => tempDir.delete(recursive: true));
+
+    final db = LocalDatabase(customPath: p.join(tempDir.path, 'named.db'));
+    final storage = SqliteStorageRepository(db);
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tempDir);
+
+    // Verify .tsv conversion works cleanly
+    final tsvBytes = Uint8List.fromList(
+      utf8.encode('ID\tItem\tAmount\nT1\tMilk\t64\n'),
+    );
+    final tsvPath = await excelSvc.persistUploadedWorkbook(
+      bytes: tsvBytes,
+      originalFileName: 'daily_log.tsv',
+    );
+    final tsvPreview = await excelSvc.inspectWorkbook(tsvPath);
+    expect(tsvPreview.headers, ['ID', 'Item', 'Amount']);
+    expect(tsvPreview.sampleRows.first, ['T1', 'Milk', '64']);
+
+    final container = ProviderContainer(
+      overrides: [
+        localDatabaseProvider.overrideWithValue(db),
+        storageRepositoryProvider.overrideWithValue(storage),
+        excelServiceProvider.overrideWithValue(excelSvc),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await db.close();
+    });
+
+    final notifier = container.read(workspaceProvider.notifier);
+    await notifier.loadAll();
+
+    final book1 = Excel.createExcel();
+    book1['Sheet1'].appendRow([TextCellValue('ID'), TextCellValue('Amount')]);
+    book1['Sheet1'].appendRow([TextCellValue('A1'), TextCellValue('100')]);
+    final bytes1 = Uint8List.fromList(book1.save()!);
+
+    // First upload renames untouched Quick Scan Sheet cleanly
+    await notifier.uploadWorkbookFromPickedFile(
+      bytes: bytes1,
+      originalFileName: 'வரவு_செலவு.xlsx',
+      activateOnCurrentSession: true,
+    );
+    var ws = container.read(workspaceProvider);
+    expect(ws.activeSession?.title, 'வரவு_செலவு');
+
+    // Simulate a scan on the first sheet, then upload a second sheet -> keeps both!
+    await storage.saveSession(ws.activeSession!.copyWith(scannedCount: 1));
+    await notifier.loadAll(skipGoogleSilentAuth: true);
+
+    await notifier.uploadWorkbookFromPickedFile(
+      bytes: tsvBytes,
+      originalFileName: 'Shop_Sales.tsv',
+      activateOnCurrentSession: true,
+    );
+    ws = container.read(workspaceProvider);
+    expect(ws.activeSession?.title, 'Shop_Sales');
+    expect(ws.sessions.map((s) => s.title), containsAll(['வரவு_செலவு', 'Shop_Sales']));
+  });
 }
 
 class _DirectHttpOverrides extends HttpOverrides {}

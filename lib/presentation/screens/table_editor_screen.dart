@@ -573,7 +573,7 @@ class _TableEditorScreenState extends ConsumerState<TableEditorScreen> {
               );
               if (!mounted || val == null) return;
               if (val == 'template') await _saveTemplate();
-              if (!mounted) return;
+              if (!context.mounted) return;
               if (val == 'access') showSheetAccessDialog(context, ref);
             },
           ),

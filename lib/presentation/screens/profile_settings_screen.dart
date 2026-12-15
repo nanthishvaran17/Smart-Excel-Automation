@@ -99,13 +99,6 @@ class _ProfileSettingsScreenState
     return Scaffold(
       appBar: AppBar(
         title: Text(l10n.t('profile_title')),
-        actions: [
-          IconButton(
-            tooltip: 'How to Use',
-            onPressed: () => _showQuickGuideSheet(context),
-            icon: const Icon(Icons.help_outline_rounded),
-          ),
-        ],
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(

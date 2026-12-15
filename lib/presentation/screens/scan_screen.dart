@@ -1652,21 +1652,27 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                   const SizedBox(height: 8),
                   Row(
                     children: [
-                      OutlinedButton.icon(
-                        onPressed: () async {
-                          final preview = await showCreateNewSheetBottomSheet(
-                            context,
-                            ref,
-                          );
-                          if (preview != null && ctx.mounted) {
-                            setSheetState(() {});
-                          }
-                        },
-                        icon: const Icon(Icons.add_rounded, size: 18),
-                        label: const Text('New Excel'),
+                      Flexible(
+                        child: OutlinedButton.icon(
+                          onPressed: () async {
+                            final preview = await showCreateNewSheetBottomSheet(
+                              context,
+                              ref,
+                            );
+                            if (preview != null && ctx.mounted) {
+                              setSheetState(() {});
+                            }
+                          },
+                          icon: const Icon(Icons.add_rounded, size: 18),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('New Excel', maxLines: 1),
+                          ),
+                        ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
                       Expanded(
+                        flex: 2,
                         child: FilledButton.icon(
                           style: FilledButton.styleFrom(
                             backgroundColor: AppTheme.accent,
@@ -1688,7 +1694,10 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                             Navigator.pop(ctx);
                           },
                           icon: const Icon(Icons.play_arrow_rounded),
-                          label: const Text('Start Auto-Saving'),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('Start Auto-Saving', maxLines: 1),
+                          ),
                         ),
                       ),
                     ],
@@ -1745,24 +1754,30 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               const SizedBox(height: 8),
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.add_rounded, color: AppTheme.accent),
-                title: const Text('Create New Excel'),
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  await showCreateNewSheetBottomSheet(context, ref);
-                },
-              ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.upload_file_rounded),
-                title: const Text('Upload Excel / CSV File'),
+                leading: const Icon(
+                  Icons.upload_file_rounded,
+                  color: AppTheme.primary,
+                ),
+                title: const Text('Upload File (Excel, PDF, PPT, TXT, Image)'),
+                subtitle: const Text('Scan & convert any file or pick an .xlsx'),
                 onTap: () async {
                   Navigator.pop(ctx);
                   await pickAndUploadExcelWorkbook(
                     context,
                     ref,
                     activateOnCurrentSession: true,
+                    openEditorOnSuccess: false,
                   );
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.add_rounded, color: AppTheme.accent),
+                title: const Text('Create New Excel'),
+                subtitle: const Text('Start fresh or pick a ready template'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  await showCreateNewSheetBottomSheet(context, ref);
                 },
               ),
               if (ref.read(workspaceProvider).excelPreview != null)
@@ -1770,6 +1785,11 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.visibility_outlined),
                   title: const Text('View Current Sheet'),
+                  subtitle: Text(
+                    ExcelService.cleanDisplayTitle(
+                      ref.read(workspaceProvider).excelPreview!.fileName,
+                    ),
+                  ),
                   onTap: () async {
                     final preview = ref.read(workspaceProvider).excelPreview;
                     Navigator.pop(ctx);
@@ -1782,6 +1802,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.tune_rounded),
                 title: const Text('Advanced Sheet Setup'),
+                subtitle: const Text('Target column, value type & templates'),
                 onTap: () {
                   Navigator.pop(ctx);
                   Navigator.of(context).push(

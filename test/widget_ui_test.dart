@@ -401,7 +401,61 @@ void main() {
     expect(find.text('Choose Columns (2/6)'), findsOneWidget);
     expect(find.text('Reg → Col A'), findsOneWidget);
     expect(find.text('Mark → Col B'), findsOneWidget);
-    expect(find.text('21CS101  •  94'), findsOneWidget);
+    expect(find.text('21CS101'), findsOneWidget);
+    expect(find.text('94'), findsOneWidget);
+  });
+
+  testWidgets('ScanToSheetPopup shows color-coded grid, live header colors, and Confirm & Open Excel for imported files',
+      (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    const pdfGrid = DetectedTableGrid(
+      rowDividers: [0.1, 0.5, 0.9],
+      colDividers: [0.05, 0.45, 0.95],
+      detectedHeaders: ['Item', 'Amount'],
+      cells: [
+        ['Milk', '64'],
+        ['Coffee', '180'],
+      ],
+      cellConfidences: [
+        [0.95, 0.95],
+        [0.95, 0.65],
+      ],
+    );
+
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: SmartMarkScanApp(
+          homeOverride: Scaffold(
+            body: ScanToSheetPopup(
+              tableGrid: pdfGrid,
+              sourceFormatLabel: 'PDF',
+              sourceFileName: 'Expenses.pdf',
+              suggestedNewSheetTitle: 'Expenses',
+              defaultCreateNewSheet: true,
+              confirmOpensExcel: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('PDF'), findsOneWidget);
+    expect(find.text('New Excel (.xlsx)'), findsOneWidget);
+    expect(find.text('A • Item'), findsOneWidget);
+    expect(find.text('B • Amount'), findsOneWidget);
+    expect(find.text('Milk'), findsOneWidget);
+    expect(find.text('180'), findsOneWidget);
+    expect(find.text('1 check'), findsOneWidget);
+    expect(find.text('Confirm & Open Excel'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Royal Blue'));
+    await tester.pumpAndSettle();
+    expect(find.text('Royal Blue'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   for (final entry in <String, Widget>{
@@ -711,6 +765,90 @@ void main() {
     expect(find.text('A • ID'), findsOneWidget);
     expect(find.text('INV-1'), findsOneWidget);
     expect(find.text('Done'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('HomeScreen displays 1-tap Upload Excel & Scan Paper tiles cleanly at 360x640',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    const preview = ExcelWorkbookPreview(
+      filePath: '/tmp/Monthly_Ledger.xlsx',
+      fileName: 'Monthly_Ledger.xlsx',
+      sheetNames: ['Jan'],
+      activeSheet: 'Jan',
+      headers: ['ID', 'Item', 'Amount'],
+      sampleRows: [
+        ['1', 'Rent', '5000'],
+      ],
+      totalDataRows: 1,
+      keyColumnLetter: 'A',
+      labelColumnLetter: 'B',
+      suggestedTargetColumnLetter: 'C',
+      keyToRowIndex: {'1': 1},
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWith(
+            () => _PresetWorkspaceNotifier(preview),
+          ),
+        ],
+        child: const SmartMarkScanApp(homeOverride: HomeScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Monthly_Ledger'), findsOneWidget);
+    expect(find.text('Open Sheet'), findsOneWidget);
+    expect(find.text('Upload Any File'), findsOneWidget);
+    expect(find.text('Scan Paper'), findsOneWidget);
+    expect(find.text('New Sheet'), findsOneWidget);
+    expect(find.text('More Ways to Start'), findsNothing);
+    expect(find.text('One-Tap Document Packs'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('ExcelPreviewSheet offers Add First Column CTA on an empty worksheet tab',
+      (tester) async {
+    const emptyPreview = ExcelWorkbookPreview(
+      filePath: '/tmp/Empty.xlsx',
+      fileName: 'Empty.xlsx',
+      sheetNames: ['Sheet1'],
+      activeSheet: 'Sheet1',
+      headers: [],
+      sampleRows: [],
+      totalDataRows: 0,
+      keyToRowIndex: {},
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: SmartMarkScanApp(
+          homeOverride: Scaffold(
+            body: Builder(
+              builder: (ctx) => Center(
+                child: FilledButton(
+                  onPressed: () =>
+                      showExcelWorkbookPreviewSheet(ctx, emptyPreview),
+                  child: const Text('Open Empty'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Open Empty'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('This worksheet tab is currently empty.'), findsOneWidget);
+    expect(find.text('Add First Column'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

@@ -69,6 +69,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
         context,
         ref,
         activateOnCurrentSession: true,
+        openEditorOnSuccess: false,
       );
       if (preview != null && mounted) {
         setState(() {
@@ -550,6 +551,10 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                     children: [
                       if (existing != null) ...[
                         TextButton(
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            minimumSize: Size.zero,
+                          ),
                           onPressed: isBusy
                               ? null
                               : () async {
@@ -563,18 +568,27 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                             style: TextStyle(color: AppTheme.danger),
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 4),
                       ],
                       Expanded(
                         child: OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          ),
                           onPressed: isBusy ? null : () => Navigator.pop(ctx),
-                          child: const Text('Cancel'),
+                          child: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('Cancel', maxLines: 1),
+                          ),
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
                       Expanded(
                         flex: 2,
                         child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
                           onPressed: isBusy ? null : connectCloud,
                           icon: isBusy
                               ? const SizedBox(
@@ -585,8 +599,15 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                                     color: Colors.white,
                                   ),
                                 )
-                              : const Icon(Icons.cloud_download_rounded),
-                          label: Text(isBusy ? 'Connecting...' : 'Connect & Load'),
+                              : const Icon(Icons.cloud_download_rounded, size: 18),
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              isBusy ? 'Connecting...' : 'Connect & Load',
+                              maxLines: 1,
+                              softWrap: false,
+                            ),
+                          ),
                         ),
                       ),
                     ],
@@ -920,23 +941,45 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                   ),
                   const SizedBox(height: AppTheme.s8),
                 ],
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.tonalIcon(
-                    onPressed: _isLoadingExcel ? null : _showExcelSourcePopup,
-                    icon: _isLoadingExcel
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.table_view_rounded),
-                    label: Text(
-                      _isLoadingExcel
-                          ? 'Loading...'
-                          : l10n.t('choose_excel_source'),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: _isLoadingExcel ? null : _pickNormalExcelFile,
+                        icon: _isLoadingExcel
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.upload_file_rounded, size: 18),
+                        label: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            _isLoadingExcel ? 'Loading...' : 'Upload Excel',
+                            maxLines: 1,
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        onPressed: _isLoadingExcel ? null : _showExcelSourcePopup,
+                        icon: const Icon(Icons.table_view_rounded, size: 18),
+                        label: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            l10n.t('choose_excel_source'),
+                            maxLines: 1,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),

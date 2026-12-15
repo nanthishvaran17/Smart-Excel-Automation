@@ -12,6 +12,7 @@ import '../../data/repositories/local_storage_repository.dart';
 import '../../data/repositories/sync_backup_repository.dart';
 import '../../data/services/ai_vision_ocr_service.dart';
 import '../../data/services/auth_security_service.dart';
+import '../../data/services/document_import_service.dart';
 import '../../data/services/excel_automation_service.dart';
 import '../../data/services/excel_service.dart';
 import '../../data/services/google_auth_service.dart';
@@ -72,6 +73,10 @@ final aiVisionOcrServiceProvider = Provider<AiVisionOcrService>((ref) {
 
 final excelServiceProvider = Provider<ExcelService>((ref) {
   return ExcelService();
+});
+
+final documentImportServiceProvider = Provider<DocumentImportService>((ref) {
+  return const DocumentImportService();
 });
 
 final excelAutomationServiceProvider = Provider<ExcelAutomationService>((ref) {
@@ -729,7 +734,9 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     bool skipGoogleSilentAuth = false,
     bool refreshExcelPreview = true,
   }) async {
-    state = state.copyWith(isLoading: true);
+    if (state.excelPreview == null && state.sessions.isEmpty) {
+      state = state.copyWith(isLoading: true);
+    }
     final storage = ref.read(storageRepositoryProvider);
     await storage.initialize();
 
@@ -1115,18 +1122,40 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     );
     await disconnectGoogleSheet();
     final preview = await loadWorkbookFromPath(persistedPath);
-    if (activateOnCurrentSession && state.activeSession != null) {
-      final updated = state.activeSession!.copyWith(
-        excelFilePath: persistedPath,
-        sheetName: preview.activeSheet,
-        targetColumn: preview.suggestedTargetColumnLetter ??
-            state.activeSession!.targetColumn,
-        keyColumnLetter: preview.keyColumnLetter,
-        updatedAt: DateTime.now(),
-      );
-      await ref.read(storageRepositoryProvider).saveSession(updated);
-      state = state.copyWith(activeSession: updated);
-      await loadAll(skipGoogleSilentAuth: true, refreshExcelPreview: false);
+    if (activateOnCurrentSession) {
+      final rawTitle = ExcelService.cleanDisplayTitle(originalFileName);
+      final displayTitle =
+          rawTitle.isNotEmpty ? rawTitle : ExcelService.cleanDisplayTitle(preview.fileName);
+      final current = state.activeSession;
+      final isUntouchedStarter = current != null &&
+          current.title == 'Quick Scan Sheet' &&
+          current.scannedCount == 0 &&
+          current.excelFilePath.endsWith('Quick_Scan_Sheet.xlsx');
+
+      if (isUntouchedStarter) {
+        final updated = current.copyWith(
+          title: displayTitle,
+          excelFilePath: persistedPath,
+          sheetName: preview.activeSheet,
+          targetColumn:
+              preview.suggestedTargetColumnLetter ?? current.targetColumn,
+          keyColumnLetter: preview.keyColumnLetter,
+          updatedAt: DateTime.now(),
+        );
+        await ref.read(storageRepositoryProvider).saveSession(updated);
+        state = state.copyWith(activeSession: updated);
+        await loadAll(skipGoogleSilentAuth: true, refreshExcelPreview: false);
+      } else {
+        await createOrActivateSession(
+          title: displayTitle,
+          excelFilePath: persistedPath,
+          sheetName: preview.activeSheet,
+          targetColumn: preview.suggestedTargetColumnLetter ?? 'C',
+          keyColumnLetter: preview.keyColumnLetter,
+          valueType: ColumnValueType.text,
+          mode: current?.mode ?? ScanMode.table,
+        );
+      }
     }
     return preview;
   }

@@ -10,6 +10,7 @@ import 'package:smart_mark_scan/data/services/excel_automation_service.dart';
 import 'package:smart_mark_scan/data/services/excel_service.dart';
 import 'package:smart_mark_scan/data/services/ocr_service.dart';
 import 'package:smart_mark_scan/domain/services/validation_engine.dart';
+import 'package:smart_mark_scan/presentation/providers/app_providers.dart';
 import 'package:smart_mark_scan/presentation/screens/setup_screen.dart';
 import 'package:smart_mark_scan/presentation/widgets/excel_power_sheets.dart';
 import 'package:smart_mark_scan/presentation/widgets/excel_preview_sheet.dart';
@@ -1065,4 +1066,168 @@ Rice ₹320
     expect(tester.widget<TextField>(barField).controller?.text, '=B2+');
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'ExcelPreviewSheet clears inline formula bar when switching worksheet tabs',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    late Directory tmp;
+    late ExcelService excelSvc;
+    late ExcelWorkbookPreview ordersPreview;
+    late ExcelWorkbookPreview summaryPreview;
+    await tester.runAsync(() async {
+      tmp = await Directory.systemTemp.createTemp('sms_tab_reset_');
+      excelSvc = ExcelService(documentsDirectoryProvider: () async => tmp);
+      final filePath = await excelSvc.createNewWorkbook(
+        title: 'tab_reset',
+        sheetName: 'Orders',
+        headers: ['Item', 'Cost'],
+        initialRows: [
+          ['Paper', '850'],
+          ['Ink', '320'],
+        ],
+      );
+      await excelSvc.createNewSheetTab(
+        filePath: filePath,
+        newSheetName: 'Summary',
+        headers: ['Metric', 'Amount'],
+      );
+      ordersPreview = await excelSvc.inspectWorkbook(
+        filePath,
+        preferredSheet: 'Orders',
+      );
+      summaryPreview = await excelSvc.inspectWorkbook(
+        filePath,
+        preferredSheet: 'Summary',
+      );
+    });
+    addTearDown(() => tester.runAsync(() => tmp.delete(recursive: true)));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          excelServiceProvider.overrideWithValue(excelSvc),
+          workspaceProvider.overrideWith(
+            () => _TabTestWorkspaceNotifier({
+              'Orders': ordersPreview,
+              'Summary': summaryPreview,
+            }, ordersPreview),
+          ),
+        ],
+        child: SmartMarkScanApp(
+          homeOverride: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: FilledButton(
+                  onPressed: () =>
+                      showExcelWorkbookPreviewSheet(context, ordersPreview),
+                  child: const Text('Open Workbook'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Open Workbook'));
+    await tester.pumpAndSettle();
+
+    // Activate inline cell on Orders tab
+    await tester.tap(find.text('320').last);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Save cell'), findsOneWidget);
+
+    // Switch to Summary tab -> inline bar must dismiss instead of holding stale Orders cell
+    await tester.tap(find.text('Summary'));
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('Save cell'), findsNothing);
+    expect(find.text('A • Metric'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final size in const [Size(320, 568), Size(360, 640), Size(412, 915)]) {
+    testWidgets(
+        'Find & Replace bottom sheet buttons stay single-line without wrapping or overflow at ${size.width.toInt()}x${size.height.toInt()}',
+        (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      const preview = ExcelWorkbookPreview(
+        filePath: 'quick_scan.xlsx',
+        fileName: 'Quick_Scan.xlsx',
+        sheetNames: ['Sheet1'],
+        activeSheet: 'Sheet1',
+        headers: ['Name', 'Amount', 'Status'],
+        sampleRows: [
+          ['Ravi', '100', 'Pending'],
+          ['Anu', '250', 'Paid'],
+        ],
+        sampleRowSheetIndices: [1, 2],
+        keyToRowIndex: {'Ravi': 1, 'Anu': 2},
+        totalDataRows: 2,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: SmartMarkScanApp(
+            homeOverride: Scaffold(
+              body: Builder(
+                builder: (ctx) => Consumer(
+                  builder: (ctx, ref, _) => Center(
+                    child: FilledButton(
+                      onPressed: () => showBulkFillAndReplaceSheet(
+                        ctx,
+                        ref,
+                        preview,
+                        initialAction: BulkColumnAction.findAndReplace,
+                        onHighlightMatches: (_) {},
+                      ),
+                      child: const Text('Open Find Replace'),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Open Find Replace'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Highlight'), findsOneWidget);
+      expect(find.text('Replace All'), findsOneWidget);
+      // Verify Highlight text never wraps onto 2 lines like "Highlig\nht"
+      expect(tester.getSize(find.text('Highlight')).height, lessThan(26));
+      expect(tester.getSize(find.text('Replace All')).height, lessThan(26));
+      expect(tester.takeException(), isNull);
+    });
+  }
+}
+
+class _TabTestWorkspaceNotifier extends WorkspaceNotifier {
+  final Map<String, ExcelWorkbookPreview> _tabs;
+  final ExcelWorkbookPreview _initial;
+  _TabTestWorkspaceNotifier(this._tabs, this._initial);
+
+  @override
+  ScanWorkspaceState build() => ScanWorkspaceState(excelPreview: _initial);
+
+  @override
+  Future<ExcelWorkbookPreview> loadWorkbookFromPath(
+    String filePath, {
+    String? preferredSheet,
+  }) async {
+    final p = _tabs[preferredSheet] ?? _initial;
+    state = state.copyWith(excelPreview: p);
+    return p;
+  }
 }
