@@ -15,6 +15,7 @@ abstract class LocalStorageRepository {
   Future<List<ScanResult>> getResultsForSession(String sessionId);
   Future<List<ScanResult>> searchResults(String query, {int? limit});
   Future<void> saveScanResult(ScanResult result);
+  Future<void> saveScanResultsBatch(List<ScanResult> results);
   Future<void> deleteScanResult(String resultId);
 
   // Templates

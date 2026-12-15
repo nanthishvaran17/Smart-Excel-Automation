@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -649,16 +650,11 @@ class ExcelService {
       return outPath;
     }
 
-    final Excel workbook;
-    try {
-      workbook = Excel.decodeBytes(data);
-    } catch (_) {
-      throw const FormatException(
-        'Could not read this .xlsx file. Make sure it is a valid, '
-        'non-password-protected Excel (.xlsx) workbook.',
-      );
-    }
-    if (workbook.tables.isEmpty) {
+    final hasTables = (data.length > 32768 &&
+            Platform.environment['FLUTTER_TEST'] != 'true')
+        ? await Isolate.run(() => _hasReadableXlsxTables(data))
+        : _hasReadableXlsxTables(data);
+    if (!hasTables) {
       throw const FormatException(
         'This Excel workbook contains no readable worksheets.',
       );
@@ -666,6 +662,18 @@ class ExcelService {
 
     await File(outPath).writeAsBytes(data, flush: true);
     return outPath;
+  }
+
+  static bool _hasReadableXlsxTables(Uint8List data) {
+    try {
+      final workbook = Excel.decodeBytes(data);
+      return workbook.tables.isNotEmpty;
+    } catch (_) {
+      throw const FormatException(
+        'Could not read this .xlsx file. Make sure it is a valid, '
+        'non-password-protected Excel (.xlsx) workbook.',
+      );
+    }
   }
 
   /// Reads an `.xlsx` file from disk and builds header + row preview.
@@ -678,6 +686,15 @@ class ExcelService {
       throw FileSystemException('Workbook file not found', filePath);
     }
     final bytes = await file.readAsBytes();
+    if (bytes.length > 32768 && Platform.environment['FLUTTER_TEST'] != 'true') {
+      return Isolate.run(
+        () => ExcelService().inspectWorkbookBytes(
+          bytes: bytes,
+          filePath: filePath,
+          preferredSheet: preferredSheet,
+        ),
+      );
+    }
     return inspectWorkbookBytes(
       bytes: bytes,
       filePath: filePath,

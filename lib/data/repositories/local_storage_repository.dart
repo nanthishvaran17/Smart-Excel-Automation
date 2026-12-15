@@ -177,12 +177,7 @@ class SqliteStorageRepository implements LocalStorageRepository {
     );
   }
 
-  @override
-  Future<void> saveScanResult(ScanResult result) async {
-    final db = await _dbHelper.database;
-    await db.insert(
-      'scan_results',
-      {
+  Map<String, Object?> _resultToRow(ScanResult result) => {
         'id': result.id,
         'session_id': result.sessionId,
         'row_key': result.rowKey,
@@ -201,9 +196,33 @@ class SqliteStorageRepository implements LocalStorageRepository {
         'extra_column_values_json': jsonEncode(result.extraColumnValues),
         'is_encrypted_proof': result.isEncryptedProof ? 1 : 0,
         'scanned_at': result.scannedAt.toIso8601String(),
-      },
+      };
+
+  @override
+  Future<void> saveScanResult(ScanResult result) async {
+    final db = await _dbHelper.database;
+    await db.insert(
+      'scan_results',
+      _resultToRow(result),
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+  }
+
+  @override
+  Future<void> saveScanResultsBatch(List<ScanResult> results) async {
+    if (results.isEmpty) return;
+    final db = await _dbHelper.database;
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      for (final result in results) {
+        batch.insert(
+          'scan_results',
+          _resultToRow(result),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      await batch.commit(noResult: true);
+    });
   }
 
   @override

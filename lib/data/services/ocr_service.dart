@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -117,6 +118,7 @@ class OcrRecognitionResult {
   final ReceiptParseResult? receiptData;
   final List<DigitConfidence> digitConfidences;
   final double overallConfidence;
+  final List<OcrPositionedElement> positionedElements;
 
   const OcrRecognitionResult({
     required this.rawText,
@@ -129,6 +131,7 @@ class OcrRecognitionResult {
     this.receiptData,
     required this.digitConfidences,
     required this.overallConfidence,
+    this.positionedElements = const [],
   });
 }
 
@@ -172,6 +175,46 @@ class OcrService {
     }
   }
 
+  static ({int width, int height})? _readJpegDimensionsFast(Uint8List data) {
+    if (data.length < 24 || data[0] != 0xFF || data[1] != 0xD8) return null;
+    var i = 2;
+    while (i + 9 < data.length) {
+      if (data[i] != 0xFF) break;
+      final marker = data[i + 1];
+      if (marker == 0xD9 || marker == 0xDA) break;
+      if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
+        i += 2;
+        continue;
+      }
+      final segLen = (data[i + 2] << 8) | data[i + 3];
+      if (segLen < 2 || i + 2 + segLen > data.length) break;
+      if (marker == 0xC0 || marker == 0xC1 || marker == 0xC2) {
+        final h = (data[i + 5] << 8) | data[i + 6];
+        final w = (data[i + 7] << 8) | data[i + 8];
+        if (w > 0 && h > 0) return (width: w, height: h);
+      }
+      i += 2 + segLen;
+    }
+    return null;
+  }
+
+  static Future<({Uint8List bytes, int width, int height})>
+      _prepareUprightOcrImageAsync(
+    Uint8List imageBytes, {
+    bool isPreProcessed = false,
+  }) async {
+    if (isPreProcessed) {
+      final dims = _readJpegDimensionsFast(imageBytes);
+      if (dims != null) {
+        return (bytes: imageBytes, width: dims.width, height: dims.height);
+      }
+    }
+    if (Platform.environment['FLUTTER_TEST'] == 'true') {
+      return _prepareUprightOcrImage(imageBytes);
+    }
+    return Isolate.run(() => _prepareUprightOcrImage(imageBytes));
+  }
+
   static ({Uint8List bytes, int width, int height}) _prepareUprightOcrImage(
     Uint8List imageBytes,
   ) {
@@ -186,18 +229,18 @@ class OcrService {
       final minDim = math.min(working.width, working.height);
       final maxDim = math.max(working.width, working.height);
       var modified = needsBake;
-      if (minDim < 900 && maxDim < 1500) {
-        final scale = (2000 / maxDim).clamp(1.4, 2.5);
+      if (minDim < 680 && maxDim < 1100) {
+        final scale = (1600 / maxDim).clamp(1.3, 2.2);
         working = img.copyResize(
           working,
           width: (working.width * scale).round(),
           height: (working.height * scale).round(),
-          interpolation: img.Interpolation.cubic,
+          interpolation: img.Interpolation.linear,
         );
         modified = true;
       }
       final outBytes = modified
-          ? Uint8List.fromList(img.encodeJpg(working, quality: 97))
+          ? Uint8List.fromList(img.encodeJpg(working, quality: 92))
           : imageBytes;
       return (bytes: outBytes, width: working.width, height: working.height);
     } catch (_) {
@@ -306,14 +349,20 @@ class OcrService {
     return slopes[slopes.length ~/ 2];
   }
 
-  /// Runs on-device ML Kit Text Recognition + Barcode/QR scan on image bytes.
+  /// Runs on-device ML Kit Text Recognition + optional Barcode/QR scan on image bytes
+  /// and also returns normalized element boxes so Form mode needs only 1 ML Kit pass.
   Future<OcrRecognitionResult> recognizeFromBytes({
     required Uint8List imageBytes,
     required ColumnValueType valueType,
     Map<String, String> ocrCorrections = const {},
     Iterable<String> knownKeys = const [],
+    bool isPreProcessed = false,
+    bool includeBarcode = true,
   }) async {
-    final prep = _prepareUprightOcrImage(imageBytes);
+    final prep = await _prepareUprightOcrImageAsync(
+      imageBytes,
+      isPreProcessed: isPreProcessed,
+    );
 
     final tempDir = await getTemporaryDirectory();
     final tempFile = File(
@@ -327,13 +376,17 @@ class OcrService {
     final inputImage = InputImage.fromFilePath(tempFile.path);
 
     try {
-      final recognized = await _textRecognizer.processImage(inputImage);
-      final barcodes = await _barcodeScanner.processImage(inputImage);
+      final recognizedFuture = _textRecognizer.processImage(inputImage);
+      final barcodes = includeBarcode
+          ? await _barcodeScanner.processImage(inputImage)
+          : const <Barcode>[];
+      final recognized = await recognizedFuture;
 
       final barcodeVal =
           barcodes.isNotEmpty ? barcodes.first.rawValue : null;
 
       final lineBoxes = <OcrPositionedElement>[];
+      final positionedElements = <OcrPositionedElement>[];
       var confSum = 0.0;
       var confCount = 0;
       if (prep.width > 0 && prep.height > 0) {
@@ -346,6 +399,36 @@ class OcrService {
             final c = line.confidence ?? 0.9;
             confSum += c;
             confCount++;
+
+            if (line.elements.isEmpty) {
+              final box = line.boundingBox;
+              positionedElements.add(
+                OcrPositionedElement(
+                  text: txt,
+                  left: (box.left / imgW).clamp(0.0, 1.0),
+                  top: (box.top / imgH).clamp(0.0, 1.0),
+                  right: (box.right / imgW).clamp(0.0, 1.0),
+                  bottom: (box.bottom / imgH).clamp(0.0, 1.0),
+                  confidence: c,
+                ),
+              );
+            } else {
+              for (final el in line.elements) {
+                final elTxt = el.text.trim();
+                if (elTxt.isEmpty) continue;
+                final elBox = el.boundingBox;
+                positionedElements.add(
+                  OcrPositionedElement(
+                    text: elTxt,
+                    left: (elBox.left / imgW).clamp(0.0, 1.0),
+                    top: (elBox.top / imgH).clamp(0.0, 1.0),
+                    right: (elBox.right / imgW).clamp(0.0, 1.0),
+                    bottom: (elBox.bottom / imgH).clamp(0.0, 1.0),
+                    confidence: el.confidence ?? c,
+                  ),
+                );
+              }
+            }
 
             if (line.elements.length >= 2) {
               final lineH =
@@ -436,6 +519,7 @@ class OcrService {
         ocrCorrections: ocrCorrections,
         knownKeys: knownKeys,
         mlConfidence: avgMlConf,
+        positionedElements: positionedElements,
       );
     } finally {
       if (await tempFile.exists()) {
@@ -446,9 +530,13 @@ class OcrService {
 
   /// Extracts word/token elements with normalized 0..1 bounding boxes for Table Mode OCR.
   Future<List<OcrPositionedElement>> recognizeTableElementsFromBytes(
-    Uint8List imageBytes,
-  ) async {
-    final prep = _prepareUprightOcrImage(imageBytes);
+    Uint8List imageBytes, {
+    bool isPreProcessed = false,
+  }) async {
+    final prep = await _prepareUprightOcrImageAsync(
+      imageBytes,
+      isPreProcessed: isPreProcessed,
+    );
     if (prep.width <= 0 || prep.height <= 0) {
       return const [];
     }
@@ -521,6 +609,7 @@ class OcrService {
     Map<String, String> ocrCorrections = const {},
     Iterable<String> knownKeys = const [],
     double? mlConfidence,
+    List<OcrPositionedElement> positionedElements = const [],
   }) {
     var effectiveText = rawText.trim();
     final compactKey = effectiveText.replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -603,6 +692,7 @@ class OcrService {
       receiptData: parsedReceipt.hasMeaningfulData ? parsedReceipt : null,
       digitConfidences: digitConfs,
       overallConfidence: double.parse(avgConf.toStringAsFixed(2)),
+      positionedElements: positionedElements,
     );
   }
 

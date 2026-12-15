@@ -753,29 +753,37 @@ class _ProfileSettingsScreenState
   }
 
   void _showAppearanceSheet(BuildContext context, WidgetRef ref) {
-    final initPal = ref.read(colorPaletteProvider);
-    final initCustom = ref.read(customThemeColorsProvider);
-    final primaryHexCtrl = TextEditingController(
-      text: AppTheme.toHexString(initCustom?.primary ?? initPal.primary),
-    );
-    final accentHexCtrl = TextEditingController(
-      text: AppTheme.toHexString(initCustom?.accent ?? initPal.accent),
-    );
-    var activeThemeSlot = 0; // 0 = Primary Color, 1 = Accent Color
-    var showCustomHex = initCustom != null;
+    var activeThemeSlot = 0; // 0 = Main Color, 1 = Accent Color
 
     const themeSwatches = <Color>[
+      // Blues & Cyans
       Color(0xFF1D4ED8),
-      Color(0xFF0F766E),
-      Color(0xFF0C831F),
-      Color(0xFF4338CA),
-      Color(0xFF6D28D9),
-      Color(0xFFBE185D),
-      Color(0xFFDC2626),
-      Color(0xFFD97706),
+      Color(0xFF2AABEE),
       Color(0xFF0EA5E9),
+      Color(0xFF0284C7),
+      Color(0xFF0369A1),
+      // Teals & Greens
+      Color(0xFF0F766E),
+      Color(0xFF14B8A6),
       Color(0xFF10B981),
+      Color(0xFF0C831F),
+      Color(0xFF15803D),
+      Color(0xFF65A30D),
+      // Yellows, Ambers & Oranges
+      Color(0xFFEAB308),
       Color(0xFFF59E0B),
+      Color(0xFFD97706),
+      Color(0xFFEA580C),
+      // Reds, Roses & Pinks
+      Color(0xFFDC2626),
+      Color(0xFFE11D48),
+      Color(0xFFBE185D),
+      Color(0xFFDB2777),
+      // Purples, Indigos & Neutrals
+      Color(0xFF9333EA),
+      Color(0xFF6D28D9),
+      Color(0xFF4338CA),
+      Color(0xFF334155),
       Color(0xFF1E293B),
     ];
 
@@ -1177,8 +1185,6 @@ class _ProfileSettingsScreenState
                             sheetRef
                                 .read(colorPaletteProvider.notifier)
                                 .setPalette(p);
-                            primaryHexCtrl.text = AppTheme.toHexString(p.primary);
-                            accentHexCtrl.text = AppTheme.toHexString(p.accent);
                           },
                           child: AnimatedContainer(
                             duration: const Duration(milliseconds: 200),
@@ -1239,205 +1245,142 @@ class _ProfileSettingsScreenState
                         );
                       }).toList(),
                     ),
-                    const SizedBox(height: 14),
-                    // Clean expandable Custom Hex section
+                    const SizedBox(height: 16),
+                    // Visual Circle Color Palette (tap any circle directly)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'All Theme Colors',
+                            style: Theme.of(ctx).textTheme.titleSmall,
+                          ),
+                        ),
+                        if (customColors != null)
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                              minimumSize: Size.zero,
+                            ),
+                            onPressed: () {
+                              HapticFeedback.selectionClick();
+                              sheetRef
+                                  .read(colorPaletteProvider.notifier)
+                                  .setPalette(pal);
+                            },
+                            child: const Text('Reset Preset'),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          avatar: Container(
+                            width: 14,
+                            height: 14,
+                            decoration: BoxDecoration(
+                              color: activePrimary,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          label: const Text('Main Color'),
+                          selected: activeThemeSlot == 0,
+                          onSelected: (_) => setLocal(() => activeThemeSlot = 0),
+                        ),
+                        ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          avatar: Container(
+                            width: 14,
+                            height: 14,
+                            decoration: BoxDecoration(
+                              color: activeAccent,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          label: const Text('Accent Color'),
+                          selected: activeThemeSlot == 1,
+                          onSelected: (_) => setLocal(() => activeThemeSlot = 1),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
                     Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
                         color: Theme.of(ctx)
                             .colorScheme
                             .surfaceContainerHighest
                             .withValues(alpha: 0.35),
-                        borderRadius: BorderRadius.circular(14),
+                        borderRadius: BorderRadius.circular(16),
                         border: Border.all(
                           color: Theme.of(ctx).colorScheme.outlineVariant,
                         ),
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                      child: Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        alignment: WrapAlignment.start,
                         children: [
-                          InkWell(
-                            borderRadius: BorderRadius.circular(14),
-                            onTap: () =>
-                                setLocal(() => showCustomHex = !showCustomHex),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 10,
-                              ),
-                              child: Row(
-                                children: [
-                                  const Icon(Icons.colorize_rounded, size: 18),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      'Custom 2-Color & Hex Theme',
-                                      style: Theme.of(ctx).textTheme.titleSmall,
-                                    ),
-                                  ),
-                                  Icon(
-                                    showCustomHex
-                                        ? Icons.keyboard_arrow_up_rounded
-                                        : Icons.keyboard_arrow_down_rounded,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          if (showCustomHex)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                          const SizedBox(height: 4),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 6,
-                            children: [
-                              ChoiceChip(
-                                visualDensity: VisualDensity.compact,
-                                avatar: Container(
-                                  width: 12,
-                                  height: 12,
-                                  decoration: BoxDecoration(
-                                    color: activePrimary,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                                label: const Text('Color 1: Primary'),
-                                selected: activeThemeSlot == 0,
-                                onSelected: (_) =>
-                                    setLocal(() => activeThemeSlot = 0),
-                              ),
-                              ChoiceChip(
-                                visualDensity: VisualDensity.compact,
-                                avatar: Container(
-                                  width: 12,
-                                  height: 12,
-                                  decoration: BoxDecoration(
-                                    color: activeAccent,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                                label: const Text('Color 2: Accent'),
-                                selected: activeThemeSlot == 1,
-                                onSelected: (_) =>
-                                    setLocal(() => activeThemeSlot = 1),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 7,
-                            runSpacing: 7,
-                            children: [
-                              for (final swatch in themeSwatches)
-                                InkWell(
-                                  borderRadius: BorderRadius.circular(14),
-                                  onTap: () {
-                                    HapticFeedback.selectionClick();
-                                    final nextP = activeThemeSlot == 0
-                                        ? swatch
-                                        : activePrimary;
-                                    final nextA = activeThemeSlot == 1
-                                        ? swatch
-                                        : activeAccent;
-                                    sheetRef
-                                        .read(customThemeColorsProvider.notifier)
-                                        .setCustomColors(
-                                          primary: nextP,
-                                          accent: nextA,
-                                        );
-                                    primaryHexCtrl.text =
-                                        AppTheme.toHexString(nextP);
-                                    accentHexCtrl.text =
-                                        AppTheme.toHexString(nextA);
-                                  },
-                                  child: Container(
-                                    width: 26,
-                                    height: 26,
-                                    decoration: BoxDecoration(
-                                      color: swatch,
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: (activeThemeSlot == 0
-                                                    ? activePrimary
-                                                    : activeAccent) ==
-                                                swatch
-                                            ? Theme.of(ctx).colorScheme.onSurface
-                                            : Theme.of(ctx)
-                                                .colorScheme
-                                                .outlineVariant,
-                                        width: (activeThemeSlot == 0
-                                                    ? activePrimary
-                                                    : activeAccent) ==
-                                                swatch
-                                            ? 2.2
-                                            : 1.0,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: TextField(
-                                  controller: activeThemeSlot == 0
-                                      ? primaryHexCtrl
-                                      : accentHexCtrl,
-                                  textCapitalization:
-                                      TextCapitalization.characters,
-                                  decoration: InputDecoration(
-                                    isDense: true,
-                                    labelText: activeThemeSlot == 0
-                                        ? 'Primary Hex (#RRGGBB)'
-                                        : 'Accent Hex (#RRGGBB)',
-                                    hintText: '#1D4ED8',
-                                    prefixIcon:
-                                        const Icon(Icons.tag_rounded, size: 18),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              FilledButton.tonal(
-                                onPressed: () {
-                                  final ctrl = activeThemeSlot == 0
-                                      ? primaryHexCtrl
-                                      : accentHexCtrl;
-                                  final parsed =
-                                      AppTheme.tryParseHexColor(ctrl.text);
-                                  if (parsed == null) {
-                                    ScaffoldMessenger.of(ctx).showSnackBar(
-                                      const SnackBar(
-                                        content: Text(
-                                          'Enter a valid hex color like #1D4ED8',
-                                        ),
-                                      ),
+                          for (final swatch in themeSwatches)
+                            InkWell(
+                              borderRadius: BorderRadius.circular(20),
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                final nextP = activeThemeSlot == 0
+                                    ? swatch
+                                    : activePrimary;
+                                final nextA = activeThemeSlot == 1
+                                    ? swatch
+                                    : activeAccent;
+                                sheetRef
+                                    .read(customThemeColorsProvider.notifier)
+                                    .setCustomColors(
+                                      primary: nextP,
+                                      accent: nextA,
                                     );
-                                    return;
-                                  }
-                                  final nextP = activeThemeSlot == 0
-                                      ? parsed
-                                      : activePrimary;
-                                  final nextA = activeThemeSlot == 1
-                                      ? parsed
-                                      : activeAccent;
-                                  sheetRef
-                                      .read(customThemeColorsProvider.notifier)
-                                      .setCustomColors(
-                                        primary: nextP,
-                                        accent: nextA,
-                                      );
-                                  ctrl.text = AppTheme.toHexString(parsed);
-                                },
-                                child: const Text('Apply Hex'),
-                              ),
-                            ],
-                          ),
-                                ],
+                              },
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 180),
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: swatch,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: (activeThemeSlot == 0
+                                                ? activePrimary
+                                                : activeAccent) ==
+                                            swatch
+                                        ? Theme.of(ctx).colorScheme.onSurface
+                                        : Colors.white.withValues(alpha: 0.65),
+                                    width: (activeThemeSlot == 0
+                                                ? activePrimary
+                                                : activeAccent) ==
+                                            swatch
+                                        ? 2.6
+                                        : 1.4,
+                                  ),
+                                ),
+                                child: (activeThemeSlot == 0
+                                            ? activePrimary
+                                            : activeAccent) ==
+                                        swatch
+                                    ? Icon(
+                                        Icons.check_rounded,
+                                        size: 18,
+                                        color: ThemeData.estimateBrightnessForColor(
+                                                  swatch,
+                                                ) ==
+                                                Brightness.dark
+                                            ? Colors.white
+                                            : const Color(0xFF0F172A),
+                                      )
+                                    : null,
                               ),
                             ),
                         ],
@@ -1450,10 +1393,7 @@ class _ProfileSettingsScreenState
           );
         },
       ),
-    ).whenComplete(() {
-      primaryHexCtrl.dispose();
-      accentHexCtrl.dispose();
-    });
+    );
   }
 
   void _showAdvancedSheet(BuildContext context, WidgetRef ref) {

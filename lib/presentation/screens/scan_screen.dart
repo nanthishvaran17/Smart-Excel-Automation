@@ -372,17 +372,33 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
       final effectiveSelectedArea = fromUploadedImage
           ? const NormalizedRect(left: 0.0, top: 0.0, width: 1.0, height: 1.0)
           : ws.selectedArea;
-      final useFastProcessing =
-          fromUploadedImage || mode != ScanMode.singleValue;
-      var processed =
-          await ref.read(imageProcessingServiceProvider).processForOcr(
-                sourceBytes: rawBytes,
-                selectedArea: effectiveSelectedArea,
-                autoFixLowLight: settings.autoFixLowLight,
-                autoSharpen: true,
-                autoDeskew: true,
-                fastMode: useFastProcessing,
-              );
+      ProcessedScanImage? processedCache;
+      Future<ProcessedScanImage> ensureProcessed({bool fastMode = false}) async {
+        if (processedCache != null &&
+            (fastMode || processedCache!.ocrPaperBytes != null)) {
+          return processedCache!;
+        }
+        processedCache = await ref
+            .read(imageProcessingServiceProvider)
+            .processForOcr(
+              sourceBytes: rawBytes,
+              selectedArea: effectiveSelectedArea,
+              autoFixLowLight: settings.autoFixLowLight,
+              autoSharpen: true,
+              autoDeskew: true,
+              fastMode: fastMode,
+            );
+        return processedCache!;
+      }
+
+      // Skip eager image decode/re-encode on Gallery uploads in Table/Form mode;
+      // ML Kit runs directly on gallery bytes and only invokes CV enhancement if Pass 1 is weak.
+      final useLazyUpload = fromUploadedImage && mode != ScanMode.singleValue;
+      var processed = useLazyUpload
+          ? null
+          : await ensureProcessed(
+              fastMode: fromUploadedImage || mode != ScanMode.singleValue,
+            );
       final numbersOnlyMode =
           _numbersOnlyMode || session.valueType == ColumnValueType.number;
 
@@ -396,9 +412,12 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             final aiSvc = ref.read(aiVisionOcrServiceProvider);
             if (await aiSvc.hasConfiguredApiKey()) {
               try {
+                final aiBytes = fromUploadedImage
+                    ? rawBytes
+                    : (processed ?? await ensureProcessed(fastMode: true))
+                        .croppedRegionBytes;
                 aiGrid = await aiSvc.extractStructuredTableWithAi(
-                  imageBytes:
-                      fromUploadedImage ? rawBytes : processed.croppedRegionBytes,
+                  imageBytes: aiBytes,
                   hintContext: ws.excelPreview?.headers.join(', '),
                 );
               } catch (_) {
@@ -413,13 +432,20 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
           } else {
             final ocrSvc = ref.read(ocrServiceProvider);
             final detector = ref.read(tableDetectorServiceProvider);
-            final croppedOrRaw =
-                fromUploadedImage ? rawBytes : processed.croppedRegionBytes;
+            final croppedOrRaw = fromUploadedImage
+                ? rawBytes
+                : (processed ?? await ensureProcessed(fastMode: true))
+                    .croppedRegionBytes;
 
-            Future<DetectedTableGrid?> extractPass(Uint8List imgBytes) async {
+            Future<DetectedTableGrid?> extractPass(
+              Uint8List imgBytes, {
+              bool preProcessed = false,
+            }) async {
               try {
-                final elems =
-                    await ocrSvc.recognizeTableElementsFromBytes(imgBytes);
+                final elems = await ocrSvc.recognizeTableElementsFromBytes(
+                  imgBytes,
+                  isPreProcessed: preProcessed,
+                );
                 if (elems.isEmpty) return null;
                 return await detector.detectTableGridWithOcr(
                   imgBytes,
@@ -430,8 +456,11 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               }
             }
 
-            // Fast single pass first; run paper-normalized dual pass if sparse, low-conf, or uploaded.
-            var grid1 = await extractPass(croppedOrRaw);
+            // Fast single pass first; run paper-normalized dual pass only if weak/garbled.
+            var grid1 = await extractPass(
+              croppedOrRaw,
+              preProcessed: !fromUploadedImage,
+            );
             if (grid1 == null && croppedOrRaw != rawBytes) {
               grid1 = await extractPass(rawBytes);
             }
@@ -439,26 +468,18 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             final pass1Good = grid1 != null &&
                 TableDetectorService.isCoherentTableGrid(grid1) &&
                 grid1.cells.length >= 2 &&
-                _avgGridConfidence(grid1) >= 0.86 &&
+                _avgGridConfidence(grid1) >= 0.84 &&
                 !TableDetectorService.isLikelyGarbledOrSparseOcr(grid1);
 
-            if (pass1Good && !fromUploadedImage) {
+            if (pass1Good) {
               finalGrid = grid1;
             } else {
-              if (processed.ocrPaperBytes == null) {
-                processed = await ref
-                    .read(imageProcessingServiceProvider)
-                    .processForOcr(
-                      sourceBytes: rawBytes,
-                      selectedArea: effectiveSelectedArea,
-                      autoFixLowLight: settings.autoFixLowLight,
-                      autoSharpen: true,
-                      autoDeskew: true,
-                      fastMode: false,
-                    );
-              }
+              processed = await ensureProcessed(fastMode: false);
               final paperNormalized = processed.bestOcrBytes;
-              final grid2 = await extractPass(paperNormalized);
+              final grid2 = await extractPass(
+                paperNormalized,
+                preProcessed: true,
+              );
 
               if (grid1 != null && grid2 != null) {
                 final s1 = TableDetectorService.scoreTableGridQuality(grid1);
@@ -477,24 +498,15 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             }
 
             if (!TableDetectorService.isCoherentTableGrid(finalGrid)) {
-              if (processed.ocrPaperBytes == null) {
-                processed = await ref
-                    .read(imageProcessingServiceProvider)
-                    .processForOcr(
-                      sourceBytes: rawBytes,
-                      selectedArea: effectiveSelectedArea,
-                      autoFixLowLight: settings.autoFixLowLight,
-                      autoSharpen: true,
-                      autoDeskew: true,
-                      fastMode: false,
-                    );
-              }
+              processed ??= await ensureProcessed(fastMode: false);
               final paperNormalized = processed.bestOcrBytes;
               OcrRecognitionResult? fallbackOcr;
               try {
                 fallbackOcr = await ocrSvc.recognizeFromBytes(
                   imageBytes: paperNormalized,
                   valueType: session.valueType,
+                  isPreProcessed: true,
+                  includeBarcode: false,
                 );
                 if (fallbackOcr.rawText.trim().isEmpty &&
                     fallbackOcr.extractedLines.isEmpty) {
@@ -640,7 +652,9 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
           await showScanToSheetPopup(
             context,
             tableGrid: finalGrid,
-            proofBytes: fromUploadedImage ? rawBytes : processed.croppedRegionBytes,
+            proofBytes: fromUploadedImage
+                ? rawBytes
+                : (processed?.croppedRegionBytes ?? rawBytes),
             sourceImageBytes: rawBytes,
             initialNumbersOnly: numbersOnlyMode,
           );
@@ -658,10 +672,14 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         ...?ws.excelPreview?.keyToRowIndex.keys,
       };
 
-      final primaryOcrBytes =
-          fromUploadedImage ? rawBytes : processed.croppedRegionBytes;
-      final proofBytes =
-          fromUploadedImage ? rawBytes : processed.croppedRegionBytes;
+      final primaryOcrBytes = fromUploadedImage
+          ? rawBytes
+          : (processed ?? await ensureProcessed(fastMode: true))
+              .croppedRegionBytes;
+      final proofBytes = fromUploadedImage
+          ? rawBytes
+          : (processed ?? await ensureProcessed(fastMode: true))
+              .croppedRegionBytes;
 
       OcrRecognitionResult? ocr;
       if (!isSample && mode != ScanMode.singleValue && settings.useAiVisionOcr) {
@@ -681,6 +699,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         }
       }
 
+      var bestOcrBytesUsed = primaryOcrBytes;
       if (ocr == null) {
         final ocrSvc = ref.read(ocrServiceProvider);
         final effectiveType =
@@ -691,38 +710,32 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             valueType: effectiveType,
             ocrCorrections: corrections,
             knownKeys: knownKeys,
+            isPreProcessed: !fromUploadedImage,
           );
           final needPaperPass = firstOcr.filteredValue.trim().isEmpty ||
               firstOcr.rawText.trim().isEmpty ||
-              firstOcr.overallConfidence < 0.86 ||
+              firstOcr.overallConfidence < 0.84 ||
               TableDetectorService.isLikelyGarbledRawText(firstOcr.rawText);
           if (needPaperPass) {
-            if (processed.ocrPaperBytes == null) {
-              processed = await ref
-                  .read(imageProcessingServiceProvider)
-                  .processForOcr(
-                    sourceBytes: rawBytes,
-                    selectedArea: effectiveSelectedArea,
-                    autoFixLowLight: settings.autoFixLowLight,
-                    autoSharpen: true,
-                    autoDeskew: true,
-                    fastMode: false,
-                  );
-            }
+            processed = await ensureProcessed(fastMode: false);
             try {
               final paperOcr = await ocrSvc.recognizeFromBytes(
                 imageBytes: processed.bestOcrBytes,
                 valueType: effectiveType,
                 ocrCorrections: corrections,
                 knownKeys: knownKeys,
+                isPreProcessed: true,
+                includeBarcode: false,
               );
               if (_scoreOcrTextQuality(paperOcr) >
                   _scoreOcrTextQuality(firstOcr)) {
                 firstOcr = paperOcr;
+                bestOcrBytesUsed = processed.bestOcrBytes;
               }
             } catch (_) {}
           }
           if (firstOcr.filteredValue.isEmpty && firstOcr.rawText.isEmpty) {
+            processed ??= await ensureProcessed(fastMode: true);
             final fallbackBytes = primaryOcrBytes == rawBytes
                 ? processed.enhancedBytes
                 : rawBytes;
@@ -731,10 +744,12 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               valueType: effectiveType,
               ocrCorrections: corrections,
               knownKeys: knownKeys,
+              isPreProcessed: fallbackBytes != rawBytes,
             );
             if (fullPageOcr.filteredValue.isNotEmpty ||
                 fullPageOcr.rawText.isNotEmpty) {
               firstOcr = fullPageOcr;
+              bestOcrBytesUsed = fallbackBytes;
             }
           }
           ocr = firstOcr;
@@ -952,45 +967,22 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             ocr.extractedLines.length >= 2 ||
             ocr.extractedKeyValues.length < 2) {
           try {
-            final ocrSvc = ref.read(ocrServiceProvider);
             final detector = ref.read(tableDetectorServiceProvider);
-            if (processed.ocrPaperBytes == null && fromUploadedImage) {
-              processed = await ref
-                  .read(imageProcessingServiceProvider)
-                  .processForOcr(
-                    sourceBytes: rawBytes,
-                    selectedArea: effectiveSelectedArea,
-                    autoFixLowLight: settings.autoFixLowLight,
-                    autoSharpen: true,
-                    autoDeskew: true,
-                    fastMode: false,
-                  );
-            }
-            final elems1 =
-                await ocrSvc.recognizeTableElementsFromBytes(primaryOcrBytes);
-            final elems2 = processed.ocrPaperBytes != null
-                ? await ocrSvc.recognizeTableElementsFromBytes(
-                    processed.bestOcrBytes,
-                  )
-                : const <OcrPositionedElement>[];
-            final g1 = elems1.isNotEmpty
+            // Reuse element boxes from the single ML Kit call instead of running ML Kit again.
+            final elems = ocr.positionedElements.isNotEmpty
+                ? ocr.positionedElements
+                : await ref
+                    .read(ocrServiceProvider)
+                    .recognizeTableElementsFromBytes(
+                      bestOcrBytesUsed,
+                      isPreProcessed: bestOcrBytesUsed != rawBytes,
+                    );
+            final bestCandidate = elems.isNotEmpty
                 ? await detector.detectTableGridWithOcr(
-                    primaryOcrBytes,
-                    ocrElements: elems1,
+                    bestOcrBytesUsed,
+                    ocrElements: elems,
                   )
                 : null;
-            final g2 = elems2.isNotEmpty
-                ? await detector.detectTableGridWithOcr(
-                    processed.bestOcrBytes,
-                    ocrElements: elems2,
-                  )
-                : null;
-            final bestCandidate = (g1 != null && g2 != null)
-                ? (TableDetectorService.scoreTableGridQuality(g2) >=
-                        TableDetectorService.scoreTableGridQuality(g1)
-                    ? g2
-                    : g1)
-                : (g2 ?? g1);
             // Use spatial table grid if it has >=2 columns and isn't purely a single-record Key: Value form.
             final isPureFormKv = ocr.extractedKeyValues.length >= 3 &&
                 (bestCandidate?.colCount ?? 0) == 2 &&
@@ -1195,8 +1187,9 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
       final picker = ImagePicker();
       if (_autoBatchConfig != null) {
         final pickedList = await picker.pickMultiImage(
-          maxWidth: 2400,
-          maxHeight: 2400,
+          maxWidth: 1600,
+          maxHeight: 1600,
+          imageQuality: 90,
         );
         if (pickedList.isEmpty) return;
         for (var i = 0; i < pickedList.length; i++) {
@@ -1221,8 +1214,9 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
 
       final picked = await picker.pickImage(
         source: ImageSource.gallery,
-        maxWidth: 2400,
-        maxHeight: 2400,
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 90,
       );
       if (picked == null) return;
       final bytes = await picked.readAsBytes();

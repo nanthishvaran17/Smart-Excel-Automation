@@ -488,32 +488,58 @@ class ExcelAutomationService {
   }) {
     if (visiting.length > 8) return null;
 
-    // 1. Expand range functions: SUM(C2:C10), AVERAGE(...), COUNT(...), MIN(...), MAX(...)
+    // 1. Expand range/list functions: SUM(C2:C10), SUM(B2,C2), AVERAGE(...), COUNT(...), MIN(...), MAX(...)
     final expanded = expr.replaceAllMapped(
       RegExp(
-        r'\b(SUM|AVERAGE|AVG|COUNTA|COUNT|MIN|MAX)\s*\(\s*([A-Za-z]+\d+\s*:\s*[A-Za-z]+\d+)\s*\)',
+        r'\b(SUM|AVERAGE|AVG|COUNTA|COUNT|MIN|MAX)\s*\(([^()]+)\)',
         caseSensitive: false,
       ),
       (m) {
         final fn = m.group(1)!.toUpperCase();
-        final rangeParts = m.group(2)!.split(':');
-        final start = _parseCellRef(rangeParts[0].trim());
-        final end = _parseCellRef(rangeParts[1].trim());
-        if (start == null || end == null) return '0';
+        final argParts = m
+            .group(2)!
+            .split(',')
+            .map((p) => p.trim())
+            .where((p) => p.isNotEmpty);
 
         final vals = <double>[];
         var nonEmpty = 0;
-        final minR = start.row < end.row ? start.row : end.row;
-        final maxR = start.row > end.row ? start.row : end.row;
-        final minC = start.col < end.col ? start.col : end.col;
-        final maxC = start.col > end.col ? start.col : end.col;
 
-        for (var r = minR; r <= maxR; r++) {
-          for (var c = minC; c <= maxC; c++) {
-            final s = evalCell(r, c, visiting);
-            if (s.trim().isNotEmpty) nonEmpty++;
-            final n = tryParseFlexibleNumber(s);
-            if (n != null && n.isFinite) vals.add(n);
+        for (final part in argParts) {
+          if (part.contains(':')) {
+            final rangeParts = part.split(':');
+            if (rangeParts.length != 2) continue;
+            final start = _parseCellRef(rangeParts[0].trim());
+            final end = _parseCellRef(rangeParts[1].trim());
+            if (start == null || end == null) continue;
+
+            final minR = start.row < end.row ? start.row : end.row;
+            final maxR = start.row > end.row ? start.row : end.row;
+            final minC = start.col < end.col ? start.col : end.col;
+            final maxC = start.col > end.col ? start.col : end.col;
+
+            for (var r = minR; r <= maxR; r++) {
+              for (var c = minC; c <= maxC; c++) {
+                final s = evalCell(r, c, visiting);
+                if (s.trim().isNotEmpty) nonEmpty++;
+                final n = tryParseFlexibleNumber(s);
+                if (n != null && n.isFinite) vals.add(n);
+              }
+            }
+          } else {
+            final single = _parseCellRef(part);
+            if (single != null) {
+              final s = evalCell(single.row, single.col, visiting);
+              if (s.trim().isNotEmpty) nonEmpty++;
+              final n = tryParseFlexibleNumber(s);
+              if (n != null && n.isFinite) vals.add(n);
+            } else {
+              final n = tryParseFlexibleNumber(part);
+              if (n != null && n.isFinite) {
+                nonEmpty++;
+                vals.add(n);
+              }
+            }
           }
         }
         final out = switch (fn) {
@@ -563,18 +589,29 @@ class ExcelAutomationService {
     while (i < s.length) {
       final ch = s[i];
       if ('+-*/()'.contains(ch)) {
-        // Unary minus at start or after operator / '('
+        // Unary minus before number or '('
         if (ch == '-' &&
             (tokens.isEmpty || '+-*/('.contains(tokens.last))) {
+          if (i + 1 < s.length && s[i + 1] == '(') {
+            tokens.add('-1');
+            tokens.add('*');
+            i++;
+            continue;
+          }
           final start = i;
           i++;
           while (i < s.length && RegExp(r'[0-9.]').hasMatch(s[i])) {
             i++;
           }
+          if (i == start + 1) return null;
           tokens.add(s.substring(start, i));
           continue;
         }
         tokens.add(ch);
+        i++;
+      } else if (ch == '%') {
+        tokens.add('*');
+        tokens.add('0.01');
         i++;
       } else if (RegExp(r'[0-9.]').hasMatch(ch)) {
         final start = i;

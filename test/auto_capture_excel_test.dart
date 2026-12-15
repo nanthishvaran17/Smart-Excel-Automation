@@ -73,6 +73,13 @@ class _InMemoryStorageRepo implements LocalStorageRepository {
   }
 
   @override
+  Future<void> saveScanResultsBatch(List<ScanResult> results) async {
+    for (final r in results) {
+      await saveScanResult(r);
+    }
+  }
+
+  @override
   Future<void> deleteScanResult(String resultId) async {
     _results.removeWhere((r) => r.id == resultId);
   }

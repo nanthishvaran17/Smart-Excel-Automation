@@ -78,6 +78,8 @@ void main() {
     await tester.tap(find.text('Theme'));
     await tester.pumpAndSettle();
     expect(find.text('Appearance & Theme'), findsOneWidget);
+    expect(find.text('All Theme Colors'), findsOneWidget);
+    expect(find.text('Apply Hex'), findsNothing);
     expect(find.text('Blinkit Fresh'), findsOneWidget);
     expect(find.text('Telegram Blue'), findsOneWidget);
 

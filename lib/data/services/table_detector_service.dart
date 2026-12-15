@@ -286,14 +286,22 @@ class TableDetectorService {
       );
     }
 
-    final gray = img.grayscale(decoded);
+    // Downscale before scanning dark border ratios (~40x faster on 1600-2400px frames)
+    const gridMaxDim = 560;
+    final scaled = (decoded.width > gridMaxDim || decoded.height > gridMaxDim)
+        ? (decoded.width >= decoded.height
+            ? img.copyResize(decoded, width: gridMaxDim)
+            : img.copyResize(decoded, height: gridMaxDim))
+        : decoded;
+
+    final gray = img.grayscale(scaled);
     final w = gray.width;
     final h = gray.height;
 
     var lumaSum = 0;
     var sampleCount = 0;
-    final stepX = math.max(1, w ~/ 40);
-    final stepY = math.max(1, h ~/ 40);
+    final stepX = math.max(1, w ~/ 36);
+    final stepY = math.max(1, h ~/ 36);
     for (var y = 0; y < h; y += stepY) {
       for (var x = 0; x < w; x += stepX) {
         lumaSum += gray.getPixel(x, y).r.toInt();
@@ -309,22 +317,26 @@ class TableDetectorService {
     final rowLineRatio = List<double>.filled(h, 0.0);
     final colLineRatio = List<double>.filled(w, 0.0);
 
+    final colStep = w >= 200 ? 2 : 1;
+    final colSamples = ((w + colStep - 1) ~/ colStep).clamp(1, w);
     for (var y = 0; y < h; y++) {
       var hits = 0;
-      for (var x = 0; x < w; x++) {
+      for (var x = 0; x < w; x += colStep) {
         final v = gray.getPixel(x, y).r;
         if (isDarkCanvas ? v > lightCutoff : v < darkCutoff) hits++;
       }
-      rowLineRatio[y] = hits / w;
+      rowLineRatio[y] = hits / colSamples;
     }
 
+    final rowStep = h >= 200 ? 2 : 1;
+    final rowSamples = ((h + rowStep - 1) ~/ rowStep).clamp(1, h);
     for (var x = 0; x < w; x++) {
       var hits = 0;
-      for (var y = 0; y < h; y++) {
+      for (var y = 0; y < h; y += rowStep) {
         final v = gray.getPixel(x, y).r;
         if (isDarkCanvas ? v > lightCutoff : v < darkCutoff) hits++;
       }
-      colLineRatio[x] = hits / h;
+      colLineRatio[x] = hits / rowSamples;
     }
 
     final rows = _extractLinePeaks(

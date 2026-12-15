@@ -977,4 +977,92 @@ Rice ₹320
     expect(find.text('=SUM'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  test('Formula evaluator handles comma-separated SUM, percentages (%), and unary minus cleanly', () {
+    final autoSvc = ExcelAutomationService(ExcelService());
+    const preview = ExcelWorkbookPreview(
+      filePath: 'calc.xlsx',
+      fileName: 'Calc.xlsx',
+      sheetNames: ['Sheet1'],
+      activeSheet: 'Sheet1',
+      headers: ['Item', 'Qty', 'Price', 'Result'],
+      sampleRows: [
+        ['Pen', '10', '200', '=B2*18%'],
+        ['Book', '20', '300', '=SUM(C2, C3)'],
+        ['Neg', '5', '15', '=-(B4+C4)'],
+      ],
+      sampleRowSheetIndices: [1, 2, 3],
+      keyToRowIndex: {},
+      totalDataRows: 3,
+    );
+    final evalRows = autoSvc.evaluateSheetValues(preview);
+    expect(evalRows[0][3], '1.8');
+    expect(evalRows[1][3], '500');
+    expect(evalRows[2][3], '-20');
+  });
+
+  testWidgets('ExcelPreviewSheet inline formula bar supports tap-to-edit & tap-cell reference building at 360x640',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    const preview = ExcelWorkbookPreview(
+      filePath: 'inline_fx.xlsx',
+      fileName: 'InlineFx.xlsx',
+      sheetNames: ['Sheet1'],
+      activeSheet: 'Sheet1',
+      headers: ['Item', 'Cost', 'Total'],
+      sampleRows: [
+        ['Paper', '850', ''],
+        ['Ink', '320', ''],
+      ],
+      sampleRowSheetIndices: [1, 2],
+      keyToRowIndex: {'PAPER': 1, 'INK': 2},
+      totalDataRows: 2,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: SmartMarkScanApp(
+          homeOverride: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: FilledButton(
+                  onPressed: () =>
+                      showExcelWorkbookPreviewSheet(context, preview),
+                  child: const Text('Open Inline'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Open Inline'));
+    await tester.pumpAndSettle();
+
+    // 1. Tap Ink's cost cell ('320') -> inline formula bar opens directly without blocking sheet
+    await tester.tap(find.text('320').last);
+    await tester.pumpAndSettle();
+    expect(find.text('B3'), findsOneWidget);
+    expect(find.text('fx'), findsOneWidget);
+    expect(find.byTooltip('Save cell'), findsOneWidget);
+
+    // 2. Tap fx to enter formula mode -> tap 850 (B2) -> tap '+' -> tap 320 (B3)
+    await tester.tap(find.text('fx'));
+    await tester.pumpAndSettle();
+    expect(find.text('Tap cell = add ref'), findsOneWidget);
+
+    await tester.tap(find.text('850').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('+'));
+    await tester.pumpAndSettle();
+
+    final barField = find.byType(TextField).last;
+    expect(tester.widget<TextField>(barField).controller?.text, '=B2+');
+    expect(tester.takeException(), isNull);
+  });
 }

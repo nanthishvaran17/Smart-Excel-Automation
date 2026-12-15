@@ -700,6 +700,7 @@ class ScanWorkspaceState {
 
 class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
   final _uuid = const Uuid();
+  bool _formattingLoaded = false;
 
   @override
   ScanWorkspaceState build() {
@@ -708,25 +709,9 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     );
   }
 
-  Future<void> loadAll() async {
-    state = state.copyWith(isLoading: true);
-    final storage = ref.read(storageRepositoryProvider);
-    await storage.initialize();
-
-    final sessions = await storage.getSessions();
-    final areaTemplates = await storage.getAreaTemplates();
-    final tableTemplates = await storage.getTableTemplates();
-    final audits = await storage.getAuditEntries();
-    final pendingSync = await storage.getPendingSyncItems();
-
-    final previousActiveId = state.activeSession?.id;
-    var active = (previousActiveId != null && sessions.isNotEmpty)
-        ? sessions.firstWhere(
-            (s) => s.id == previousActiveId,
-            orElse: () => sessions.first,
-          )
-        : (sessions.isNotEmpty ? sessions.first : state.activeSession);
-    final excelSvc = ref.read(excelServiceProvider);
+  Future<void> _ensureFormattingLoaded(ExcelService excelSvc) async {
+    if (_formattingLoaded) return;
+    _formattingLoaded = true;
     try {
       final rawFmt =
           await ref.read(authSecurityServiceProvider).readExcelFormattingJson();
@@ -738,6 +723,38 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
         ref.read(appSettingsProvider.notifier).setExcelFormatting(opts);
       }
     } catch (_) {}
+  }
+
+  Future<void> loadAll({
+    bool skipGoogleSilentAuth = false,
+    bool refreshExcelPreview = true,
+  }) async {
+    state = state.copyWith(isLoading: true);
+    final storage = ref.read(storageRepositoryProvider);
+    await storage.initialize();
+
+    final listFutures = await Future.wait<dynamic>([
+      storage.getSessions(),
+      storage.getAreaTemplates(),
+      storage.getTableTemplates(),
+      storage.getAuditEntries(),
+      storage.getPendingSyncItems(),
+    ]);
+    final sessions = listFutures[0] as List<ScanSession>;
+    final areaTemplates = listFutures[1] as List<AreaTemplate>;
+    final tableTemplates = listFutures[2] as List<TableTemplate>;
+    final audits = listFutures[3] as List<AuditEntry>;
+    final pendingSync = listFutures[4] as List<SyncQueueItem>;
+
+    final previousActiveId = state.activeSession?.id;
+    var active = (previousActiveId != null && sessions.isNotEmpty)
+        ? sessions.firstWhere(
+            (s) => s.id == previousActiveId,
+            orElse: () => sessions.first,
+          )
+        : (sessions.isNotEmpty ? sessions.first : state.activeSession);
+    final excelSvc = ref.read(excelServiceProvider);
+    await _ensureFormattingLoaded(excelSvc);
 
     String starterExcelPath;
     try {
@@ -764,29 +781,33 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       preferredSheet = active.sheetName;
     }
 
-    ExcelWorkbookPreview? preview;
-    try {
-      preview = await excelSvc.inspectWorkbook(
-        targetWorkbookPath,
-        preferredSheet: preferredSheet,
-      );
-    } catch (_) {
+    ExcelWorkbookPreview? preview = state.excelPreview;
+    if (refreshExcelPreview || preview == null) {
       try {
-        preview = await excelSvc.inspectWorkbook(starterExcelPath);
+        preview = await excelSvc.inspectWorkbook(
+          targetWorkbookPath,
+          preferredSheet: preferredSheet,
+        );
       } catch (_) {
-        preview = null;
+        try {
+          preview = await excelSvc.inspectWorkbook(starterExcelPath);
+        } catch (_) {
+          preview = null;
+        }
       }
     }
 
     final results = active == null
         ? <ScanResult>[]
         : await storage.getResultsForSession(active.id);
-    GoogleAccountSession? googleAccount;
-    try {
-      googleAccount =
-          await ref.read(googleAuthServiceProvider).tryAutoSilentSignIn();
-    } catch (_) {
-      googleAccount = null;
+    var googleAccount = state.googleAccount;
+    if (!skipGoogleSilentAuth && googleAccount == null) {
+      try {
+        googleAccount =
+            await ref.read(googleAuthServiceProvider).tryAutoSilentSignIn();
+      } catch (_) {
+        googleAccount = null;
+      }
     }
     var googleCfg = await ref.read(googleSheetsServiceProvider).loadSavedConfig();
     if (googleCfg != null &&
@@ -1047,7 +1068,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
             ),
           );
     }
-    await loadAll();
+    await loadAll(skipGoogleSilentAuth: true, refreshExcelPreview: false);
     return preview;
   }
 
@@ -1056,17 +1077,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     String? preferredSheet,
   }) async {
     final excelSvc = ref.read(excelServiceProvider);
-    try {
-      final rawFmt =
-          await ref.read(authSecurityServiceProvider).readExcelFormattingJson();
-      if (rawFmt != null && rawFmt.isNotEmpty) {
-        final opts = ExcelFormattingOptions.fromJson(
-          jsonDecode(rawFmt) as Map<String, dynamic>,
-        );
-        excelSvc.defaultFormatting = opts;
-        ref.read(appSettingsProvider.notifier).setExcelFormatting(opts);
-      }
-    } catch (_) {}
+    await _ensureFormattingLoaded(excelSvc);
     final preview = await excelSvc.inspectWorkbook(
       filePath,
       preferredSheet: preferredSheet,
@@ -1096,17 +1107,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     bool activateOnCurrentSession = false,
   }) async {
     final excelSvc = ref.read(excelServiceProvider);
-    try {
-      final rawFmt =
-          await ref.read(authSecurityServiceProvider).readExcelFormattingJson();
-      if (rawFmt != null && rawFmt.isNotEmpty) {
-        final opts = ExcelFormattingOptions.fromJson(
-          jsonDecode(rawFmt) as Map<String, dynamic>,
-        );
-        excelSvc.defaultFormatting = opts;
-        ref.read(appSettingsProvider.notifier).setExcelFormatting(opts);
-      }
-    } catch (_) {}
+    await _ensureFormattingLoaded(excelSvc);
     final persistedPath = await excelSvc.persistUploadedWorkbook(
       sourcePath: sourcePath,
       bytes: bytes,
@@ -1125,7 +1126,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       );
       await ref.read(storageRepositoryProvider).saveSession(updated);
       state = state.copyWith(activeSession: updated);
-      await loadAll();
+      await loadAll(skipGoogleSilentAuth: true, refreshExcelPreview: false);
     }
     return preview;
   }
@@ -1324,17 +1325,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
   }) async {
     final storage = ref.read(storageRepositoryProvider);
     final excelSvc = ref.read(excelServiceProvider);
-    try {
-      final rawFmt =
-          await ref.read(authSecurityServiceProvider).readExcelFormattingJson();
-      if (rawFmt != null && rawFmt.isNotEmpty) {
-        final opts = ExcelFormattingOptions.fromJson(
-          jsonDecode(rawFmt) as Map<String, dynamic>,
-        );
-        excelSvc.defaultFormatting = opts;
-        ref.read(appSettingsProvider.notifier).setExcelFormatting(opts);
-      }
-    } catch (_) {}
+    await _ensureFormattingLoaded(excelSvc);
     final imgSvc = ref.read(imageProcessingServiceProvider);
     final syncRepo = ref.read(syncBackupRepositoryProvider);
     final session = state.activeSession;
@@ -1485,7 +1476,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       ),
     );
     await syncRepo.queueForSync(payloadType: 'result', referenceId: result.id);
-    await loadAll();
+    await loadAll(skipGoogleSilentAuth: true);
     return result;
   }
 
@@ -1670,17 +1661,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     }
 
     final excelSvc = ref.read(excelServiceProvider);
-    try {
-      final rawFmt =
-          await ref.read(authSecurityServiceProvider).readExcelFormattingJson();
-      if (rawFmt != null && rawFmt.isNotEmpty) {
-        final opts = ExcelFormattingOptions.fromJson(
-          jsonDecode(rawFmt) as Map<String, dynamic>,
-        );
-        excelSvc.defaultFormatting = opts;
-        ref.read(appSettingsProvider.notifier).setExcelFormatting(opts);
-      }
-    } catch (_) {}
+    await _ensureFormattingLoaded(excelSvc);
     final storage = ref.read(storageRepositoryProvider);
     final targetSheet = overrideSheetName?.trim().isNotEmpty == true
         ? overrideSheetName!.trim()
@@ -1717,6 +1698,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
         ? columnMapping.entries.last
         : null;
 
+    final batchResults = <ScanResult>[];
     for (var i = 0; i < grid.cells.length; i++) {
       final row = grid.cells[i];
       if (row.isEmpty || row.every((c) => c.trim().isEmpty)) continue;
@@ -1737,7 +1719,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
               grid.cellConfidences[i].length
           : 0.9;
 
-      await storage.saveScanResult(
+      batchResults.add(
         ScanResult(
           id: 'TBL-${_uuid.v4().substring(0, 8)}',
           sessionId: session.id,
@@ -1758,6 +1740,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
         ),
       );
     }
+    await storage.saveScanResultsBatch(batchResults);
 
     final updatedResults = await storage.getResultsForSession(session.id);
     await storage.saveSession(
@@ -1822,7 +1805,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       } catch (_) {}
     }
 
-    await loadAll();
+    await loadAll(skipGoogleSilentAuth: true);
     return written;
   }
 
