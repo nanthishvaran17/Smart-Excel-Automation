@@ -97,6 +97,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
   DetectedTableGrid? _activeTableGrid;
   String _unfilteredSingleValue = '';
   bool _numbersOnly = false;
+  bool _appendAutoTotal = false;
   bool _isRunningAiRescan = false;
 
   bool _matchByKey = false;
@@ -925,10 +926,13 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
           );
           return;
         }
-        final grid = rawGrid.copyWith(
+        var grid = rawGrid.copyWith(
           cells: filteredCells,
           cellConfidences: filteredConfs,
         );
+        if (_appendAutoTotal) {
+          grid = TableDetectorService.appendAutoTotalRow(grid);
+        }
         final colTypes = TableDetectorService.inferColumnTypes(grid);
         final mapping = <int, ColumnRule>{};
         final sortedCols = _includedTableCols.toList()..sort();
@@ -1569,6 +1573,36 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                     label: Text(_showCustomizeColumns ? 'Done' : 'Customize'),
                   ),
                 ],
+              ),
+              Builder(
+                builder: (context) {
+                  final totals = TableDetectorService.computeColumnTotals(
+                    _activeTableGrid!,
+                  );
+                  if (totals.isEmpty) return const SizedBox.shrink();
+                  final primarySum = totals.values.last;
+                  final sumText = primarySum == primarySum.roundToDouble()
+                      ? primarySum.toInt().toString()
+                      : primarySum.toStringAsFixed(2);
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: FilterChip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: const Icon(Icons.functions_rounded, size: 16),
+                        label: Text('Add Total Row (Σ $sumText)'),
+                        selected: _appendAutoTotal,
+                        onSelected: _isSaving
+                            ? null
+                            : (v) {
+                                HapticFeedback.selectionClick();
+                                setState(() => _appendAutoTotal = v);
+                              },
+                      ),
+                    ),
+                  );
+                },
               ),
               const SizedBox(height: 6),
               if (_showCustomizeColumns) ...[

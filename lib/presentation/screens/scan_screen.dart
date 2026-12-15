@@ -1181,17 +1181,72 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     );
   }
 
+  Future<DetectedTableGrid?> _extractGridForBatchPage(
+    Uint8List rawBytes,
+    ScanSession session,
+  ) async {
+    final settings = ref.read(appSettingsProvider);
+    final ocrSvc = ref.read(ocrServiceProvider);
+    final detector = ref.read(tableDetectorServiceProvider);
+    final numbersOnly =
+        _numbersOnlyMode || session.valueType == ColumnValueType.number;
+
+    if (settings.useAiVisionOcr) {
+      final aiSvc = ref.read(aiVisionOcrServiceProvider);
+      if (await aiSvc.hasConfiguredApiKey()) {
+        try {
+          final aiGrid = await aiSvc.extractStructuredTableWithAi(
+            imageBytes: rawBytes,
+            hintContext: ref.read(workspaceProvider).excelPreview?.headers.join(', '),
+          );
+          if (aiGrid.cells.any((r) => r.any((c) => c.trim().isNotEmpty))) {
+            return numbersOnly
+                ? TableDetectorService.toNumbersOnlyGrid(aiGrid)
+                : aiGrid;
+          }
+        } catch (_) {}
+      }
+    }
+
+    final elems = await ocrSvc.recognizeTableElementsFromBytes(rawBytes);
+    if (elems.isNotEmpty) {
+      var grid = await detector.detectTableGridWithOcr(
+        rawBytes,
+        ocrElements: elems,
+      );
+      if (TableDetectorService.isCoherentTableGrid(grid)) {
+        grid = TableDetectorService.predictSemanticHeadersAndRelations(grid);
+        return numbersOnly
+            ? TableDetectorService.toNumbersOnlyGrid(grid)
+            : grid;
+      }
+    }
+
+    final ocr = await ocrSvc.recognizeFromBytes(
+      imageBytes: rawBytes,
+      valueType: numbersOnly ? ColumnValueType.number : session.valueType,
+      includeBarcode: false,
+    );
+    if (ocr.rawText.trim().isEmpty && ocr.extractedLines.isEmpty) return null;
+    final fallback = numbersOnly
+        ? TableDetectorService.buildNumbersGridFromText(ocr.rawText)
+        : TableDetectorService.buildStructuredGridFromOcrResult(ocr);
+    if (fallback.cells.isEmpty) return null;
+    return TableDetectorService.predictSemanticHeadersAndRelations(fallback);
+  }
+
   Future<void> _pickFromGallery() async {
     _isOverlayOpen = true;
     try {
       final picker = ImagePicker();
+      final pickedList = await picker.pickMultiImage(
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 90,
+      );
+      if (pickedList.isEmpty) return;
+
       if (_autoBatchConfig != null) {
-        final pickedList = await picker.pickMultiImage(
-          maxWidth: 1600,
-          maxHeight: 1600,
-          imageQuality: 90,
-        );
-        if (pickedList.isEmpty) return;
         for (var i = 0; i < pickedList.length; i++) {
           if (!mounted) break;
           setState(() {
@@ -1212,26 +1267,80 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         return;
       }
 
-      final picked = await picker.pickImage(
-        source: ImageSource.gallery,
-        maxWidth: 1600,
-        maxHeight: 1600,
-        imageQuality: 90,
-      );
-      if (picked == null) return;
-      final bytes = await picked.readAsBytes();
-      if (bytes.isEmpty) {
+      if (pickedList.length == 1) {
+        final bytes = await pickedList.first.readAsBytes();
+        if (bytes.isEmpty) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Selected image file is empty.')),
+            );
+          }
+          return;
+        }
+        await _captureAndProcess(
+          overrideBytes: bytes,
+          fromAutoCapture: _autoCapture,
+          fromUploadedImage: true,
+        );
+        return;
+      }
+
+      // Multi-photo batch without setup: read every page automatically and merge into one Excel preview.
+      var ws = ref.read(workspaceProvider);
+      if (ws.activeSession == null) {
+        await ref.read(workspaceProvider.notifier).loadAll();
+        ws = ref.read(workspaceProvider);
+      }
+      final session = ws.activeSession;
+      if (session == null) return;
+
+      setState(() => _isProcessing = true);
+      final grids = <DetectedTableGrid>[];
+      Uint8List? firstBytes;
+      try {
+        for (var i = 0; i < pickedList.length; i++) {
+          if (!mounted) break;
+          setState(() {
+            _batchProgressLabel =
+                'Reading page ${i + 1} of ${pickedList.length}...';
+          });
+          final bytes = await pickedList[i].readAsBytes();
+          if (bytes.isEmpty) continue;
+          firstBytes ??= bytes;
+          final pageGrid = await _extractGridForBatchPage(bytes, session);
+          if (pageGrid != null && pageGrid.cells.isNotEmpty) {
+            grids.add(pageGrid);
+          }
+        }
+      } finally {
+        if (mounted) {
+          setState(() {
+            _isProcessing = false;
+            _batchProgressLabel = null;
+          });
+        }
+      }
+
+      if (grids.isEmpty || !mounted) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Selected image file is empty.')),
+            const SnackBar(
+              backgroundColor: AppTheme.warning,
+              content: Text('Could not detect readable rows from selected images.'),
+            ),
           );
         }
         return;
       }
-      await _captureAndProcess(
-        overrideBytes: bytes,
-        fromAutoCapture: _autoCapture,
-        fromUploadedImage: true,
+
+      final combined = TableDetectorService.mergeMultiPageGrids(grids);
+      await showScanToSheetPopup(
+        context,
+        tableGrid: combined,
+        proofBytes: firstBytes,
+        sourceImageBytes: firstBytes,
+        initialNumbersOnly:
+            _numbersOnlyMode || session.valueType == ColumnValueType.number,
       );
     } catch (e) {
       if (mounted) {
@@ -1789,6 +1898,21 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                   const SizedBox(height: 4),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
+                    secondary: const Icon(Icons.flash_auto_rounded),
+                    title: const Text('Instant Auto-Save'),
+                    subtitle: const Text(
+                      'Skip review popup and write straight to Excel',
+                    ),
+                    value: ref.read(appSettingsProvider).skipPopupQuickConvert,
+                    onChanged: (v) {
+                      ref
+                          .read(appSettingsProvider.notifier)
+                          .setSkipPopupQuickConvert(v);
+                      setSheetState(() {});
+                    },
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
                     secondary: const Icon(Icons.pin_outlined),
                     title: const Text('Numbers Only Scan'),
                     subtitle: const Text(
@@ -1966,7 +2090,11 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                       ),
                     )
                   : _cameraReady && _cameraController != null
-                      ? _NativeCameraViewport(controller: _cameraController!)
+                      ? RepaintBoundary(
+                          child: _NativeCameraViewport(
+                            controller: _cameraController!,
+                          ),
+                        )
                       : _cameraInitializing
                           ? const ColoredBox(
                               color: Color(0xFF0F172A),

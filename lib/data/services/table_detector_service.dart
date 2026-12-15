@@ -1499,6 +1499,162 @@ class TableDetectorService {
     );
   }
 
+  /// Computes exact sums per column index for numeric metric columns
+  /// (skipping phones, IDs, dates, S.No, and 8+ digit identifiers).
+  static Map<int, double> computeColumnTotals(DetectedTableGrid grid) {
+    if (grid.cells.length < 2 || grid.colCount <= 0) return const {};
+    final totals = <int, double>{};
+    for (var c = 0; c < grid.colCount; c++) {
+      final header = c < grid.detectedHeaders.length
+          ? grid.detectedHeaders[c].trim().toLowerCase()
+          : '';
+      final isExcludedHeader = header.contains('phone') ||
+          header.contains('mobile') ||
+          header.contains('tel') ||
+          header.contains('s.no') ||
+          header.contains('sl.no') ||
+          header == 'sno' ||
+          header.contains('date') ||
+          header.contains('reg') ||
+          header.contains('roll') ||
+          header == 'id' ||
+          header.contains('id /');
+      if (isExcludedHeader) continue;
+
+      var numSum = 0.0;
+      var numCount = 0;
+      var nonEmptyCount = 0;
+      var phoneLikeCount = 0;
+      for (final row in grid.cells) {
+        if (c >= row.length) continue;
+        final raw = row[c].trim();
+        if (raw.isEmpty) continue;
+        if (raw.toUpperCase() == 'TOTAL') continue;
+        nonEmptyCount++;
+        final compact = raw.replaceAll(RegExp(r'[\s\-()/]'), '');
+        if (RegExp(r'^\+?\d{8,15}$').hasMatch(compact)) {
+          phoneLikeCount++;
+          continue;
+        }
+        final val = double.tryParse(raw.replaceAll(RegExp(r'[,₹$€£\s]'), ''));
+        if (val != null && val.isFinite) {
+          numSum += val;
+          numCount++;
+        }
+      }
+      if (phoneLikeCount > 0) continue;
+      final isExplicitMetricHeader = header.contains('amount') ||
+          header.contains('total') ||
+          header.contains('price') ||
+          header.contains('rate') ||
+          header.contains('qty') ||
+          header.contains('mark') ||
+          header.contains('score') ||
+          header.contains('balance') ||
+          header.contains('value');
+      if (numCount >= 2 &&
+          (isExplicitMetricHeader || numCount * 2 >= nonEmptyCount)) {
+        totals[c] = numSum;
+      }
+    }
+    return totals;
+  }
+
+  /// Appends a clean `'TOTAL'` summary row with calculated numeric column totals
+  /// when eligible columns exist and no `'TOTAL'` row is already present.
+  static DetectedTableGrid appendAutoTotalRow(DetectedTableGrid grid) {
+    final totals = computeColumnTotals(grid);
+    if (totals.isEmpty) return grid;
+    final alreadyHasTotal = grid.cells.any(
+      (r) => r.any((c) => c.trim().toUpperCase() == 'TOTAL'),
+    );
+    if (alreadyHasTotal) return grid;
+
+    final colCount = grid.colCount;
+    final totalRow = List<String>.filled(colCount, '');
+    final totalConf = List<double>.filled(colCount, 1.0);
+    var labelCol = 0;
+    for (var c = 0; c < colCount; c++) {
+      if (!totals.containsKey(c)) {
+        labelCol = c;
+        break;
+      }
+    }
+    if (!totals.containsKey(labelCol)) {
+      totalRow[labelCol] = 'TOTAL';
+    }
+    for (final entry in totals.entries) {
+      final v = entry.value;
+      totalRow[entry.key] =
+          v == v.roundToDouble() ? v.toInt().toString() : v.toStringAsFixed(2);
+    }
+
+    return grid.copyWith(
+      cells: [...grid.cells, totalRow],
+      cellConfidences: [...grid.cellConfidences, totalConf],
+    );
+  }
+
+  /// Merges multiple scanned page grids cleanly into one unified table for batch export.
+  static DetectedTableGrid mergeMultiPageGrids(List<DetectedTableGrid> pages) {
+    if (pages.isEmpty) return defaultSampleGrid();
+    if (pages.length == 1) return pages.first;
+
+    final baseHeaders = pages.first.detectedHeaders;
+    var maxCols = baseHeaders.length;
+    for (final page in pages) {
+      if (page.colCount > maxCols) maxCols = page.colCount;
+      for (final row in page.cells) {
+        if (row.length > maxCols) maxCols = row.length;
+      }
+    }
+    maxCols = math.max(1, maxCols);
+
+    final mergedHeaders = List<String>.generate(
+      maxCols,
+      (i) => i < baseHeaders.length && baseHeaders[i].trim().isNotEmpty
+          ? baseHeaders[i].trim()
+          : 'Column ${_colIndexToLetter(i)}',
+    );
+
+    final mergedCells = <List<String>>[];
+    final mergedConfs = <List<double>>[];
+    for (final page in pages) {
+      for (var r = 0; r < page.cells.length; r++) {
+        final src = page.cells[r];
+        if (src.every((c) => c.trim().isEmpty)) continue;
+        final conf = r < page.cellConfidences.length
+            ? page.cellConfidences[r]
+            : const <double>[];
+        mergedCells.add(
+          List<String>.generate(maxCols, (c) => c < src.length ? src[c] : ''),
+        );
+        mergedConfs.add(
+          List<double>.generate(maxCols, (c) => c < conf.length ? conf[c] : 0.90),
+        );
+      }
+    }
+
+    final rDivs = List<double>.generate(
+      math.max(2, mergedCells.length + 1),
+      (idx) => double.parse(
+        (0.05 + 0.90 * idx / math.max(1, mergedCells.length)).toStringAsFixed(3),
+      ),
+    );
+    final cDivs = List<double>.generate(
+      maxCols + 1,
+      (idx) => double.parse((0.04 + 0.92 * idx / maxCols).toStringAsFixed(3)),
+    );
+
+    return DetectedTableGrid(
+      rowDividers: rDivs,
+      colDividers: cDivs,
+      detectedHeaders: mergedHeaders,
+      cells: mergedCells,
+      cellConfidences: mergedConfs,
+    );
+  }
+
   static String _colIndexToLetter(int index) {
     var n = index;
     var result = '';

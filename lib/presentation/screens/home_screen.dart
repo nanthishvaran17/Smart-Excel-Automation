@@ -303,6 +303,31 @@ class HomeScreen extends ConsumerWidget {
                       width: 38,
                       height: 38,
                       decoration: BoxDecoration(
+                        color: AppTheme.accent.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      child: const Icon(
+                        Icons.document_scanner_rounded,
+                        color: AppTheme.accent,
+                        size: 20,
+                      ),
+                    ),
+                    title: const Text('Scan Paper to Excel'),
+                    subtitle: const Text(
+                      'Capture paper or pick multiple photos to auto-fill',
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      ref.read(navIndexProvider.notifier).setIndex(1);
+                    },
+                  ),
+                  const Divider(indent: 66),
+                  ListTile(
+                    leading: Container(
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
                         color: AppTheme.accent.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(11),
                       ),

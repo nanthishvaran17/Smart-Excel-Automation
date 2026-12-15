@@ -267,6 +267,7 @@ void main() {
     expect(find.text('Ready for Excel'), findsOneWidget);
     expect(find.text('Change'), findsOneWidget);
     expect(find.text('Customize'), findsOneWidget);
+    expect(find.text('Add Total Row (Σ 2090)'), findsOneWidget);
     expect(find.text('+ New Sheet'), findsNothing);
     expect(find.text('Select Tab'), findsNothing);
     expect(find.text('Save to Excel'), findsOneWidget);

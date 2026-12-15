@@ -488,6 +488,46 @@ void main() {
     );
   });
 
+  test('TableDetectorService computes auto-total row for numeric metrics and merges multi-page grids cleanly', () {
+    final sample = TableDetectorService.defaultSampleGrid();
+    final totals = TableDetectorService.computeColumnTotals(sample);
+    expect(totals, {2: 2090.0});
+
+    final withTotal = TableDetectorService.appendAutoTotalRow(sample);
+    expect(withTotal.cells.length, 3);
+    expect(withTotal.cells.last, ['TOTAL', '', '2090']);
+
+    const phoneGrid = DetectedTableGrid(
+      rowDividers: [0.1, 0.5, 0.9],
+      colDividers: [0.1, 0.5, 0.9],
+      detectedHeaders: ['Name', 'Phone Number'],
+      cells: [
+        ['Arun', '9788911421'],
+        ['Nandha', '8344282168'],
+      ],
+      cellConfidences: [
+        [0.95, 0.95],
+        [0.95, 0.95],
+      ],
+    );
+    expect(TableDetectorService.computeColumnTotals(phoneGrid), isEmpty);
+
+    const page2 = DetectedTableGrid(
+      rowDividers: [0.1, 0.5, 0.9],
+      colDividers: [0.1, 0.4, 0.7, 0.9],
+      detectedHeaders: ['ID', 'Item', 'Amount'],
+      cells: [
+        ['INV-103', 'Folders', '410'],
+      ],
+      cellConfidences: [
+        [0.95, 0.95, 0.95],
+      ],
+    );
+    final merged = TableDetectorService.mergeMultiPageGrids([sample, page2]);
+    expect(merged.cells.length, 3);
+    expect(merged.cells[2], ['INV-103', 'Folders', '410']);
+  });
+
   test('TableDetectorService flags sparse non-Latin phone notebooks for AI Vision even with phone digits', () {
     const sparseTamilScan = DetectedTableGrid(
       rowDividers: [0.1, 0.25, 0.4, 0.55, 0.7, 0.85, 0.95],
