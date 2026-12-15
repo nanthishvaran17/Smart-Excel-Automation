@@ -13,6 +13,7 @@ import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
 import '../widgets/excel_power_sheets.dart';
 import '../widgets/excel_preview_sheet.dart';
+import '../widgets/files_trash_sheet.dart';
 import '../widgets/google_drive_picker_sheet.dart';
 import '../widgets/sheet_access_dialog.dart';
 
@@ -258,6 +259,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
   late int _tabIndex = widget.initialTab.clamp(0, 1); // 0 = Scanned Entries, 1 = Workbooks
   EntriesFilterState _entriesFilter = EntriesFilterState.empty;
   SessionsFilterState _sessionsFilter = SessionsFilterState.empty;
+  String? _selectedCategoryFilter; // null = All, '__pinned__' = Pinned, else category name
   int _reloadTick = 0;
 
   @override
@@ -947,10 +949,14 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                     sessions: ws.sessions,
                     query: _query,
                     filter: _sessionsFilter,
+                    selectedCategory: _selectedCategoryFilter,
+                    onCategoryChanged: (cat) =>
+                        setState(() => _selectedCategoryFilter = cat),
                     onResetFilters: () => setState(() {
                       _query = '';
                       _searchCtrl.clear();
                       _sessionsFilter = SessionsFilterState.empty;
+                      _selectedCategoryFilter = null;
                     }),
                   ),
           ),
@@ -1049,8 +1055,11 @@ class _ScannedEntriesListState extends ConsumerState<_ScannedEntriesList> {
       _lastReloadTick = widget.reloadTick;
       _lastActiveLen = activeLen;
       _lastSessionLen = sessionLen;
-      _resultsFuture =
-          ref.read(storageRepositoryProvider).searchResults(widget.query);
+      final user = ref.read(authProvider).user;
+      final storage = ref.read(storageRepositoryProvider);
+      _resultsFuture = user != null
+          ? storage.searchResultsForOwner(widget.query, ownerId: user.id)
+          : storage.searchResults(widget.query);
     }
   }
 
@@ -1675,6 +1684,52 @@ class _ScannedEntriesListState extends ConsumerState<_ScannedEntriesList> {
                 const SizedBox(height: AppTheme.s16),
                 Row(
                   children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          await showEditScanEntryDialog(context, ref, result);
+                          widget.onMutated();
+                        },
+                        icon: const Icon(Icons.edit_outlined, size: 18),
+                        label: Text(AppLocalizations.of(context).t('edit')),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          final ws = ref.read(workspaceProvider);
+                          final targetSession = ws.sessions
+                              .cast<ScanSession?>()
+                              .firstWhere(
+                                (s) => s?.id == result.sessionId,
+                                orElse: () => ws.activeSession,
+                              );
+                          if (targetSession != null) {
+                            await ref
+                                .read(workspaceProvider.notifier)
+                                .selectSession(targetSession);
+                          }
+                          final loaded = ref.read(workspaceProvider).excelPreview;
+                          if (loaded != null && context.mounted) {
+                            await showExcelWorkbookPreviewSheet(
+                              context,
+                              loaded,
+                              initialSearchQuery: result.rowKey,
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.table_view_rounded, size: 18),
+                        label: Text(AppLocalizations.of(context).t('open_in_sheet')),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
                         foregroundColor: AppTheme.danger,
@@ -1698,7 +1753,7 @@ class _ScannedEntriesListState extends ConsumerState<_ScannedEntriesList> {
                     Expanded(
                       child: FilledButton.tonal(
                         onPressed: () => Navigator.pop(ctx),
-                        child: const Text('Close'),
+                        child: Text(AppLocalizations.of(context).t('close')),
                       ),
                     ),
                   ],
@@ -1830,12 +1885,16 @@ class _SheetsAndDriveTab extends ConsumerWidget {
   final List<ScanSession> sessions;
   final String query;
   final SessionsFilterState filter;
+  final String? selectedCategory;
+  final ValueChanged<String?> onCategoryChanged;
   final VoidCallback onResetFilters;
 
   const _SheetsAndDriveTab({
     required this.sessions,
     required this.query,
     required this.filter,
+    required this.selectedCategory,
+    required this.onCategoryChanged,
     required this.onResetFilters,
   });
 
@@ -2035,32 +2094,70 @@ class _SheetsAndDriveTab extends ConsumerWidget {
       return;
     }
 
+    if (action == 'pin') {
+      await ref.read(workspaceProvider.notifier).togglePinSession(session);
+      return;
+    }
+
+    if (action == 'rename') {
+      await showRenameSessionDialog(context, ref, session);
+      return;
+    }
+
+    if (action == 'duplicate') {
+      final copy =
+          await ref.read(workspaceProvider.notifier).duplicateSession(session);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.accent,
+            content: Text('Created "${copy.title}"'),
+          ),
+        );
+      }
+      return;
+    }
+
+    if (action == 'category') {
+      await showCategoryPickerSheet(context, ref, session);
+      return;
+    }
+
     if (action == 'delete') {
+      final l10n = AppLocalizations.of(context);
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('Delete Sheet?'),
+          title: Text(l10n.t('move_to_trash_title')),
           content: Text(
-            'Delete "${session.title}" and its saved session history? Your exported files stay untouched.',
+            'Move "${session.title}" to Trash? You can restore it within 7 days.',
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancel'),
+              child: Text(l10n.t('cancel')),
             ),
             FilledButton(
               style: FilledButton.styleFrom(backgroundColor: AppTheme.danger),
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Delete'),
+              child: Text(l10n.t('move_to_trash')),
             ),
           ],
         ),
       );
       if (confirmed != true) return;
-      await ref.read(workspaceProvider.notifier).deleteSession(session.id);
+      await ref.read(workspaceProvider.notifier).moveSessionToTrash(session.id);
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Deleted ${session.title}')),
+          SnackBar(
+            content: Text('Moved "${session.title}" to Trash'),
+            action: SnackBarAction(
+              label: l10n.t('undo'),
+              onPressed: () => ref
+                  .read(workspaceProvider.notifier)
+                  .restoreSessionFromTrash(session.id),
+            ),
+          ),
         );
       }
     }
@@ -2072,7 +2169,15 @@ class _SheetsAndDriveTab extends ConsumerWidget {
     final preview = ws.excelPreview;
     final googleCfg = ws.googleExcelConfig;
     final policy = ws.activeSheetPolicy;
-    final filteredSessions = applySessionsFilter(sessions, filter, query);
+    final baseFiltered = applySessionsFilter(sessions, filter, query);
+    final filteredSessions = selectedCategory == null
+        ? baseFiltered
+        : selectedCategory == '__pinned__'
+            ? baseFiltered.where((s) => s.isPinned).toList()
+            : baseFiltered
+                .where((s) => s.category == selectedCategory)
+                .toList();
+    final l10n = AppLocalizations.of(context);
     final scheme = Theme.of(context).colorScheme;
 
     return RefreshIndicator(
@@ -2348,13 +2453,68 @@ class _SheetsAndDriveTab extends ConsumerWidget {
 
           const SizedBox(height: AppTheme.s20),
           SectionHeader(
-            title: 'Saved Sheets (${filteredSessions.length})',
-            trailing: filteredSessions.isNotEmpty
-                ? Text(
-                    'Tap to open',
-                    style: Theme.of(context).textTheme.bodySmall,
+            title: '${l10n.t('saved_sheets')} (${filteredSessions.length})',
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (ws.trashedSessions.isNotEmpty)
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    onPressed: () => showTrashedSheetsModal(context, ref),
+                    icon: const Icon(Icons.delete_outline_rounded, size: 17),
+                    label: Text('${l10n.t('trash_short')} (${ws.trashedSessions.length})'),
                   )
-                : null,
+                else
+                  IconButton(
+                    tooltip: l10n.t('trash_title'),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => showTrashedSheetsModal(context, ref),
+                    icon: const Icon(Icons.delete_sweep_outlined, size: 19),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppTheme.s4),
+          SizedBox(
+            height: 36,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: FilterChip(
+                    label: Text(l10n.t('all')),
+                    selected: selectedCategory == null,
+                    onSelected: (_) => onCategoryChanged(null),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: FilterChip(
+                    avatar: const Icon(Icons.push_pin_outlined, size: 15),
+                    label: Text(l10n.t('pinned_filter')),
+                    selected: selectedCategory == '__pinned__',
+                    onSelected: (_) => onCategoryChanged(
+                      selectedCategory == '__pinned__' ? null : '__pinned__',
+                    ),
+                  ),
+                ),
+                for (final cat in kSheetCategories)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: FilterChip(
+                      label: Text(cat),
+                      selected: selectedCategory == cat,
+                      onSelected: (_) => onCategoryChanged(
+                        selectedCategory == cat ? null : cat,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
           const SizedBox(height: AppTheme.s8),
           if (filteredSessions.isEmpty)
@@ -2420,6 +2580,36 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                                           .titleMedium,
                                     ),
                                   ),
+                                  if (s.isPinned) ...[
+                                    const SizedBox(width: 5),
+                                    Icon(
+                                      Icons.push_pin_rounded,
+                                      size: 14,
+                                      color: scheme.primary,
+                                    ),
+                                  ],
+                                  if (s.category.isNotEmpty) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 1.5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: scheme.primary
+                                            .withValues(alpha: 0.10),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        s.category,
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w700,
+                                          color: scheme.primary,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                   if (isActive) ...[
                                     const SizedBox(width: 6),
                                     Container(
@@ -2480,14 +2670,14 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                           ),
                           onSelected: (action) =>
                               _handleSessionAction(context, ref, s, action),
-                          itemBuilder: (ctx) => const [
+                          itemBuilder: (ctx) => [
                             PopupMenuItem(
                               value: 'open',
                               child: ListTile(
                                 dense: true,
                                 contentPadding: EdgeInsets.zero,
-                                leading: Icon(Icons.edit_note_rounded),
-                                title: Text('Open Sheet Editor'),
+                                leading: const Icon(Icons.edit_note_rounded),
+                                title: Text(l10n.t('open_sheet_editor')),
                               ),
                             ),
                             PopupMenuItem(
@@ -2495,9 +2685,55 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                               child: ListTile(
                                 dense: true,
                                 contentPadding: EdgeInsets.zero,
+                                leading: const Icon(
+                                  Icons.document_scanner_outlined,
+                                ),
+                                title: Text(l10n.t('scan_into_sheet')),
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'pin',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(
+                                  s.isPinned
+                                      ? Icons.push_pin_outlined
+                                      : Icons.push_pin_rounded,
+                                ),
+                                title: Text(
+                                  s.isPinned
+                                      ? l10n.t('unpin_sheet')
+                                      : l10n.t('pin_sheet'),
+                                ),
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'rename',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
                                 leading:
-                                    Icon(Icons.document_scanner_outlined),
-                                title: Text('Scan into Sheet'),
+                                    const Icon(Icons.drive_file_rename_outline),
+                                title: Text(l10n.t('rename_sheet')),
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'duplicate',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: const Icon(Icons.copy_all_outlined),
+                                title: Text(l10n.t('duplicate_sheet')),
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'category',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: const Icon(Icons.label_outline_rounded),
+                                title: Text(l10n.t('set_category')),
                               ),
                             ),
                             PopupMenuItem(
@@ -2505,23 +2741,24 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                               child: ListTile(
                                 dense: true,
                                 contentPadding: EdgeInsets.zero,
-                                leading: Icon(Icons.ios_share_rounded),
-                                title: Text('Share .xlsx'),
+                                leading: const Icon(Icons.ios_share_rounded),
+                                title: Text(l10n.t('share_xlsx')),
                               ),
                             ),
-                            PopupMenuDivider(),
+                            const PopupMenuDivider(),
                             PopupMenuItem(
                               value: 'delete',
                               child: ListTile(
                                 dense: true,
                                 contentPadding: EdgeInsets.zero,
-                                leading: Icon(
+                                leading: const Icon(
                                   Icons.delete_outline_rounded,
                                   color: AppTheme.danger,
                                 ),
                                 title: Text(
-                                  'Delete Sheet',
-                                  style: TextStyle(color: AppTheme.danger),
+                                  l10n.t('move_to_trash'),
+                                  style:
+                                      const TextStyle(color: AppTheme.danger),
                                 ),
                               ),
                             ),

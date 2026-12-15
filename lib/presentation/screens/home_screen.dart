@@ -181,9 +181,17 @@ class HomeScreen extends ConsumerWidget {
                             const SizedBox(height: 2),
                             Text(
                               preview != null
-                                  ? ExcelService.cleanDisplayTitle(
-                                      preview.fileName,
-                                    )
+                                  ? (workspace.activeSession != null &&
+                                          workspace.activeSession!
+                                                  .excelFilePath ==
+                                              preview.filePath &&
+                                          workspace.activeSession!.title
+                                              .trim()
+                                              .isNotEmpty
+                                      ? workspace.activeSession!.title
+                                      : ExcelService.cleanDisplayTitle(
+                                          preview.fileName,
+                                        ))
                                   : l10n.t('app_name'),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
@@ -195,7 +203,7 @@ class HomeScreen extends ConsumerWidget {
                             Text(
                               preview != null
                                   ? '${preview.activeSheet} • ${preview.totalDataRows} rows • ${preview.headers.length} columns'
-                                  : 'Upload an Excel file or create a new sheet',
+                                  : l10n.t('upload_or_create_hint'),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.bodySmall,
@@ -657,73 +665,86 @@ class HomeScreen extends ConsumerWidget {
   ) async {
     await showMobileBottomSheet<void>(
       context: context,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppTheme.s16,
-          AppTheme.s8,
-          AppTheme.s16,
-          AppTheme.s24,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Choose Excel File',
-              style: Theme.of(ctx).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 8),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.upload_file_rounded, color: AppTheme.primary),
-              title: const Text('Upload Any File (Excel, PDF, PPT, TXT, Image)'),
-              subtitle: const Text('Auto-scan & convert to Excel with preview'),
-              onTap: () {
-                Navigator.pop(ctx);
-                pickAndUploadExcelWorkbook(
-                  context,
-                  ref,
-                  activateOnCurrentSession: true,
-                  openEditorOnSuccess: true,
-                );
-              },
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.add_rounded, color: AppTheme.accent),
-              title: const Text('Create New Blank Excel'),
-              subtitle: const Text('Start a fresh file or pick a template'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _showQuickCreateSheetDialog(context, ref);
-              },
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.add_to_drive_rounded),
-              title: const Text('Connect Google Drive Sheet'),
-              subtitle: const Text('Open or sync from Google Drive'),
-              onTap: () async {
-                Navigator.pop(ctx);
-                final outcome = await showGoogleDrivePickerSheet(context, ref);
-                if (outcome != null && context.mounted) {
-                  await showExcelWorkbookPreviewSheet(context, outcome.preview);
-                }
-              },
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.folder_open_rounded),
-              title: const Text('All Saved Sheets'),
-              subtitle: const Text('Browse all saved files'),
-              onTap: () {
-                Navigator.pop(ctx);
-                ref.read(navIndexProvider.notifier).setIndex(2);
-              },
-            ),
-          ],
-        ),
-      ),
+      builder: (ctx) {
+        final ws = ref.read(workspaceProvider);
+        return SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s8,
+            AppTheme.s16,
+            AppTheme.s24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Choose Excel File',
+                style: Theme.of(ctx).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 8),
+              SavedSheetsQuickPickerList(
+                sessions: ws.sessions,
+                activeSessionId: ws.activeSession?.id,
+                onSelect: (s) async {
+                  Navigator.pop(ctx);
+                  await ref.read(workspaceProvider.notifier).selectSession(s);
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.upload_file_rounded, color: AppTheme.primary),
+                title: const Text('Upload Any File (Excel, PDF, PPT, TXT, Image)'),
+                subtitle: const Text(
+                  'Pick 1 or multiple files at once • auto-convert to Excel',
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  pickAndUploadExcelWorkbook(
+                    context,
+                    ref,
+                    activateOnCurrentSession: true,
+                    openEditorOnSuccess: true,
+                  );
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.add_rounded, color: AppTheme.accent),
+                title: const Text('Create New Blank Excel'),
+                subtitle: const Text('Start a fresh file or pick a template'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _showQuickCreateSheetDialog(context, ref);
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.add_to_drive_rounded),
+                title: const Text('Connect Google Drive Sheet'),
+                subtitle: const Text('Open or sync from Google Drive'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final outcome = await showGoogleDrivePickerSheet(context, ref);
+                  if (outcome != null && context.mounted) {
+                    await showExcelWorkbookPreviewSheet(context, outcome.preview);
+                  }
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.folder_open_rounded),
+                title: const Text('All Saved Sheets'),
+                subtitle: const Text('Browse, search & organize all saved files'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  ref.read(navIndexProvider.notifier).setIndex(2);
+                },
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 

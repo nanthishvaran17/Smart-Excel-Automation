@@ -83,4 +83,34 @@ void main() {
     final reloaded = await service.loadAllPolicies();
     expect(reloaded['local:expenses.xlsx']?.ownerEmail, approvedUser.email);
   });
+
+  test('Local device owner and matching Google account can unlock View Only sheets',
+      () async {
+    final service = SheetAccessService(AuthSecurityService());
+    final localPolicy = await service.getOrCreatePolicy(
+      sheetKey: 'local:offline_sheet.xlsx',
+      sheetLabel: 'Offline_Sheet.xlsx',
+      currentUser: null,
+      fallbackOwnerEmail: 'nanth@gmail.com',
+      defaultMode: SheetAccessMode.viewOnly,
+    );
+
+    expect(localPolicy.ownerId, 'USR-LOCAL-01');
+    expect(localPolicy.canManagePolicy(null), isTrue);
+    expect(
+      localPolicy.canManagePolicy(null, activeGoogleEmail: 'nanth@gmail.com'),
+      isTrue,
+    );
+    expect(localPolicy.canManagePolicy(collaborator), isFalse);
+    expect(localPolicy.canManagePolicy(ownerUser), isTrue);
+
+    final unlocked = await service.updateAccessMode(
+      current: localPolicy,
+      newMode: SheetAccessMode.edit,
+      actor: null,
+      activeGoogleEmail: 'nanth@gmail.com',
+    );
+    expect(unlocked.accessMode, SheetAccessMode.edit);
+    expect(unlocked.canEdit(null), isTrue);
+  });
 }

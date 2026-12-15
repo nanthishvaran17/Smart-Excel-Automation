@@ -91,8 +91,9 @@ class SheetAccessService {
     required SheetAccessMode newMode,
     required User? actor,
     List<String>? allowedEditorEmails,
+    String? activeGoogleEmail,
   }) async {
-    if (!current.canManagePolicy(actor)) {
+    if (!current.canManagePolicy(actor, activeGoogleEmail: activeGoogleEmail)) {
       throw StateError(
         'Only the sheet owner (${current.ownerName}) can change sheet access.',
       );
@@ -112,8 +113,9 @@ class SheetAccessService {
     required String newOwnerName,
     required String newOwnerEmail,
     Role newOwnerRole = Role.owner,
+    String? activeGoogleEmail,
   }) async {
-    if (!current.canManagePolicy(actor)) {
+    if (!current.canManagePolicy(actor, activeGoogleEmail: activeGoogleEmail)) {
       throw StateError(
         'Only the sheet owner (${current.ownerName}) can transfer ownership.',
       );

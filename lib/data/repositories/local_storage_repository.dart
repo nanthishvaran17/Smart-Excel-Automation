@@ -45,6 +45,46 @@ class SqliteStorageRepository implements LocalStorageRepository {
       'owner_id': 'USR-LOCAL-01',
       'owner_name': 'User',
       'is_synced': 0,
+      'is_pinned': 0,
+      'category': '',
+      'deleted_at': null,
+      'created_at': now.toIso8601String(),
+      'updated_at': now.toIso8601String(),
+    });
+  }
+
+  @override
+  Future<void> ensureStarterSessionForOwner({
+    required String ownerId,
+    required String ownerName,
+  }) async {
+    final db = await _dbHelper.database;
+    final count = Sqflite.firstIntValue(
+          await db.rawQuery(
+            'SELECT COUNT(*) FROM scan_sessions WHERE owner_id = ?',
+            [ownerId],
+          ),
+        ) ??
+        0;
+    if (count > 0) return;
+    final now = DateTime.now();
+    final safeTag = ownerId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+    await db.insert('scan_sessions', {
+      'id': ownerId == 'USR-LOCAL-01' ? 'SES-QUICK-01' : 'SES-QUICK-$safeTag',
+      'title': 'Quick Scan Sheet',
+      'excel_file_path': 'Quick_Scan_Sheet.xlsx',
+      'sheet_name': 'Sheet1',
+      'target_column': 'C',
+      'key_column_letter': 'A',
+      'value_type': ColumnValueType.text.name,
+      'mode': ScanMode.table.name,
+      'scanned_count': 0,
+      'owner_id': ownerId,
+      'owner_name': ownerName.trim().isEmpty ? 'User' : ownerName.trim(),
+      'is_synced': 0,
+      'is_pinned': 0,
+      'category': '',
+      'deleted_at': null,
       'created_at': now.toIso8601String(),
       'updated_at': now.toIso8601String(),
     });
@@ -53,32 +93,68 @@ class SqliteStorageRepository implements LocalStorageRepository {
   @override
   Future<List<ScanSession>> getSessions() async {
     final db = await _dbHelper.database;
-    final rows = await db.query('scan_sessions', orderBy: 'updated_at DESC');
+    final rows = await db.query(
+      'scan_sessions',
+      where: 'deleted_at IS NULL',
+      orderBy: 'is_pinned DESC, updated_at DESC',
+    );
     return rows.map(_mapSession).toList();
   }
 
-  ScanSession _mapSession(Map<String, Object?> r) => ScanSession(
-        id: r['id'] as String,
-        title: r['title'] as String,
-        excelFilePath: r['excel_file_path'] as String,
-        sheetName: r['sheet_name'] as String,
-        targetColumn: r['target_column'] as String,
-        keyColumnLetter: (r['key_column_letter'] as String?) ?? 'A',
-        valueType: ColumnValueType.values.firstWhere(
-          (v) => v.name == r['value_type'],
-          orElse: () => ColumnValueType.text,
-        ),
-        mode: ScanMode.values.firstWhere(
-          (m) => m.name == r['mode'],
-          orElse: () => ScanMode.table,
-        ),
-        scannedCount: r['scanned_count'] as int,
-        ownerId: r['owner_id'] as String,
-        ownerName: r['owner_name'] as String,
-        isSynced: (r['is_synced'] as int) == 1,
-        createdAt: DateTime.parse(r['created_at'] as String),
-        updatedAt: DateTime.parse(r['updated_at'] as String),
-      );
+  @override
+  Future<List<ScanSession>> getSessionsForOwner(String ownerId) async {
+    final db = await _dbHelper.database;
+    final rows = await db.query(
+      'scan_sessions',
+      where: 'owner_id = ? AND deleted_at IS NULL',
+      whereArgs: [ownerId],
+      orderBy: 'is_pinned DESC, updated_at DESC',
+    );
+    return rows.map(_mapSession).toList();
+  }
+
+  @override
+  Future<List<ScanSession>> getTrashedSessionsForOwner(String ownerId) async {
+    final db = await _dbHelper.database;
+    final rows = await db.query(
+      'scan_sessions',
+      where: 'owner_id = ? AND deleted_at IS NOT NULL',
+      whereArgs: [ownerId],
+      orderBy: 'deleted_at DESC',
+    );
+    return rows.map(_mapSession).toList();
+  }
+
+  ScanSession _mapSession(Map<String, Object?> r) {
+    final rawDeletedAt = r['deleted_at'] as String?;
+    return ScanSession(
+      id: r['id'] as String,
+      title: r['title'] as String,
+      excelFilePath: r['excel_file_path'] as String,
+      sheetName: r['sheet_name'] as String,
+      targetColumn: r['target_column'] as String,
+      keyColumnLetter: (r['key_column_letter'] as String?) ?? 'A',
+      valueType: ColumnValueType.values.firstWhere(
+        (v) => v.name == r['value_type'],
+        orElse: () => ColumnValueType.text,
+      ),
+      mode: ScanMode.values.firstWhere(
+        (m) => m.name == r['mode'],
+        orElse: () => ScanMode.table,
+      ),
+      scannedCount: r['scanned_count'] as int,
+      ownerId: r['owner_id'] as String,
+      ownerName: r['owner_name'] as String,
+      isSynced: (r['is_synced'] as int) == 1,
+      isPinned: ((r['is_pinned'] as int?) ?? 0) == 1,
+      category: (r['category'] as String?) ?? '',
+      deletedAt: rawDeletedAt != null && rawDeletedAt.isNotEmpty
+          ? DateTime.tryParse(rawDeletedAt)
+          : null,
+      createdAt: DateTime.parse(r['created_at'] as String),
+      updatedAt: DateTime.parse(r['updated_at'] as String),
+    );
+  }
 
   @override
   Future<void> saveSession(ScanSession session) async {
@@ -98,11 +174,57 @@ class SqliteStorageRepository implements LocalStorageRepository {
         'owner_id': session.ownerId,
         'owner_name': session.ownerName,
         'is_synced': session.isSynced ? 1 : 0,
+        'is_pinned': session.isPinned ? 1 : 0,
+        'category': session.category,
+        'deleted_at': session.deletedAt?.toIso8601String(),
         'created_at': session.createdAt.toIso8601String(),
         'updated_at': session.updatedAt.toIso8601String(),
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+  }
+
+  @override
+  Future<void> softDeleteSession(String sessionId) async {
+    final db = await _dbHelper.database;
+    await db.update(
+      'scan_sessions',
+      {'deleted_at': DateTime.now().toIso8601String(), 'is_pinned': 0},
+      where: 'id = ?',
+      whereArgs: [sessionId],
+    );
+  }
+
+  @override
+  Future<void> restoreSession(String sessionId) async {
+    final db = await _dbHelper.database;
+    await db.update(
+      'scan_sessions',
+      {
+        'deleted_at': null,
+        'updated_at': DateTime.now().toIso8601String(),
+      },
+      where: 'id = ?',
+      whereArgs: [sessionId],
+    );
+  }
+
+  @override
+  Future<List<ScanSession>> purgeExpiredTrash({
+    Duration retention = const Duration(days: 7),
+  }) async {
+    final db = await _dbHelper.database;
+    final cutoff = DateTime.now().subtract(retention).toIso8601String();
+    final expiredRows = await db.query(
+      'scan_sessions',
+      where: 'deleted_at IS NOT NULL AND deleted_at < ?',
+      whereArgs: [cutoff],
+    );
+    final expired = expiredRows.map(_mapSession).toList();
+    for (final s in expired) {
+      await deleteSession(s.id);
+    }
+    return expired;
   }
 
   @override
@@ -129,17 +251,49 @@ class SqliteStorageRepository implements LocalStorageRepository {
   Future<List<ScanResult>> searchResults(String query, {int? limit}) async {
     final db = await _dbHelper.database;
     final q = '%${query.trim().toLowerCase()}%';
+    const activeClause =
+        'session_id IN (SELECT id FROM scan_sessions WHERE deleted_at IS NULL)';
     final rows = q == '%%'
         ? await db.query(
             'scan_results',
+            where: activeClause,
             orderBy: 'scanned_at DESC',
             limit: limit,
           )
         : await db.query(
             'scan_results',
             where:
-                'LOWER(row_key) LIKE ? OR LOWER(row_label) LIKE ? OR LOWER(confirmed_value) LIKE ? OR LOWER(raw_ocr_text) LIKE ? OR LOWER(extra_column_values_json) LIKE ?',
+                '$activeClause AND (LOWER(row_key) LIKE ? OR LOWER(row_label) LIKE ? OR LOWER(confirmed_value) LIKE ? OR LOWER(raw_ocr_text) LIKE ? OR LOWER(extra_column_values_json) LIKE ?)',
             whereArgs: [q, q, q, q, q],
+            orderBy: 'scanned_at DESC',
+            limit: limit,
+          );
+    return rows.map(_mapResult).toList();
+  }
+
+  @override
+  Future<List<ScanResult>> searchResultsForOwner(
+    String query, {
+    required String ownerId,
+    int? limit,
+  }) async {
+    final db = await _dbHelper.database;
+    final q = '%${query.trim().toLowerCase()}%';
+    const ownerClause =
+        'session_id IN (SELECT id FROM scan_sessions WHERE owner_id = ? AND deleted_at IS NULL)';
+    final rows = q == '%%'
+        ? await db.query(
+            'scan_results',
+            where: ownerClause,
+            whereArgs: [ownerId],
+            orderBy: 'scanned_at DESC',
+            limit: limit,
+          )
+        : await db.query(
+            'scan_results',
+            where:
+                '$ownerClause AND (LOWER(row_key) LIKE ? OR LOWER(row_label) LIKE ? OR LOWER(confirmed_value) LIKE ? OR LOWER(raw_ocr_text) LIKE ? OR LOWER(extra_column_values_json) LIKE ?)',
+            whereArgs: [ownerId, q, q, q, q, q],
             orderBy: 'scanned_at DESC',
             limit: limit,
           );

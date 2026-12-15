@@ -157,4 +157,36 @@ void main() {
       ['A1', '500'],
     ]);
   });
+
+  test('parses multiline PDF FlateDecode dictionaries and Tm matrix coordinates', () async {
+    const stream = 'BT\n'
+        '/F1 12 Tf\n'
+        '1 0 0 1 72 720 Tm\n'
+        '(Code) Tj\n'
+        '1 0 0 1 180 720 Tm\n'
+        '(Total) Tj\n'
+        '1 0 0 1 72 700 Tm\n'
+        '(A101) Tj\n'
+        '1 0 0 1 180 700 Tm\n'
+        '(450) Tj\n'
+        'ET';
+    final compressed = zlib.encode(latin1.encode(stream));
+    final pdfBytes = Uint8List.fromList([
+      ...latin1.encode(
+        '%PDF-1.5\n1 0 obj\n<<\n  /Length ${compressed.length}\n  /Filter /FlateDecode\n>>\nstream\n',
+      ),
+      ...compressed,
+      ...latin1.encode('\nendstream\nendobj\n%%EOF'),
+    ]);
+
+    final extraction = await importer.extractFromFile(
+      bytes: pdfBytes,
+      originalFileName: 'Multiline_Export.pdf',
+    );
+    expect(extraction.formatLabel, 'PDF');
+    expect(extraction.tableGrid?.detectedHeaders, ['Code', 'Total']);
+    expect(extraction.tableGrid?.cells, [
+      ['A101', '450'],
+    ]);
+  });
 }

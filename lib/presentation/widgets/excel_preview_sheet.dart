@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/top_pull_down_drawer.dart';
@@ -11,31 +12,50 @@ import '../../data/services/document_import_service.dart';
 import '../../data/services/excel_automation_service.dart';
 import '../../data/services/excel_service.dart';
 import '../../data/services/google_auth_service.dart';
+import '../../domain/entities/governance.dart';
 import '../../domain/entities/scanning.dart';
 import '../providers/app_providers.dart';
 import 'excel_charts_sheet.dart';
 import 'excel_power_sheets.dart';
 import 'google_drive_picker_sheet.dart';
 import 'scan_to_sheet_popup.dart';
+import 'sheet_access_dialog.dart';
 import 'sheet_copilot_sheet.dart';
 
-/// Opens the system file picker for `.xlsx` / `.csv` without Android MIME-type
-/// filtering bugs, persists the file into app storage, parses it, and gives
-/// immediate user feedback via SnackBar.
+/// Opens the system file picker for one or many `.xlsx` / `.csv` / document
+/// files without Android MIME-type filtering bugs, persists them into app
+/// storage, registers Saved Sheets, and gives immediate user feedback.
 Future<ExcelWorkbookPreview?> pickAndUploadExcelWorkbook(
   BuildContext context,
   WidgetRef ref, {
   bool activateOnCurrentSession = false,
   bool openEditorOnSuccess = false,
   bool allowDocumentConversion = true,
+  bool allowMultiple = true,
 }) async {
   var dialogOpen = false;
   try {
-    await ref.read(permissionServiceProvider).ensureStoragePermission();
-    final picked = await FilePicker.pickFile(
-      type: FileType.any,
-    );
-    if (picked == null) return null;
+    final List<PlatformFile> pickedFiles;
+    if (allowMultiple) {
+      pickedFiles = await FilePicker.pickFiles(type: FileType.any);
+    } else {
+      final single = await FilePicker.pickFile(type: FileType.any);
+      pickedFiles = single == null ? const <PlatformFile>[] : <PlatformFile>[single];
+    }
+    if (pickedFiles.isEmpty) return null;
+
+    if (pickedFiles.length > 1) {
+      if (!context.mounted) return null;
+      return await _importMultiplePickedFiles(
+        context,
+        ref,
+        pickedFiles,
+        allowDocumentConversion: allowDocumentConversion,
+        openEditorOnSuccess: openEditorOnSuccess,
+      );
+    }
+
+    final picked = pickedFiles.first;
 
     final pickedBytes =
         await picked.readAsBytes().catchError((_) => Uint8List(0));
@@ -205,32 +225,531 @@ Future<ExcelWorkbookPreview?> pickAndUploadExcelWorkbook(
   }
 }
 
+Future<ExcelWorkbookPreview?> _importMultiplePickedFiles(
+  BuildContext context,
+  WidgetRef ref,
+  List<PlatformFile> pickedFiles, {
+  required bool allowDocumentConversion,
+  required bool openEditorOnSuccess,
+}) async {
+  final progressNotifier = ValueNotifier<String>(
+    'Importing 1 of ${pickedFiles.length}...',
+  );
+  var dialogOpen = false;
+  if (context.mounted) {
+    dialogOpen = true;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Row(
+            children: [
+              const SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 2.6),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: ValueListenableBuilder<String>(
+                  valueListenable: progressNotifier,
+                  builder: (_, msg, __) => Text(
+                    msg,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ).whenComplete(() => dialogOpen = false);
+  }
+
+  final notifier = ref.read(workspaceProvider.notifier);
+  final importer = ref.read(documentImportServiceProvider);
+  final settings = ref.read(appSettingsProvider);
+  final imported = <BatchWorkbookUploadItem>[];
+  final failed = <String, String>{};
+
+  try {
+    final directBatch = <BatchUploadItemInput>[];
+    final docFiles = <(PlatformFile, Uint8List)>[];
+
+    for (var i = 0; i < pickedFiles.length; i++) {
+      final pf = pickedFiles[i];
+      progressNotifier.value =
+          'Checking ${i + 1} of ${pickedFiles.length}: ${pf.name}';
+      final bytes = await pf.readAsBytes().catchError((_) => Uint8List(0));
+      final ext = p.extension(pf.name).toLowerCase();
+      final isDirect = DocumentImportService.isNativeSpreadsheet(
+            pf.name,
+            bytes: bytes.isNotEmpty ? bytes : null,
+          ) ||
+          ext == '.html' ||
+          ext == '.htm' ||
+          ext == '.xml';
+      if (isDirect) {
+        directBatch.add(
+          BatchUploadItemInput(
+            sourcePath: pf.path,
+            bytes: bytes.isNotEmpty ? bytes : null,
+            originalFileName: pf.name,
+          ),
+        );
+      } else {
+        docFiles.add((pf, bytes));
+      }
+    }
+
+    if (directBatch.isNotEmpty) {
+      final res = await notifier.uploadMultipleWorkbooksFromFiles(
+        directBatch,
+        activateLast: docFiles.isEmpty,
+        onProgress: (idx, total, name) {
+          progressNotifier.value = 'Saving sheet ${idx + 1}/$total: $name';
+        },
+      );
+      imported.addAll(res.imported);
+      failed.addAll(res.failed);
+    }
+
+    if (docFiles.isNotEmpty) {
+      final defaultNumbersOnly =
+          ref.read(workspaceProvider).activeSession?.valueType ==
+              ColumnValueType.number;
+      for (var i = 0; i < docFiles.length; i++) {
+        final (pf, bytes) = docFiles[i];
+        progressNotifier.value =
+            'Converting ${i + 1}/${docFiles.length}: ${pf.name}';
+        if (!allowDocumentConversion) {
+          failed[pf.name] = 'Not a native spreadsheet file.';
+          continue;
+        }
+        try {
+          final extraction = await importer.extractFromFile(
+            sourcePath: pf.path,
+            bytes: bytes.isNotEmpty ? bytes : null,
+            originalFileName: pf.name,
+            ocrService: ref.read(ocrServiceProvider),
+            tableDetector: ref.read(tableDetectorServiceProvider),
+            aiVisionService: ref.read(aiVisionOcrServiceProvider),
+            useAiVision: settings.useAiVisionOcr,
+            numbersOnly: defaultNumbersOnly,
+          );
+          if (extraction.isDirectWorkbook) {
+            final res = await notifier.uploadMultipleWorkbooksFromFiles(
+              [
+                BatchUploadItemInput(
+                  sourcePath: pf.path,
+                  bytes: bytes.isNotEmpty ? bytes : null,
+                  originalFileName: pf.name,
+                ),
+              ],
+              activateLast: i == docFiles.length - 1,
+            );
+            imported.addAll(res.imported);
+            failed.addAll(res.failed);
+          } else {
+            final grid = extraction.tableGrid;
+            if (grid != null && grid.cells.isNotEmpty) {
+              final maxCols = grid.cells.fold<int>(
+                0,
+                (m, r) => math.max(m, r.length),
+              );
+              final headers = grid.detectedHeaders.isNotEmpty
+                  ? grid.detectedHeaders
+                  : List<String>.generate(
+                      maxCols,
+                      (c) => 'Column ${ExcelService.indexToColumnLetter(c)}',
+                    );
+              final item = await notifier.importConvertedTableAsSession(
+                title: extraction.suggestedSheetTitle,
+                headers: headers,
+                rows: grid.cells,
+                activate: i == docFiles.length - 1,
+                reloadAfter: i == docFiles.length - 1,
+              );
+              imported.add(item);
+            } else {
+              final lines = (extraction.ocrResult?.rawText ?? '')
+                  .split('\n')
+                  .map((l) => l.trim())
+                  .where((l) => l.isNotEmpty)
+                  .toList();
+              if (lines.isNotEmpty) {
+                final item = await notifier.importConvertedTableAsSession(
+                  title: extraction.suggestedSheetTitle,
+                  headers: const ['Extracted Text'],
+                  rows: lines.map((l) => [l]).toList(),
+                  activate: i == docFiles.length - 1,
+                  reloadAfter: i == docFiles.length - 1,
+                );
+                imported.add(item);
+              } else {
+                failed[pf.name] = 'No readable table rows found.';
+              }
+            }
+          }
+        } catch (e) {
+          failed[pf.name] = '$e';
+        }
+      }
+      if (imported.isNotEmpty) {
+        await notifier.selectSession(imported.last.session);
+        await notifier.loadAll(
+          skipGoogleSilentAuth: true,
+          refreshExcelPreview: false,
+        );
+      }
+    }
+  } finally {
+    progressNotifier.dispose();
+    if (dialogOpen && context.mounted) {
+      Navigator.of(context, rootNavigator: true).pop();
+      dialogOpen = false;
+    }
+  }
+
+  if (!context.mounted) return imported.isEmpty ? null : imported.last.preview;
+
+  if (imported.isEmpty) {
+    final firstErr = failed.values.isNotEmpty
+        ? failed.values.first
+        : 'No supported Excel sheets could be imported.';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: AppTheme.danger,
+        content: Text(firstErr),
+      ),
+    );
+    return null;
+  }
+
+  final selectedPreview = await _showBatchUploadSummarySheet(
+    context,
+    ref,
+    imported: imported,
+    failed: failed,
+  );
+  if (openEditorOnSuccess && selectedPreview != null && context.mounted) {
+    await showExcelWorkbookPreviewSheet(context, selectedPreview);
+  }
+  return selectedPreview ?? imported.last.preview;
+}
+
+Future<ExcelWorkbookPreview?> _showBatchUploadSummarySheet(
+  BuildContext context,
+  WidgetRef ref, {
+  required List<BatchWorkbookUploadItem> imported,
+  required Map<String, String> failed,
+}) {
+  return showMobileBottomSheet<ExcelWorkbookPreview?>(
+    context: context,
+    builder: (ctx) => Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppTheme.s16,
+        AppTheme.s8,
+        AppTheme.s16,
+        AppTheme.s24,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.check_circle_rounded, color: AppTheme.accent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Uploaded ${imported.length} Sheets',
+                  style: Theme.of(ctx).textTheme.titleLarge,
+                ),
+              ),
+              IconButton(
+                onPressed: () => Navigator.pop(ctx),
+                icon: const Icon(Icons.close_rounded),
+              ),
+            ],
+          ),
+          Text(
+            'Tap any sheet below to open or switch to it right away.',
+            style: Theme.of(ctx).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 10),
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.42,
+            ),
+            child: ListView.separated(
+              shrinkWrap: true,
+              itemCount: imported.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 6),
+              itemBuilder: (_, i) {
+                final item = imported[i];
+                final isLast = i == imported.length - 1;
+                return Card(
+                  margin: EdgeInsets.zero,
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(
+                      Icons.table_chart_rounded,
+                      color: isLast ? AppTheme.accent : AppTheme.primary,
+                    ),
+                    title: Text(
+                      item.session.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Text(
+                      '${item.preview.activeSheet} • ${item.preview.totalDataRows} rows',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: Text(
+                      isLast ? 'Active' : 'Open',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: isLast ? AppTheme.accent : AppTheme.primary,
+                      ),
+                    ),
+                    onTap: () async {
+                      await ref
+                          .read(workspaceProvider.notifier)
+                          .selectSession(item.session);
+                      if (ctx.mounted) Navigator.pop(ctx, item.preview);
+                    },
+                  ),
+                );
+              },
+            ),
+          ),
+          if (failed.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppTheme.danger.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                'Skipped ${failed.length}: ${failed.entries.map((e) => "${e.key} (${e.value})").join(", ")}',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppTheme.danger,
+                ),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              if (imported.length >= 2) ...[
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
+                      Navigator.pop(ctx);
+                      await showMergeOrSplitWorkbooksSheet(
+                        context,
+                        ref,
+                        imported.last.preview,
+                        initialSourcePaths: imported
+                            .map((e) => e.preview.filePath)
+                            .toList(),
+                      );
+                    },
+                    icon: const Icon(Icons.call_merge_rounded, size: 18),
+                    label: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('Merge All'),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+              Expanded(
+                child: FilledButton(
+                  onPressed: () => Navigator.pop(ctx, imported.last.preview),
+                  child: const Text('Use Active Sheet'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// Reusable 1-tap Saved Sheets selector rendered inside Home and Scan pickers
+/// so users with multiple uploaded workbooks can switch immediately without
+/// backing out to the Sheets tab.
+class SavedSheetsQuickPickerList extends StatelessWidget {
+  final List<ScanSession> sessions;
+  final String? activeSessionId;
+  final Future<void> Function(ScanSession session) onSelect;
+
+  const SavedSheetsQuickPickerList({
+    super.key,
+    required this.sessions,
+    required this.activeSessionId,
+    required this.onSelect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (sessions.isEmpty) return const SizedBox.shrink();
+    final scheme = Theme.of(context).colorScheme;
+    final visible = sessions.take(8).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 4, bottom: 6),
+          child: Text(
+            'Your Uploaded & Saved Sheets (${sessions.length})',
+            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w700,
+                ),
+          ),
+        ),
+        ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.28,
+          ),
+          child: ListView.separated(
+            shrinkWrap: true,
+            itemCount: visible.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 6),
+            itemBuilder: (_, i) {
+              final s = visible[i];
+              final isActive = s.id == activeSessionId;
+              return Material(
+                color: isActive
+                    ? AppTheme.primary.withValues(alpha: 0.08)
+                    : scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(12),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => onSelect(s),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          isActive
+                              ? Icons.check_circle_rounded
+                              : Icons.table_chart_outlined,
+                          size: 20,
+                          color: isActive ? AppTheme.primary : scheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                s.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                              Text(
+                                '${s.sheetName} • Col ${s.targetColumn} • ${s.scannedCount} scans',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (isActive)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppTheme.primary,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: const Text(
+                              'Active',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          )
+                        else
+                          const Icon(Icons.chevron_right_rounded, size: 18),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        const Divider(height: 18),
+      ],
+    );
+  }
+}
+
 /// Displays a full-screen interactive mobile spreadsheet viewer & editor for any
 /// local or Google Drive `.xlsx` workbook (sticky headers & row numbers, tap cells
 /// to edit, switch tabs, add rows, or sync edits back to Google Drive / Sheets).
 Future<void> showExcelWorkbookPreviewSheet(
   BuildContext context,
-  ExcelWorkbookPreview preview,
-) {
+  ExcelWorkbookPreview preview, {
+  String? initialSearchQuery,
+}) {
   return Navigator.of(context).push<void>(
     MaterialPageRoute(
-      builder: (ctx) => _ExcelWorkbookEditorSheet(initialPreview: preview),
+      builder: (ctx) => ExcelWorkbookEditorScreen(
+        initialPreview: preview,
+        initialSearchQuery: initialSearchQuery,
+      ),
     ),
   );
 }
 
-class _ExcelWorkbookEditorSheet extends ConsumerStatefulWidget {
+class ExcelWorkbookEditorScreen extends ConsumerStatefulWidget {
   final ExcelWorkbookPreview initialPreview;
+  final String? initialSearchQuery;
 
-  const _ExcelWorkbookEditorSheet({required this.initialPreview});
+  const ExcelWorkbookEditorScreen({
+    super.key,
+    required this.initialPreview,
+    this.initialSearchQuery,
+  });
 
   @override
-  ConsumerState<_ExcelWorkbookEditorSheet> createState() =>
+  ConsumerState<ExcelWorkbookEditorScreen> createState() =>
       _ExcelWorkbookEditorSheetState();
 }
 
 class _ExcelWorkbookEditorSheetState
-    extends ConsumerState<_ExcelWorkbookEditorSheet> {
+    extends ConsumerState<ExcelWorkbookEditorScreen> {
   late ExcelWorkbookPreview _preview;
   final _searchCtrl = TextEditingController();
   final _headerHScroll = ScrollController();
@@ -562,6 +1081,11 @@ class _ExcelWorkbookEditorSheetState
   void initState() {
     super.initState();
     _preview = widget.initialPreview;
+    final initQ = widget.initialSearchQuery?.trim();
+    if (initQ != null && initQ.isNotEmpty) {
+      _showSearchAndStats = true;
+      _searchCtrl.text = initQ;
+    }
     _headerHScroll.addListener(() {
       if (_syncingHScroll || !_bodyHScroll.hasClients) return;
       _syncingHScroll = true;
@@ -591,12 +1115,224 @@ class _ExcelWorkbookEditorSheetState
     super.dispose();
   }
 
+  bool get _canEditSheet {
+    final ws = ref.read(workspaceProvider);
+    return ws.canEditFor(ref.read(authProvider).user);
+  }
+
+  bool get _canManageSheetPolicy {
+    final ws = ref.read(workspaceProvider);
+    return ws.canManagePolicyFor(ref.read(authProvider).user);
+  }
+
+  Future<void> _enableEditAccessQuick() async {
+    if (!_canManageSheetPolicy) {
+      await showSheetAccessDialog(context, ref);
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() => _isBusy = true);
+    try {
+      await ref.read(workspaceProvider.notifier).updateActiveSheetAccessMode(
+            mode: SheetAccessMode.edit,
+          );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: AppTheme.accent,
+          content: Text('Edit Access enabled — you can now edit & save!'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(backgroundColor: AppTheme.danger, content: Text('$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  Future<void> _showReadOnlyCellSheet({
+    required String title,
+    required String currentValue,
+    int? sheetRowIndex,
+    int? colIndex,
+    int? displayRow,
+  }) async {
+    final ws = ref.read(workspaceProvider);
+    final user = ref.read(authProvider).user;
+    final policy = ws.activeSheetPolicy;
+    final reason = policy?.editDeniedReason(
+          user,
+          activeGoogleEmail: ws.googleAccount?.email,
+        ) ??
+        'This sheet is read-only.';
+    final canManage = ws.canManagePolicyFor(user);
+
+    await showMobileBottomSheet<void>(
+      context: context,
+      builder: (ctx) {
+        final scheme = Theme.of(ctx).colorScheme;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppTheme.s16,
+            AppTheme.s8,
+            AppTheme.s16,
+            AppTheme.s24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(
+                    Icons.visibility_outlined,
+                    color: AppTheme.warning,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: scheme.outlineVariant),
+                ),
+                child: SelectableText(
+                  currentValue.isEmpty ? '(Empty cell)' : currentValue,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: currentValue.isEmpty
+                        ? scheme.onSurfaceVariant
+                        : scheme.onSurface,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                reason,
+                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                      color: AppTheme.warning,
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: currentValue.isEmpty
+                        ? null
+                        : () async {
+                            await Clipboard.setData(
+                              ClipboardData(text: currentValue),
+                            );
+                            if (ctx.mounted) {
+                              Navigator.pop(ctx);
+                            }
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('Cell value copied!'),
+                                ),
+                              );
+                            }
+                          },
+                    icon: const Icon(Icons.copy_rounded, size: 17),
+                    label: const Text('Copy'),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: canManage
+                        ? FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppTheme.accent,
+                              foregroundColor: Colors.white,
+                            ),
+                            onPressed: () async {
+                              Navigator.pop(ctx);
+                              await _enableEditAccessQuick();
+                              if (mounted &&
+                                  _canEditSheet &&
+                                  sheetRowIndex != null &&
+                                  colIndex != null &&
+                                  displayRow != null) {
+                                _activateInlineCell(
+                                  sheetRowIndex: sheetRowIndex,
+                                  colIndex: colIndex,
+                                  displayRow: displayRow,
+                                  rawVal: currentValue,
+                                );
+                              }
+                            },
+                            icon: const Icon(Icons.edit_rounded, size: 17),
+                            label: const FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text('Enable Edit Access', maxLines: 1),
+                            ),
+                          )
+                        : OutlinedButton.icon(
+                            onPressed: () async {
+                              Navigator.pop(ctx);
+                              await showSheetAccessDialog(context, ref);
+                            },
+                            icon: const Icon(Icons.lock_outline_rounded,
+                                size: 17),
+                            label: const FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text('View Access Info', maxLines: 1),
+                            ),
+                          ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   void _activateInlineCell({
     required int sheetRowIndex,
     required int colIndex,
     required int displayRow,
     required String rawVal,
   }) {
+    if (!_canEditSheet) {
+      final colLtr = ExcelService.indexToColumnLetter(colIndex);
+      final colHeader = colIndex < _preview.headers.length &&
+              _preview.headers[colIndex].trim().isNotEmpty
+          ? _preview.headers[colIndex].trim()
+          : 'Col $colLtr';
+      _showReadOnlyCellSheet(
+        title: '$colHeader ($colLtr${sheetRowIndex + 1})',
+        currentValue: rawVal,
+        sheetRowIndex: sheetRowIndex,
+        colIndex: colIndex,
+        displayRow: displayRow,
+      );
+      return;
+    }
     setState(() {
       _editingCell = (
         sheetRow: sheetRowIndex,
@@ -1112,6 +1848,7 @@ class _ExcelWorkbookEditorSheetState
     required int sheetRowIndex,
     required int colCount,
   }) async {
+    final canEdit = _canEditSheet;
     final action = await showMobileBottomSheet<String>(
       context: context,
       builder: (ctx) => Padding(
@@ -1143,24 +1880,48 @@ class _ExcelWorkbookEditorSheetState
                 ),
                 onTap: () => Navigator.pop(ctx, 'select_row'),
               ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.copy_all_rounded, color: AppTheme.primary),
-              title: const Text('Duplicate Row Below'),
-              subtitle: const Text('Clone this row for quick repeat entry'),
-              onTap: () => Navigator.pop(ctx, 'duplicate'),
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.delete_outline_rounded, color: AppTheme.danger),
-              title: const Text('Delete Row'),
-              onTap: () => Navigator.pop(ctx, 'delete'),
-            ),
+            if (canEdit) ...[
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading:
+                    const Icon(Icons.copy_all_rounded, color: AppTheme.primary),
+                title: const Text('Duplicate Row Below'),
+                subtitle: const Text('Clone this row for quick repeat entry'),
+                onTap: () => Navigator.pop(ctx, 'duplicate'),
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(
+                  Icons.delete_outline_rounded,
+                  color: AppTheme.danger,
+                ),
+                title: const Text('Delete Row'),
+                onTap: () => Navigator.pop(ctx, 'delete'),
+              ),
+            ] else
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(
+                  Icons.lock_outline_rounded,
+                  color: AppTheme.warning,
+                ),
+                title: const Text('Sheet is View Only / Restricted'),
+                subtitle: Text(
+                  _canManageSheetPolicy
+                      ? 'Tap to enable Edit Access'
+                      : 'Only Owner can allow editing',
+                ),
+                onTap: () => Navigator.pop(ctx, 'manage_access'),
+              ),
           ],
         ),
       ),
     );
     if (action == null || !mounted) return;
+    if (action == 'manage_access') {
+      await _enableEditAccessQuick();
+      return;
+    }
     if (action == 'select_row' && colCount > 0) {
       setState(() {
         _selectionMode = true;
@@ -1293,7 +2054,8 @@ class _ExcelWorkbookEditorSheetState
         ? _preview.headers[colIndex].trim()
         : '';
     final label = rawHeader.isEmpty ? 'Col $letter' : '$letter • $rawHeader';
-    final canDelete = colCount > 1;
+    final canEdit = _canEditSheet;
+    final canDelete = canEdit && colCount > 1;
 
     final action = await showMobileBottomSheet<String>(
       context: context,
@@ -1325,42 +2087,45 @@ class _ExcelWorkbookEditorSheetState
               ),
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.edit_outlined, color: AppTheme.primary),
-              title: const Text('Rename Column Header'),
-              onTap: () => Navigator.pop(ctx, 'rename'),
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.sort_rounded),
               title: const Text('Sort Ascending (A → Z)'),
               onTap: () => Navigator.pop(ctx, 'sort_asc'),
             ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.view_column_outlined),
-              title: const Text('Add New Column'),
-              onTap: () => Navigator.pop(ctx, 'add'),
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              enabled: canDelete,
-              leading: Icon(
-                Icons.delete_outline_rounded,
-                color: canDelete ? AppTheme.danger : null,
+            if (canEdit) ...[
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading:
+                    const Icon(Icons.edit_outlined, color: AppTheme.primary),
+                title: const Text('Rename Column Header'),
+                onTap: () => Navigator.pop(ctx, 'rename'),
               ),
-              title: Text(
-                'Delete Column',
-                style: TextStyle(
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.view_column_outlined),
+                title: const Text('Add New Column'),
+                onTap: () => Navigator.pop(ctx, 'add'),
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                enabled: canDelete,
+                leading: Icon(
+                  Icons.delete_outline_rounded,
                   color: canDelete ? AppTheme.danger : null,
                 ),
+                title: Text(
+                  'Delete Column',
+                  style: TextStyle(
+                    color: canDelete ? AppTheme.danger : null,
+                  ),
+                ),
+                subtitle: Text(
+                  canDelete
+                      ? 'Remove "$label" from this tab'
+                      : 'Keep at least one column in the sheet',
+                ),
+                onTap: canDelete ? () => Navigator.pop(ctx, 'delete') : null,
               ),
-              subtitle: Text(
-                canDelete
-                    ? 'Remove "$label" from this tab'
-                    : 'Keep at least one column in the sheet',
-              ),
-              onTap: canDelete ? () => Navigator.pop(ctx, 'delete') : null,
-            ),
+            ],
           ],
         ),
       ),
@@ -1595,6 +2360,13 @@ class _ExcelWorkbookEditorSheetState
     required String currentValue,
     required String title,
   }) async {
+    if (!_canEditSheet) {
+      await _showReadOnlyCellSheet(
+        title: title,
+        currentValue: currentValue,
+      );
+      return;
+    }
     final firstDataRow = (_preview.headerRowIndex + 2);
     final lastDataRow = _preview.sampleRowSheetIndices.isNotEmpty
         ? _preview.sampleRowSheetIndices.last + 1
@@ -1646,6 +2418,10 @@ class _ExcelWorkbookEditorSheetState
   }
 
   Future<void> _addRowDialog() async {
+    if (!_canEditSheet) {
+      await _enableEditAccessQuick();
+      return;
+    }
     final colCount = _preview.headers.isNotEmpty
         ? _preview.headers.length
         : (_preview.sampleRows.isNotEmpty ? _preview.sampleRows.first.length : 3);
@@ -1990,6 +2766,10 @@ class _ExcelWorkbookEditorSheetState
       context: parentCtx,
       builder: (drawerCtx) {
         final fmt = ref.read(appSettingsProvider).excelFormatting;
+        final ws = ref.read(workspaceProvider);
+        final user = ref.read(authProvider).user;
+        final policy = ws.activeSheetPolicy;
+        final canEdit = ws.canEditFor(user);
         return ConstrainedBox(
           constraints: BoxConstraints(
             maxHeight: MediaQuery.sizeOf(drawerCtx).height * 0.82,
@@ -2021,7 +2801,37 @@ class _ExcelWorkbookEditorSheetState
                     ),
                   ],
                 ),
-                if (colCount > 0) ...[
+                if (policy != null) ...[
+                  const SizedBox(height: 4),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      switch (policy.accessMode) {
+                        SheetAccessMode.edit => Icons.lock_open_rounded,
+                        SheetAccessMode.viewOnly => Icons.visibility_outlined,
+                        SheetAccessMode.restricted => Icons.lock_outline_rounded,
+                      },
+                      color: canEdit ? AppTheme.accent : AppTheme.warning,
+                    ),
+                    title: Text('Sheet Access: ${policy.accessMode.label}'),
+                    subtitle: Text(
+                      canEdit
+                          ? 'Owner: ${policy.ownerName} • Change permissions'
+                          : policy.editDeniedReason(
+                              user,
+                              activeGoogleEmail: ws.googleAccount?.email,
+                            ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => runTool(
+                      drawerCtx,
+                      () => showSheetAccessDialog(parentCtx, ref),
+                    ),
+                  ),
+                ],
+                if (colCount > 0 && canEdit) ...[
                   const SizedBox(height: 8),
                   Row(
                     children: [
@@ -2107,146 +2917,182 @@ class _ExcelWorkbookEditorSheetState
                     }
                   }),
                 ),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    ActionChip(
-                      avatar: const Icon(Icons.tab_rounded, size: 16),
-                      label: const Text('Add New Tab'),
-                      onPressed: () => runTool(drawerCtx, _addNewTabDialog),
-                    ),
-                    if (colCount > 0)
-                      ActionChip(
-                        avatar: const Icon(Icons.view_column_outlined, size: 16),
-                        label: const Text('Add New Column'),
-                        onPressed: () => runTool(drawerCtx, _addColumnDialog),
-                      ),
-                    if (colCount > 1)
-                      ActionChip(
-                        avatar: const Icon(
-                          Icons.delete_sweep_outlined,
-                          size: 16,
-                          color: AppTheme.danger,
+                  if (canEdit)
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        ActionChip(
+                          avatar: const Icon(Icons.tab_rounded, size: 16),
+                          label: const Text('Add New Tab'),
+                          onPressed: () => runTool(drawerCtx, _addNewTabDialog),
                         ),
-                        label: const Text('Delete Column'),
-                        onPressed: () => runTool(
+                        if (colCount > 0)
+                          ActionChip(
+                            avatar: const Icon(Icons.view_column_outlined, size: 16),
+                            label: const Text('Add New Column'),
+                            onPressed: () => runTool(drawerCtx, _addColumnDialog),
+                          ),
+                        if (colCount > 1)
+                          ActionChip(
+                            avatar: const Icon(
+                              Icons.delete_sweep_outlined,
+                              size: 16,
+                              color: AppTheme.danger,
+                            ),
+                            label: const Text('Delete Column'),
+                            onPressed: () => runTool(
+                              drawerCtx,
+                              _deleteColumnPickerDialog,
+                            ),
+                          ),
+                      ],
+                    ),
+                  if (colCount > 0) ...[
+                    const SizedBox(height: 4),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.library_add_outlined),
+                      title: const Text('Pick Cols → New Excel'),
+                      subtitle: const Text(
+                        'Copy only selected columns into a clean file',
+                      ),
+                      onTap: () => runTool(
+                        drawerCtx,
+                        _pickColumnsToNewExcelDialog,
+                      ),
+                    ),
+                    if (canEdit) ...[
+                      const Divider(height: 16),
+                      Text(
+                        'Formulas & Cleanup',
+                        style: Theme.of(drawerCtx).textTheme.labelLarge,
+                      ),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.functions_rounded),
+                        title: const Text('Auto Formulas & Totals'),
+                        subtitle: const Text('Sum, Average, Total Row or custom'),
+                        onTap: () => runTool(drawerCtx, () async {
+                          final updated = await showFormulaToolsSheet(
+                            parentCtx,
+                            ref,
+                            _preview,
+                          );
+                          if (updated != null && mounted) {
+                            setState(() => _preview = updated);
+                          }
+                        }),
+                      ),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.cleaning_services_rounded),
+                        title: const Text('Magic Clean'),
+                        subtitle: const Text(
+                          'Remove duplicates, fix dates & currency',
+                        ),
+                        onTap: () => runTool(drawerCtx, () async {
+                          final res = await showMagicCleanSheet(
+                            parentCtx,
+                            ref,
+                            _preview,
+                          );
+                          if (res == null || !mounted) return;
+                          setState(() => _preview = res.preview);
+                          messenger.showSnackBar(
+                            SnackBar(
+                              backgroundColor: AppTheme.accent,
+                              content: Text(
+                                'Magic Clean: ${res.duplicatesRemoved} dupes removed, ${res.totalChanges} fixes!',
+                              ),
+                            ),
+                          );
+                        }),
+                      ),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.find_replace_rounded),
+                        title: const Text('Fill / Find & Replace'),
+                        onTap: () => runTool(drawerCtx, () async {
+                          final res = await showBulkFillAndReplaceSheet(
+                            parentCtx,
+                            ref,
+                            _preview,
+                            initialAction: BulkColumnAction.findAndReplace,
+                            initialFindText: _searchCtrl.text,
+                            onHighlightMatches: (q) => setState(() {
+                              _showSearchAndStats = true;
+                              _highlightOnlySearch = true;
+                              _searchCtrl.text = q;
+                              _activeSearchMatchIdx = 0;
+                              _lastAutoScrolledKey = null;
+                            }),
+                          );
+                          if (res == null || !mounted) return;
+                          setState(() => _preview = res.preview);
+                          messenger.showSnackBar(
+                            SnackBar(
+                              backgroundColor: AppTheme.accent,
+                              content:
+                                  Text('Updated ${res.affectedCells} cells.'),
+                            ),
+                          );
+                        }),
+                      ),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.bar_chart_rounded),
+                        title: const Text('Pivot Insights Summary'),
+                        onTap: () => runTool(drawerCtx, () async {
+                          final updated = await showPivotInsightsSheet(
+                            parentCtx,
+                            ref,
+                            _preview,
+                          );
+                          if (updated != null && mounted) {
+                            setState(() => _preview = updated);
+                          }
+                        }),
+                      ),
+                    ] else if (colCount > 0) ...[
+                      const Divider(height: 16),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(
+                          Icons.bar_chart_rounded,
+                          color: AppTheme.primary,
+                        ),
+                        title: const Text('Charts & Insights'),
+                        onTap: () => runTool(
                           drawerCtx,
-                          _deleteColumnPickerDialog,
-                        ),
-                      ),
-                  ],
-                ),
-                if (colCount > 0) ...[
-                  const SizedBox(height: 4),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.library_add_outlined),
-                    title: const Text('Pick Cols → New Excel'),
-                    subtitle: const Text(
-                      'Copy only selected columns into a clean file',
-                    ),
-                    onTap: () => runTool(
-                      drawerCtx,
-                      _pickColumnsToNewExcelDialog,
-                    ),
-                  ),
-                  const Divider(height: 16),
-                  Text(
-                    'Formulas & Cleanup',
-                    style: Theme.of(drawerCtx).textTheme.labelLarge,
-                  ),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.functions_rounded),
-                    title: const Text('Auto Formulas & Totals'),
-                    subtitle: const Text('Sum, Average, Total Row or custom'),
-                    onTap: () => runTool(drawerCtx, () async {
-                      final updated = await showFormulaToolsSheet(
-                        parentCtx,
-                        ref,
-                        _preview,
-                      );
-                      if (updated != null && mounted) {
-                        setState(() => _preview = updated);
-                      }
-                    }),
-                  ),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.cleaning_services_rounded),
-                    title: const Text('Magic Clean'),
-                    subtitle: const Text(
-                      'Remove duplicates, fix dates & currency',
-                    ),
-                    onTap: () => runTool(drawerCtx, () async {
-                      final res = await showMagicCleanSheet(
-                        parentCtx,
-                        ref,
-                        _preview,
-                      );
-                      if (res == null || !mounted) return;
-                      setState(() => _preview = res.preview);
-                      messenger.showSnackBar(
-                        SnackBar(
-                          backgroundColor: AppTheme.accent,
-                          content: Text(
-                            'Magic Clean: ${res.duplicatesRemoved} dupes removed, ${res.totalChanges} fixes!',
+                          () => showExcelChartsSheet(
+                            parentCtx,
+                            preview: _preview,
                           ),
                         ),
-                      );
-                    }),
-                  ),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.find_replace_rounded),
-                    title: const Text('Fill / Find & Replace'),
-                    onTap: () => runTool(drawerCtx, () async {
-                      final res = await showBulkFillAndReplaceSheet(
-                        parentCtx,
-                        ref,
-                        _preview,
-                        initialAction: BulkColumnAction.findAndReplace,
-                        initialFindText: _searchCtrl.text,
-                        onHighlightMatches: (q) => setState(() {
-                          _showSearchAndStats = true;
-                          _highlightOnlySearch = true;
-                          _searchCtrl.text = q;
-                          _activeSearchMatchIdx = 0;
-                          _lastAutoScrolledKey = null;
-                        }),
-                      );
-                      if (res == null || !mounted) return;
-                      setState(() => _preview = res.preview);
-                      messenger.showSnackBar(
-                        SnackBar(
-                          backgroundColor: AppTheme.accent,
-                          content: Text('Updated ${res.affectedCells} cells.'),
+                      ),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.ios_share_rounded),
+                        title: const Text('Export Filtered Summary'),
+                        onTap: () => runTool(
+                          drawerCtx,
+                          () => showExportFilteredSheet(
+                            parentCtx,
+                            ref,
+                            _preview,
+                            filteredRows,
+                          ),
                         ),
-                      );
-                    }),
-                  ),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.bar_chart_rounded),
-                    title: const Text('Pivot Insights Summary'),
-                    onTap: () => runTool(drawerCtx, () async {
-                      final updated = await showPivotInsightsSheet(
-                        parentCtx,
-                        ref,
-                        _preview,
-                      );
-                      if (updated != null && mounted) {
-                        setState(() => _preview = updated);
-                      }
-                    }),
-                  ),
-                  ExpansionTile(
-                    tilePadding: EdgeInsets.zero,
-                    title: Text(
-                      'More Data Tools (Voice, Paste, Merge)',
-                      style: Theme.of(drawerCtx).textTheme.labelLarge,
-                    ),
+                      ),
+                    ],
+                  if (canEdit)
+                    ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      title: Text(
+                        'More Data Tools (Voice, Paste, Merge)',
+                        style: Theme.of(drawerCtx).textTheme.labelLarge,
+                      ),
                     children: [
                       ListTile(
                         contentPadding: EdgeInsets.zero,
@@ -2386,6 +3232,10 @@ class _ExcelWorkbookEditorSheetState
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final ws = ref.watch(workspaceProvider);
+    final authUser = ref.watch(authProvider).user;
+    final policy = ws.activeSheetPolicy;
+    final canEditSheet = ws.canEditFor(authUser);
+    final canManagePolicy = ws.canManagePolicyFor(authUser);
     final fmt = ref.watch(
       appSettingsProvider.select((s) => s.excelFormatting),
     );
@@ -2492,7 +3342,7 @@ class _ExcelWorkbookEditorSheetState
                   ),
             ),
             Text(
-              '${_preview.activeSheet} • ${_preview.totalDataRows} rows • $colCount cols${isDriveLinked ? ' • Drive Synced' : ''}',
+              '${_preview.activeSheet} • ${_preview.totalDataRows} rows • $colCount cols${isDriveLinked ? ' • Drive Synced' : ''}${policy != null && policy.accessMode != SheetAccessMode.edit ? ' • ${policy.accessMode.label}' : ''}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodySmall,
@@ -2544,6 +3394,59 @@ class _ExcelWorkbookEditorSheetState
       ),
       body: Column(
         children: [
+          if (policy != null && !canEditSheet)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppTheme.s16,
+                vertical: 7,
+              ),
+              decoration: BoxDecoration(
+                color: AppTheme.warning.withValues(alpha: 0.14),
+                border: Border(
+                  bottom: BorderSide(
+                    color: AppTheme.warning.withValues(alpha: 0.35),
+                  ),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    policy.accessMode == SheetAccessMode.viewOnly
+                        ? Icons.visibility_outlined
+                        : Icons.lock_outline_rounded,
+                    size: 18,
+                    color: AppTheme.warning,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '${policy.accessMode.label} • Owner: ${policy.ownerName}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.tonal(
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                    ),
+                    onPressed: _isBusy ? null : _enableEditAccessQuick,
+                    child: Text(
+                      canManagePolicy ? 'Enable Edit' : 'Access Info',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           if (_preview.sheetNames.isNotEmpty ||
               excelSvc.canUndo ||
               excelSvc.canRedo)
@@ -2566,6 +3469,7 @@ class _ExcelWorkbookEditorSheetState
                       separatorBuilder: (_, __) => const SizedBox(width: 6),
                       itemBuilder: (_, idx) {
                         if (idx == _preview.sheetNames.length) {
+                          if (!canEditSheet) return const SizedBox.shrink();
                           return Center(
                             child: ActionChip(
                               visualDensity: VisualDensity.compact,
@@ -3233,11 +4137,26 @@ class _ExcelWorkbookEditorSheetState
                                               icon: const Icon(Icons.clear_rounded, size: 17),
                                               label: const Text('Clear Search'),
                                             )
-                                          else
+                                          else if (canEditSheet)
                                             FilledButton.tonalIcon(
                                               onPressed: _isBusy ? null : _addRowDialog,
                                               icon: const Icon(Icons.add_rounded, size: 18),
                                               label: const Text('Add First Row'),
+                                            )
+                                          else
+                                            OutlinedButton.icon(
+                                              onPressed: _isBusy
+                                                  ? null
+                                                  : _enableEditAccessQuick,
+                                              icon: const Icon(
+                                                Icons.lock_open_rounded,
+                                                size: 18,
+                                              ),
+                                              label: Text(
+                                                canManagePolicy
+                                                    ? 'Enable Edit Access'
+                                                    : 'View Only',
+                                              ),
                                             ),
                                         ],
                                       ),
@@ -3883,13 +4802,15 @@ class _ExcelWorkbookEditorSheetState
                               if (selectedTotalCells == 1)
                                 ActionChip(
                                   visualDensity: VisualDensity.compact,
-                                  avatar: const Icon(
-                                    Icons.edit_outlined,
+                                  avatar: Icon(
+                                    canEditSheet
+                                        ? Icons.edit_outlined
+                                        : Icons.visibility_outlined,
                                     size: 14,
                                   ),
-                                  label: const Text(
-                                    'Edit Cell',
-                                    style: TextStyle(fontSize: 11.5),
+                                  label: Text(
+                                    canEditSheet ? 'Edit Cell' : 'Inspect Cell',
+                                    style: const TextStyle(fontSize: 11.5),
                                   ),
                                   onPressed: () {
                                     final r = selBounds.minR;
@@ -3954,14 +4875,31 @@ class _ExcelWorkbookEditorSheetState
               Row(
                 children: [
                   Expanded(
-                    child: FilledButton.tonalIcon(
-                      onPressed: _isBusy ? null : _addRowDialog,
-                      icon: const Icon(Icons.add_rounded, size: 18),
-                      label: const FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text('Add Row', maxLines: 1),
-                      ),
-                    ),
+                    child: canEditSheet
+                        ? FilledButton.tonalIcon(
+                            onPressed: _isBusy ? null : _addRowDialog,
+                            icon: const Icon(Icons.add_rounded, size: 18),
+                            label: const FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text('Add Row', maxLines: 1),
+                            ),
+                          )
+                        : OutlinedButton.icon(
+                            onPressed:
+                                _isBusy ? null : _enableEditAccessQuick,
+                            icon: const Icon(
+                              Icons.lock_open_rounded,
+                              size: 18,
+                              color: AppTheme.warning,
+                            ),
+                            label: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                canManagePolicy ? 'Enable Edit' : 'View Only',
+                                maxLines: 1,
+                              ),
+                            ),
+                          ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(

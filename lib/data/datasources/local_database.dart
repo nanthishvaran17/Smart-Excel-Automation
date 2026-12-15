@@ -4,7 +4,7 @@ import 'package:sqflite/sqflite.dart';
 /// SQLite offline database helper for Smart Excel Scan.
 class LocalDatabase {
   static const _dbName = 'smart_excel_scan.db';
-  static const _dbVersion = 2;
+  static const _dbVersion = 3;
 
   Database? _database;
   final String? customPath;
@@ -29,6 +29,10 @@ class LocalDatabase {
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_audit_entries_time '
       'ON audit_entries(timestamp DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_scan_sessions_owner_deleted '
+      'ON scan_sessions(owner_id, deleted_at, updated_at DESC)',
     );
   }
 
@@ -55,6 +59,9 @@ class LocalDatabase {
             owner_id TEXT NOT NULL,
             owner_name TEXT NOT NULL,
             is_synced INTEGER NOT NULL,
+            is_pinned INTEGER NOT NULL DEFAULT 0,
+            category TEXT NOT NULL DEFAULT '',
+            deleted_at TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
           )
@@ -138,6 +145,18 @@ class LocalDatabase {
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
+          await _createIndexes(db);
+        }
+        if (oldVersion < 3) {
+          await db.execute(
+            'ALTER TABLE scan_sessions ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0',
+          );
+          await db.execute(
+            "ALTER TABLE scan_sessions ADD COLUMN category TEXT NOT NULL DEFAULT ''",
+          );
+          await db.execute(
+            'ALTER TABLE scan_sessions ADD COLUMN deleted_at TEXT',
+          );
           await _createIndexes(db);
         }
       },

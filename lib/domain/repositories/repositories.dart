@@ -10,10 +10,26 @@ abstract class LocalStorageRepository {
 
   // Sessions & scanned results
   Future<List<ScanSession>> getSessions();
+  Future<List<ScanSession>> getSessionsForOwner(String ownerId);
+  Future<List<ScanSession>> getTrashedSessionsForOwner(String ownerId);
+  Future<void> ensureStarterSessionForOwner({
+    required String ownerId,
+    required String ownerName,
+  });
   Future<void> saveSession(ScanSession session);
+  Future<void> softDeleteSession(String sessionId);
+  Future<void> restoreSession(String sessionId);
+  Future<List<ScanSession>> purgeExpiredTrash({
+    Duration retention = const Duration(days: 7),
+  });
   Future<void> deleteSession(String sessionId);
   Future<List<ScanResult>> getResultsForSession(String sessionId);
   Future<List<ScanResult>> searchResults(String query, {int? limit});
+  Future<List<ScanResult>> searchResultsForOwner(
+    String query, {
+    required String ownerId,
+    int? limit,
+  });
   Future<void> saveScanResult(ScanResult result);
   Future<void> saveScanResultsBatch(List<ScanResult> results);
   Future<void> deleteScanResult(String resultId);

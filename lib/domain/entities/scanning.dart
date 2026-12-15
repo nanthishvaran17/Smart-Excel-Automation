@@ -133,6 +133,9 @@ class ScanSession {
   final String ownerId;
   final String ownerName;
   final bool isSynced;
+  final bool isPinned;
+  final String category;
+  final DateTime? deletedAt;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -149,14 +152,23 @@ class ScanSession {
     required this.ownerId,
     required this.ownerName,
     this.isSynced = false,
+    this.isPinned = false,
+    this.category = '',
+    this.deletedAt,
     required this.createdAt,
     required this.updatedAt,
   });
+
+  bool get isTrashed => deletedAt != null;
 
   ScanSession copyWith({
     String? title,
     int? scannedCount,
     bool? isSynced,
+    bool? isPinned,
+    String? category,
+    DateTime? deletedAt,
+    bool clearDeletedAt = false,
     DateTime? updatedAt,
     String? sheetName,
     String? targetColumn,
@@ -164,6 +176,8 @@ class ScanSession {
     ColumnValueType? valueType,
     ScanMode? mode,
     String? excelFilePath,
+    String? ownerId,
+    String? ownerName,
   }) {
     return ScanSession(
       id: id,
@@ -175,9 +189,12 @@ class ScanSession {
       valueType: valueType ?? this.valueType,
       mode: mode ?? this.mode,
       scannedCount: scannedCount ?? this.scannedCount,
-      ownerId: ownerId,
-      ownerName: ownerName,
+      ownerId: ownerId ?? this.ownerId,
+      ownerName: ownerName ?? this.ownerName,
       isSynced: isSynced ?? this.isSynced,
+      isPinned: isPinned ?? this.isPinned,
+      category: category ?? this.category,
+      deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -196,6 +213,9 @@ class ScanSession {
         'ownerId': ownerId,
         'ownerName': ownerName,
         'isSynced': isSynced,
+        'isPinned': isPinned,
+        'category': category,
+        'deletedAt': deletedAt?.toIso8601String(),
         'createdAt': createdAt.toIso8601String(),
         'updatedAt': updatedAt.toIso8601String(),
       };
@@ -203,6 +223,7 @@ class ScanSession {
   factory ScanSession.fromJson(Map<String, dynamic> json) {
     final modeName = json['mode'] as String?;
     final typeName = json['valueType'] as String?;
+    final rawDeletedAt = json['deletedAt'] as String?;
     return ScanSession(
       id: (json['id'] as String?) ?? '',
       title: (json['title'] as String?) ?? 'Quick Scan Sheet',
@@ -222,6 +243,11 @@ class ScanSession {
       ownerId: (json['ownerId'] as String?) ?? 'USR-LOCAL-01',
       ownerName: (json['ownerName'] as String?) ?? 'Local User',
       isSynced: json['isSynced'] as bool? ?? false,
+      isPinned: json['isPinned'] as bool? ?? false,
+      category: (json['category'] as String?) ?? '',
+      deletedAt: rawDeletedAt != null && rawDeletedAt.isNotEmpty
+          ? DateTime.tryParse(rawDeletedAt)
+          : null,
       createdAt: DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
           DateTime.now(),
       updatedAt: DateTime.tryParse((json['updatedAt'] as String?) ?? '') ??

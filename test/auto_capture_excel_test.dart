@@ -41,7 +41,40 @@ class _InMemoryStorageRepo implements LocalStorageRepository {
   Future<void> initialize() async {}
 
   @override
-  Future<List<ScanSession>> getSessions() async => List.of(_sessions);
+  Future<List<ScanSession>> getSessions() async =>
+      _sessions.where((s) => !s.isTrashed).toList();
+
+  @override
+  Future<List<ScanSession>> getSessionsForOwner(String ownerId) async =>
+      _sessions.where((s) => s.ownerId == ownerId && !s.isTrashed).toList();
+
+  @override
+  Future<List<ScanSession>> getTrashedSessionsForOwner(String ownerId) async =>
+      _sessions.where((s) => s.ownerId == ownerId && s.isTrashed).toList();
+
+  @override
+  Future<void> ensureStarterSessionForOwner({
+    required String ownerId,
+    required String ownerName,
+  }) async {
+    if (_sessions.any((s) => s.ownerId == ownerId)) return;
+    _sessions.add(
+      ScanSession(
+        id: 'SES-QUICK-$ownerId',
+        title: 'Quick Scan Sheet',
+        excelFilePath: 'Quick_Scan_Sheet.xlsx',
+        sheetName: 'Sheet1',
+        targetColumn: 'C',
+        valueType: ColumnValueType.text,
+        mode: ScanMode.table,
+        scannedCount: 0,
+        ownerId: ownerId,
+        ownerName: ownerName,
+        createdAt: DateTime.now(),
+        updatedAt: DateTime.now(),
+      ),
+    );
+  }
 
   @override
   Future<void> saveSession(ScanSession session) async {
@@ -52,6 +85,31 @@ class _InMemoryStorageRepo implements LocalStorageRepository {
       _sessions.insert(0, session);
     }
   }
+
+  @override
+  Future<void> softDeleteSession(String sessionId) async {
+    final idx = _sessions.indexWhere((s) => s.id == sessionId);
+    if (idx >= 0) {
+      _sessions[idx] = _sessions[idx].copyWith(
+        deletedAt: DateTime.now(),
+        isPinned: false,
+      );
+    }
+  }
+
+  @override
+  Future<void> restoreSession(String sessionId) async {
+    final idx = _sessions.indexWhere((s) => s.id == sessionId);
+    if (idx >= 0) {
+      _sessions[idx] = _sessions[idx].copyWith(clearDeletedAt: true);
+    }
+  }
+
+  @override
+  Future<List<ScanSession>> purgeExpiredTrash({
+    Duration retention = const Duration(days: 7),
+  }) async =>
+      const [];
 
   @override
   Future<void> deleteSession(String sessionId) async {
@@ -65,6 +123,20 @@ class _InMemoryStorageRepo implements LocalStorageRepository {
   @override
   Future<List<ScanResult>> searchResults(String query, {int? limit}) async =>
       limit != null ? _results.take(limit).toList() : List.of(_results);
+
+  @override
+  Future<List<ScanResult>> searchResultsForOwner(
+    String query, {
+    required String ownerId,
+    int? limit,
+  }) async {
+    final ownedIds = _sessions
+        .where((s) => s.ownerId == ownerId && !s.isTrashed)
+        .map((s) => s.id)
+        .toSet();
+    final list = _results.where((r) => ownedIds.contains(r.sessionId)).toList();
+    return limit != null ? list.take(limit).toList() : list;
+  }
 
   @override
   Future<void> saveScanResult(ScanResult result) async {

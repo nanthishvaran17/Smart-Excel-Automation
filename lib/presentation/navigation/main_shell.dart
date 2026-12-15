@@ -1,7 +1,13 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
+import '../../data/services/document_import_service.dart';
+import '../../data/services/incoming_file_service.dart';
+import '../../domain/entities/scanning.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/app_providers.dart';
 import '../screens/files_screen.dart';
@@ -9,6 +15,8 @@ import '../screens/home_screen.dart';
 import '../screens/profile_settings_screen.dart';
 import '../screens/scan_screen.dart';
 import '../widgets/biometric_lock_overlay.dart';
+import '../widgets/excel_preview_sheet.dart';
+import '../widgets/scan_to_sheet_popup.dart';
 
 class MainShell extends ConsumerStatefulWidget {
   const MainShell({super.key});
@@ -21,11 +29,78 @@ class _MainShellState extends ConsumerState<MainShell>
     with WidgetsBindingObserver {
   bool _wasBackgrounded = false;
   final Set<int> _visitedTabs = <int>{0};
+  final IncomingFileService _incomingFileService = IncomingFileService();
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _incomingFileService.listenForIncomingFiles(_handleIncomingExternalFile);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final initialPath =
+          await _incomingFileService.consumeInitialIncomingFile();
+      if (initialPath != null && mounted) {
+        await _handleIncomingExternalFile(initialPath);
+      }
+    });
+  }
+
+  Future<void> _handleIncomingExternalFile(String filePath) async {
+    if (!mounted) return;
+    final file = File(filePath);
+    if (!await file.exists()) return;
+    final fileName = p.basename(filePath);
+    final bytes = await file.readAsBytes().catchError((_) => Uint8List(0));
+    final isNativeSheet = DocumentImportService.isNativeSpreadsheet(
+      fileName,
+      bytes: bytes.isNotEmpty ? bytes : null,
+    );
+    if (!mounted) return;
+    if (isNativeSheet) {
+      final preview = await ref
+          .read(workspaceProvider.notifier)
+          .uploadWorkbookFromPickedFile(
+            sourcePath: filePath,
+            bytes: bytes.isNotEmpty ? bytes : null,
+            originalFileName: fileName,
+            activateOnCurrentSession: true,
+          );
+      if (mounted) {
+        await showExcelWorkbookPreviewSheet(context, preview);
+      }
+      return;
+    }
+
+    final settings = ref.read(appSettingsProvider);
+    final defaultNumbersOnly =
+        ref.read(workspaceProvider).activeSession?.valueType ==
+            ColumnValueType.number;
+    final extraction = await ref.read(documentImportServiceProvider).extractFromFile(
+          sourcePath: filePath,
+          bytes: bytes.isNotEmpty ? bytes : null,
+          originalFileName: fileName,
+          ocrService: ref.read(ocrServiceProvider),
+          tableDetector: ref.read(tableDetectorServiceProvider),
+          aiVisionService: ref.read(aiVisionOcrServiceProvider),
+          useAiVision: settings.useAiVisionOcr,
+          numbersOnly: defaultNumbersOnly,
+        );
+    if (!mounted) return;
+    if (!extraction.isDirectWorkbook) {
+      await showScanToSheetPopup(
+        context,
+        tableGrid: extraction.tableGrid,
+        ocrResult: extraction.ocrResult,
+        proofBytes: extraction.previewImageBytes,
+        sourceImageBytes: extraction.previewImageBytes,
+        initialNumbersOnly: defaultNumbersOnly,
+        sourceFormatLabel: extraction.formatLabel,
+        sourceFileName: extraction.sourceFileName,
+        suggestedNewSheetTitle: extraction.suggestedSheetTitle,
+        defaultCreateNewSheet: true,
+        confirmOpensExcel: true,
+      );
+    }
   }
 
   @override

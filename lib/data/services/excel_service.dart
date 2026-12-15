@@ -314,7 +314,7 @@ class ExcelService {
 
   static String cleanDisplayTitle(String fileName) {
     final withoutExt = fileName.replaceAll(
-      RegExp(r'\.(xlsx|csv|tsv|txt)$', caseSensitive: false),
+      RegExp(r'\.(xlsx|xlsm|csv|tsv|txt)$', caseSensitive: false),
       '',
     );
     return withoutExt.replaceAll(RegExp(r'_\d{10,}$'), '').trim();
@@ -349,18 +349,39 @@ class ExcelService {
     'Notes',
   ];
 
+  Future<Directory> _resolveExcelDir({
+    Directory? overrideDirectory,
+    String? userFolderId,
+  }) async {
+    final dir = overrideDirectory ?? await _documentsDirectoryProvider();
+    final cleanUser = userFolderId?.trim() ?? '';
+    final folder = (cleanUser.isEmpty || cleanUser == 'USR-LOCAL-01')
+        ? Directory(p.join(dir.path, 'excel_sheets'))
+        : Directory(
+            p.join(
+              dir.path,
+              'excel_sheets',
+              cleanUser.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_'),
+            ),
+          );
+    if (!await folder.exists()) {
+      await folder.create(recursive: true);
+    }
+    return folder;
+  }
+
   /// Creates a clean starter workbook on disk if none exists yet.
   Future<String> createStarterWorkbook({
     String fileName = 'Quick_Scan_Sheet.xlsx',
     String sheetName = 'Sheet1',
     List<String> headers = defaultStarterHeaders,
     Directory? overrideDirectory,
+    String? userFolderId,
   }) async {
-    final dir = overrideDirectory ?? await _documentsDirectoryProvider();
-    final excelDir = Directory(p.join(dir.path, 'excel_sheets'));
-    if (!await excelDir.exists()) {
-      await excelDir.create(recursive: true);
-    }
+    final excelDir = await _resolveExcelDir(
+      overrideDirectory: overrideDirectory,
+      userFolderId: userFolderId,
+    );
     final outPath = p.join(excelDir.path, fileName);
     final file = File(outPath);
     if (await file.exists()) return outPath;
@@ -371,6 +392,7 @@ class ExcelService {
       headers: headers,
       exactFileName: fileName,
       overrideDirectory: overrideDirectory,
+      userFolderId: userFolderId,
     );
   }
 
@@ -382,12 +404,12 @@ class ExcelService {
     List<List<String>> initialRows = const [],
     String? exactFileName,
     Directory? overrideDirectory,
+    String? userFolderId,
   }) async {
-    final dir = overrideDirectory ?? await _documentsDirectoryProvider();
-    final excelDir = Directory(p.join(dir.path, 'excel_sheets'));
-    if (!await excelDir.exists()) {
-      await excelDir.create(recursive: true);
-    }
+    final excelDir = await _resolveExcelDir(
+      overrideDirectory: overrideDirectory,
+      userFolderId: userFolderId,
+    );
     final safeBase = title
         .trim()
         .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
@@ -429,6 +451,7 @@ class ExcelService {
     required String newTitle,
     String? newSheetName,
     Directory? overrideDirectory,
+    String? userFolderId,
   }) async {
     final uniqueSortedCols = selectedColumnIndices.toSet().toList()..sort();
     if (uniqueSortedCols.isEmpty) {
@@ -464,11 +487,10 @@ class ExcelService {
             : 'Col ${indexToColumnLetter(c)}',
     ];
 
-    final dir = overrideDirectory ?? await _documentsDirectoryProvider();
-    final excelDir = Directory(p.join(dir.path, 'excel_sheets'));
-    if (!await excelDir.exists()) {
-      await excelDir.create(recursive: true);
-    }
+    final excelDir = await _resolveExcelDir(
+      overrideDirectory: overrideDirectory,
+      userFolderId: userFolderId,
+    );
     final safeBase = newTitle
         .trim()
         .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
@@ -571,6 +593,7 @@ class ExcelService {
     Uint8List? bytes,
     required String originalFileName,
     Directory? overrideDirectory,
+    String? userFolderId,
   }) async {
     Uint8List data;
     if (bytes != null && bytes.isNotEmpty) {
@@ -604,20 +627,24 @@ class ExcelService {
 
     final ext = p.extension(originalFileName).toLowerCase();
     final isZipXlsx = data.length >= 2 && data[0] == 0x50 && data[1] == 0x4B;
+    final isExcelOpenXml = ext == '.xlsx' || ext == '.xlsm';
     final isTabularText = ext == '.csv' || ext == '.tsv' || ext == '.txt';
-    final isCsv = isTabularText || (!isZipXlsx && ext != '.xlsx');
+    final isMarkupOrLegacyExt =
+        ext == '.xls' || ext == '.html' || ext == '.htm' || ext == '.xml';
 
-    if (ext.isNotEmpty && ext != '.xlsx' && !isTabularText) {
+    if (ext.isNotEmpty &&
+        !isExcelOpenXml &&
+        !isTabularText &&
+        !isMarkupOrLegacyExt) {
       throw FormatException(
         'Unsupported file type "$ext". Please select an .xlsx, .csv, or .tsv file.',
       );
     }
 
-    final dir = overrideDirectory ?? await _documentsDirectoryProvider();
-    final excelDir = Directory(p.join(dir.path, 'excel_sheets'));
-    if (!await excelDir.exists()) {
-      await excelDir.create(recursive: true);
-    }
+    final excelDir = await _resolveExcelDir(
+      overrideDirectory: overrideDirectory,
+      userFolderId: userFolderId,
+    );
 
     final baseName = p
         .basenameWithoutExtension(originalFileName)
@@ -626,29 +653,43 @@ class ExcelService {
     final safeBase = baseName.isEmpty ? 'Uploaded_Sheet' : baseName;
     final outPath = await _uniqueWorkbookPath(excelDir, safeBase);
 
-    if (isCsv && !isZipXlsx) {
+    if (!isZipXlsx) {
       final rawText = utf8.decode(data, allowMalformed: true);
-      final rows = _parseCsvRows(rawText);
-      if (rows.isEmpty) {
-        throw const FormatException('The selected CSV file has no readable rows.');
+      final markupTables = _tryParseMarkupTables(rawText);
+      if (markupTables.isNotEmpty) {
+        await _writeMultiSheetRowsToXlsx(markupTables, outPath);
+        return outPath;
       }
-      final workbook = Excel.createExcel();
-      const sheetName = 'Sheet1';
-      final defaultSheet = workbook.getDefaultSheet();
-      if (defaultSheet != null && defaultSheet != sheetName) {
-        workbook.rename(defaultSheet, sheetName);
+
+      final looksLikeDelimitedText = isTabularText ||
+          ext.isEmpty ||
+          (!isMarkupOrLegacyExt &&
+              !rawText.trimLeft().startsWith('<') &&
+              (rawText.contains(',') ||
+                  rawText.contains('\t') ||
+                  rawText.contains(';')));
+      if (looksLikeDelimitedText) {
+        final rows = _parseCsvRows(rawText);
+        if (rows.isEmpty) {
+          throw const FormatException(
+            'The selected CSV file has no readable rows.',
+          );
+        }
+        await _writeMultiSheetRowsToXlsx({'Sheet1': rows}, outPath);
+        return outPath;
       }
-      final sheet = workbook[sheetName];
-      for (final row in rows) {
-        sheet.appendRow(row.map((cell) => TextCellValue(cell)).toList());
+
+      if (ext == '.xls') {
+        throw const FormatException(
+          'Older .xls (Excel 97-2003) binary files cannot be opened directly. '
+          'Please save/export as .xlsx or .csv and upload again.',
+        );
       }
-      _applyProfessionalSheetStyle(sheet);
-      final outBytes = workbook.save();
-      if (outBytes == null || outBytes.isEmpty) {
-        throw const FormatException('Failed to convert CSV into .xlsx workbook.');
+      if (isMarkupOrLegacyExt) {
+        throw const FormatException(
+          'No readable table found in this file. Please export as .xlsx or .csv.',
+        );
       }
-      await File(outPath).writeAsBytes(outBytes, flush: true);
-      return outPath;
     }
 
     final hasTables = (data.length > 32768 &&
@@ -1300,6 +1341,67 @@ class ExcelService {
     return inspectWorkbook(filePath, preferredSheet: resolvedSheet);
   }
 
+  /// Creates an exact copy of an existing `.xlsx` file under a new title.
+  Future<String> duplicateWorkbook({
+    required String sourcePath,
+    required String newTitle,
+    Directory? overrideDirectory,
+    String? userFolderId,
+  }) async {
+    final src = File(sourcePath);
+    if (!await src.exists()) {
+      throw FileSystemException('Source workbook not found', sourcePath);
+    }
+    final excelDir = await _resolveExcelDir(
+      overrideDirectory: overrideDirectory,
+      userFolderId: userFolderId,
+    );
+    final safeBase = newTitle
+        .trim()
+        .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    final outPath = await _uniqueWorkbookPath(
+      excelDir,
+      safeBase.isEmpty ? 'Copy_Sheet' : safeBase,
+    );
+    await src.copy(outPath);
+    return outPath;
+  }
+
+  /// Clears a single cell without disturbing unrelated later writes on the undo stack.
+  Future<void> clearCellAt({
+    required String filePath,
+    required String sheetName,
+    required int rowIndex,
+    required int colIndex,
+  }) async {
+    await _applyRawCell(
+      filePath: filePath,
+      sheetName: sheetName,
+      rowIndex: rowIndex,
+      colIndex: colIndex,
+      value: '',
+    );
+  }
+
+  /// Safely deletes a `.xlsx` file only if it lives inside the app's managed `excel_sheets` folder.
+  Future<bool> deleteWorkbookFileIfManaged(
+    String filePath, {
+    Directory? overrideDirectory,
+  }) async {
+    if (filePath.trim().isEmpty) return false;
+    final base = overrideDirectory ?? await _documentsDirectoryProvider();
+    final managedRoot = p.normalize(p.join(base.path, 'excel_sheets'));
+    final normalizedTarget = p.normalize(filePath);
+    if (!p.isWithin(managedRoot, normalizedTarget)) return false;
+    final file = File(normalizedTarget);
+    if (await file.exists()) {
+      await file.delete();
+      return true;
+    }
+    return false;
+  }
+
   Future<void> _applyRawCell({
     required String filePath,
     required String sheetName,
@@ -1445,6 +1547,171 @@ class ExcelService {
         .map((r) => r.map((c) => c.toString().trim()).toList())
         .where((r) => r.any((c) => c.isNotEmpty))
         .toList();
+  }
+
+  Future<void> _writeMultiSheetRowsToXlsx(
+    Map<String, List<List<String>>> sheets,
+    String outPath,
+  ) async {
+    final workbook = Excel.createExcel();
+    final defaultSheet = workbook.getDefaultSheet();
+    var firstRenamed = false;
+    var index = 1;
+    for (final entry in sheets.entries) {
+      final rows = entry.value;
+      if (rows.isEmpty) continue;
+      final safeName = _sanitizeSheetTabName(
+        entry.key.isEmpty ? 'Sheet$index' : entry.key,
+      );
+      index++;
+      if (!firstRenamed && defaultSheet != null && defaultSheet != safeName) {
+        workbook.rename(defaultSheet, safeName);
+      }
+      firstRenamed = true;
+      final sheet = workbook[safeName];
+      for (final row in rows) {
+        sheet.appendRow(row.map((cell) => TextCellValue(cell)).toList());
+      }
+      _applyProfessionalSheetStyle(sheet);
+    }
+    final outBytes = workbook.save();
+    if (outBytes == null || outBytes.isEmpty) {
+      throw const FormatException(
+        'Failed to convert uploaded file into an .xlsx workbook.',
+      );
+    }
+    await File(outPath).writeAsBytes(outBytes, flush: true);
+  }
+
+  static Map<String, List<List<String>>> _tryParseMarkupTables(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return const {};
+    final lower = trimmed.toLowerCase();
+
+    // 1. Excel 2003 SpreadsheetML XML (<Workbook ...><Worksheet ss:Name="...">)
+    if (lower.contains('<worksheet') &&
+        (lower.contains('<row') || lower.contains('urn:schemas-microsoft-com'))) {
+      final sheets = <String, List<List<String>>>{};
+      final wsRegex = RegExp(
+        r'<(?:\w+:)?Worksheet\b([^>]*)>([\s\S]*?)</(?:\w+:)?Worksheet>',
+        caseSensitive: false,
+      );
+      final nameAttr = RegExp(
+        r'(?:\w+:)?Name="([^"]+)"',
+        caseSensitive: false,
+      );
+      final rowRegex = RegExp(
+        r'<(?:\w+:)?Row\b[^>]*>([\s\S]*?)</(?:\w+:)?Row>',
+        caseSensitive: false,
+      );
+      final cellRegex = RegExp(
+        r'<(?:\w+:)?Cell\b([^>]*)>([\s\S]*?)</(?:\w+:)?Cell>',
+        caseSensitive: false,
+      );
+      final idxAttr = RegExp(r'(?:\w+:)?Index="(\d+)"', caseSensitive: false);
+      final dataRegex = RegExp(
+        r'<(?:\w+:)?Data\b[^>]*>([\s\S]*?)</(?:\w+:)?Data>',
+        caseSensitive: false,
+      );
+
+      var wsCounter = 1;
+      for (final wsMatch in wsRegex.allMatches(trimmed)) {
+        final rawName =
+            nameAttr.firstMatch(wsMatch.group(1) ?? '')?.group(1) ??
+                'Sheet$wsCounter';
+        wsCounter++;
+        final wsBody = wsMatch.group(2) ?? '';
+        final rows = <List<String>>[];
+        for (final rowMatch in rowRegex.allMatches(wsBody)) {
+          final rowBody = rowMatch.group(1) ?? '';
+          final row = <String>[];
+          for (final cellMatch in cellRegex.allMatches(rowBody)) {
+            final idxStr = idxAttr.firstMatch(cellMatch.group(1) ?? '')?.group(1);
+            if (idxStr != null) {
+              final targetIdx = (int.tryParse(idxStr) ?? 1) - 1;
+              while (row.length < targetIdx) {
+                row.add('');
+              }
+            }
+            final dataMatch = dataRegex.firstMatch(cellMatch.group(2) ?? '');
+            final value = _decodeXmlHtmlEntities(
+              (dataMatch?.group(1) ?? cellMatch.group(2) ?? '')
+                  .replaceAll(RegExp(r'<[^>]*>'), ''),
+            ).trim();
+            row.add(value);
+          }
+          if (row.any((c) => c.isNotEmpty)) {
+            rows.add(row);
+          }
+        }
+        if (rows.isNotEmpty) {
+          sheets[rawName] = rows;
+        }
+      }
+      if (sheets.isNotEmpty) return sheets;
+    }
+
+    // 2. HTML <table> export (common from college/ERP/bank portals saved as .xls/.xlsx)
+    if (lower.contains('<tr') &&
+        (lower.contains('<td') || lower.contains('<th'))) {
+      final rows = <List<String>>[];
+      final trRegex = RegExp(
+        r'<tr\b[^>]*>([\s\S]*?)</tr>',
+        caseSensitive: false,
+      );
+      final cellRegex = RegExp(
+        r'<t[hd]\b[^>]*>([\s\S]*?)</t[hd]>',
+        caseSensitive: false,
+      );
+      for (final tr in trRegex.allMatches(trimmed)) {
+        final body = tr.group(1) ?? '';
+        final row = <String>[];
+        for (final cell in cellRegex.allMatches(body)) {
+          final text = _decodeXmlHtmlEntities(
+            (cell.group(1) ?? '')
+                .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), ' ')
+                .replaceAll(RegExp(r'<[^>]*>'), ''),
+          ).replaceAll(RegExp(r'\s+'), ' ').trim();
+          row.add(text);
+        }
+        if (row.any((c) => c.isNotEmpty)) {
+          rows.add(row);
+        }
+      }
+      if (rows.isNotEmpty) return {'Sheet1': rows};
+    }
+    return const {};
+  }
+
+  static String _decodeXmlHtmlEntities(String input) {
+    var out = input
+        .replaceAll('&nbsp;', ' ')
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&apos;', "'")
+        .replaceAll('&#39;', "'");
+    out = out.replaceAllMapped(
+      RegExp(r'&#(\d+);'),
+      (m) => String.fromCharCode(int.tryParse(m.group(1) ?? '') ?? 32),
+    );
+    out = out.replaceAllMapped(
+      RegExp(r'&#x([0-9a-fA-F]+);'),
+      (m) => String.fromCharCode(
+        int.tryParse(m.group(1) ?? '', radix: 16) ?? 32,
+      ),
+    );
+    return out;
+  }
+
+  static String _sanitizeSheetTabName(String name) {
+    final cleaned = name
+        .replaceAll(RegExp(r'[:\\/?*\[\]]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (cleaned.isEmpty) return 'Sheet1';
+    return cleaned.length > 31 ? cleaned.substring(0, 31).trim() : cleaned;
   }
 
   static int detectHeaderRowIndex(List<List<String>> rows) {

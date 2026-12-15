@@ -1120,6 +1120,145 @@ void main() {
     ws = container.read(workspaceProvider);
     expect(ws.activeSession?.title, 'Shop_Sales');
     expect(ws.sessions.map((s) => s.title), containsAll(['வரவு_செலவு', 'Shop_Sales']));
+
+    // .xlsm workbook uploads cleanly without unsupported-extension error
+    expect(ExcelService.cleanDisplayTitle('Macro_Book.xlsm'), 'Macro_Book');
+    final xlsmPath = await excelSvc.persistUploadedWorkbook(
+      bytes: bytes1,
+      originalFileName: 'Macro_Book.xlsm',
+      overrideDirectory: tempDir,
+    );
+    expect(File(xlsmPath).existsSync(), isTrue);
+  });
+
+  test('AiVisionOcrService.runTextCopilotPrompt calls Managed AI Proxy /v1/text-prompt cleanly', () async {
+    final prevHttp = HttpOverrides.current;
+    HttpOverrides.global = _DirectHttpOverrides();
+    addTearDown(() => HttpOverrides.global = prevHttp);
+
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+
+    String? requestedPath;
+    server.listen((req) async {
+      requestedPath = req.uri.path;
+      await utf8.decoder.bind(req).join();
+      req.response
+        ..statusCode = HttpStatus.ok
+        ..headers.contentType = ContentType.json
+        ..write('{"action":"sort","column":1}');
+      await req.response.close();
+    });
+
+    final aiSvc = AiVisionOcrService(
+      AuthSecurityService(),
+      managedProxyUriOverride: Uri.parse('http://127.0.0.1:${server.port}'),
+    );
+    final result = await aiSvc.runTextCopilotPrompt(prompt: 'Sort by Amount');
+    expect(requestedPath, '/v1/text-prompt');
+    expect(result, '{"action":"sort","column":1}');
+  });
+
+  test('Portal HTML .xlsx & SpreadsheetML .xls exports convert cleanly and batch multi-sheet upload keeps every sheet switchable', () async {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    final tempDir = await Directory.systemTemp.createTemp('sms_multi_upload_');
+    addTearDown(() => tempDir.delete(recursive: true));
+
+    final db = LocalDatabase(customPath: p.join(tempDir.path, 'multi.db'));
+    final storage = SqliteStorageRepository(db);
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tempDir);
+
+    // 1. Portal HTML <table> exported with .xlsx extension
+    final htmlBytes = Uint8List.fromList(utf8.encode(
+      '<html><body><table>'
+      '<tr><th>Student</th><th>Marks</th></tr>'
+      '<tr><td>Anitha</td><td>96</td></tr>'
+      '<tr><td>Karthik</td><td>91</td></tr>'
+      '</table></body></html>',
+    ));
+    final htmlPath = await excelSvc.persistUploadedWorkbook(
+      bytes: htmlBytes,
+      originalFileName: 'Portal_Marks.xlsx',
+      overrideDirectory: tempDir,
+    );
+    final htmlPreview = await excelSvc.inspectWorkbook(htmlPath);
+    expect(htmlPreview.headers, ['Student', 'Marks']);
+    expect(htmlPreview.sampleRows, [
+      ['Anitha', '96'],
+      ['Karthik', '91'],
+    ]);
+
+    // 2. SpreadsheetML XML saved as .xls
+    final xmlBytes = Uint8List.fromList(utf8.encode(
+      '<?xml version="1.0"?>'
+      '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet">'
+      '<Worksheet ss:Name="Ledger">'
+      '<Table>'
+      '<Row><Cell><Data ss:Type="String">Item</Data></Cell>'
+      '<Cell><Data ss:Type="String">Amount</Data></Cell></Row>'
+      '<Row><Cell><Data ss:Type="String">Tea</Data></Cell>'
+      '<Cell><Data ss:Type="Number">45</Data></Cell></Row>'
+      '</Table></Worksheet></Workbook>',
+    ));
+    final xmlPath = await excelSvc.persistUploadedWorkbook(
+      bytes: xmlBytes,
+      originalFileName: 'Tally_Ledger.xls',
+      overrideDirectory: tempDir,
+    );
+    final xmlPreview = await excelSvc.inspectWorkbook(xmlPath);
+    expect(xmlPreview.activeSheet, 'Ledger');
+    expect(xmlPreview.headers, ['Item', 'Amount']);
+    expect(xmlPreview.sampleRows, [
+      ['Tea', '45'],
+    ]);
+
+    // 3. Batch upload preserves EVERY valid sheet (including Unicode) & isolates corrupt files
+    final book1 = Excel.createExcel();
+    book1['Sheet1'].appendRow([TextCellValue('Code'), TextCellValue('Qty')]);
+    book1['Sheet1'].appendRow([TextCellValue('A1'), TextCellValue('12')]);
+    final book1Bytes = Uint8List.fromList(book1.save()!);
+
+    final csv2Bytes = Uint8List.fromList(utf8.encode('Item,Total\nPen,150\nBook,320\n'));
+    final badBytes = Uint8List.fromList([0xD0, 0xCF, 0x11, 0xE0, 0x00, 0x01]);
+
+    final container = ProviderContainer(
+      overrides: [
+        localDatabaseProvider.overrideWithValue(db),
+        excelServiceProvider.overrideWithValue(excelSvc),
+        storageRepositoryProvider.overrideWithValue(storage),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await db.close();
+    });
+
+    final notifier = container.read(workspaceProvider.notifier);
+    await notifier.loadAll(skipGoogleSilentAuth: true);
+
+    final batchRes = await notifier.uploadMultipleWorkbooksFromFiles([
+      BatchUploadItemInput(bytes: book1Bytes, originalFileName: 'கணக்கு_1.xlsx'),
+      BatchUploadItemInput(bytes: badBytes, originalFileName: 'Protected_Old.xls'),
+      BatchUploadItemInput(bytes: csv2Bytes, originalFileName: 'Shop_Sales_Feb.csv'),
+    ]);
+
+    expect(batchRes.imported.length, 2);
+    expect(batchRes.failed.keys, ['Protected_Old.xls']);
+
+    final ws = container.read(workspaceProvider);
+    expect(
+      ws.sessions.map((s) => s.title),
+      containsAll(['கணக்கு_1', 'Shop_Sales_Feb']),
+    );
+    expect(ws.activeSession?.title, 'Shop_Sales_Feb');
+
+    // Switch back to the first uploaded Unicode sheet in 1 tap
+    final firstSession = ws.sessions.firstWhere((s) => s.title == 'கணக்கு_1');
+    await notifier.selectSession(firstSession);
+    final switched = container.read(workspaceProvider);
+    expect(switched.activeSession?.title, 'கணக்கு_1');
+    expect(switched.excelPreview?.sampleRows.first, ['A1', '12']);
   });
 }
 

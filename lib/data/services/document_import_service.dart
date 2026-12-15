@@ -557,8 +557,9 @@ class DocumentImportService {
     final lines = <String>[];
 
     final streamPattern = RegExp(
-      r'<<(.*?)>>\s*stream\r?\n([\s\S]*?)endstream',
+      r'<<([\s\S]*?)>>\s*stream\r?\n([\s\S]*?)endstream',
       multiLine: true,
+      dotAll: true,
     );
 
     for (final match in streamPattern.allMatches(rawLatin)) {
@@ -597,7 +598,13 @@ class DocumentImportService {
     }
 
     return lines
-        .map((l) => l.replaceAll(RegExp(r'\s+'), ' ').trim())
+        .map(
+          (l) => l
+              .split('\t')
+              .map((cell) => cell.replaceAll(RegExp(r'\s+'), ' ').trim())
+              .where((c) => c.isNotEmpty)
+              .join('\t'),
+        )
         .where((l) => l.isNotEmpty && _looksReadablePdfLine(l))
         .toList();
   }
@@ -1251,6 +1258,7 @@ class DocumentImportService {
     final opRegex = RegExp(
       r'\(((?:\\.|[^\\()])*)\)\s*(?:Tj|' "'" r'|")|'
       r'\[((?:[^\[\]]|\((?:\\.|[^\\()])*\))*)\]\s*TJ|'
+      r'(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+Tm\b|'
       r'(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(?:Td|TD)\b|'
       r'\b(T\*)\b',
     );
@@ -1258,6 +1266,8 @@ class DocumentImportService {
     for (final block in btEt.allMatches(content)) {
       final body = block.group(1) ?? '';
       final currentLine = StringBuffer();
+      double? lastTmY;
+      double? lastTmX;
 
       void flushLine() {
         final text = currentLine.toString().trim();
@@ -1281,15 +1291,27 @@ class DocumentImportService {
               }
             }
           }
-        } else if (op.group(4) != null) {
-          final dy = double.tryParse(op.group(4)!) ?? 0;
-          final dx = double.tryParse(op.group(3) ?? '0') ?? 0;
+        } else if (op.group(8) != null) {
+          final tmX = double.tryParse(op.group(7) ?? '0') ?? 0;
+          final tmY = double.tryParse(op.group(8)!) ?? 0;
+          if (lastTmY != null && (tmY - lastTmY).abs() > 2.0) {
+            flushLine();
+          } else if (lastTmX != null &&
+              (tmX - lastTmX).abs() > 14.0 &&
+              currentLine.isNotEmpty) {
+            currentLine.write('\t');
+          }
+          lastTmX = tmX;
+          lastTmY = tmY;
+        } else if (op.group(10) != null) {
+          final dy = double.tryParse(op.group(10)!) ?? 0;
+          final dx = double.tryParse(op.group(9) ?? '0') ?? 0;
           if (dy.abs() > 2.0) {
             flushLine();
           } else if (dx.abs() > 8.0 && currentLine.isNotEmpty) {
-            currentLine.write('  ');
+            currentLine.write('\t');
           }
-        } else if (op.group(5) != null) {
+        } else if (op.group(11) != null) {
           flushLine();
         }
       }

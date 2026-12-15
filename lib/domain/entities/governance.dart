@@ -106,39 +106,53 @@ class SheetAccessPolicy {
     required this.updatedAt,
   });
 
-  bool isOwner(User? user) {
-    if (user == null) return false;
-    final userEmail = user.email.trim().toLowerCase();
+  bool isOwner(User? user, {String? activeGoogleEmail}) {
     final ownEmail = ownerEmail.trim().toLowerCase();
+    final gEmail = (activeGoogleEmail ?? '').trim().toLowerCase();
+    if (gEmail.isNotEmpty && ownEmail.isNotEmpty && gEmail == ownEmail) {
+      return true;
+    }
+    if (user == null) {
+      return ownerId == 'USR-LOCAL-01';
+    }
+    if (ownerId == 'USR-LOCAL-01' && user.role == Role.owner) {
+      return true;
+    }
+    final userEmail = user.email.trim().toLowerCase();
     return user.id == ownerId || (ownEmail.isNotEmpty && userEmail == ownEmail);
   }
 
-  bool canEdit(User? user) {
+  bool canEdit(User? user, {String? activeGoogleEmail}) {
     switch (accessMode) {
       case SheetAccessMode.edit:
         return true;
       case SheetAccessMode.viewOnly:
         return false;
       case SheetAccessMode.restricted:
-        if (user == null) return false;
-        if (isOwner(user)) return true;
-        final email = user.email.trim().toLowerCase();
+        if (isOwner(user, activeGoogleEmail: activeGoogleEmail)) return true;
+        final candidates = <String>[
+          if (user != null && user.email.trim().isNotEmpty)
+            user.email.trim().toLowerCase(),
+          if (activeGoogleEmail != null && activeGoogleEmail.trim().isNotEmpty)
+            activeGoogleEmail.trim().toLowerCase(),
+        ];
+        if (candidates.isEmpty) return false;
         return allowedEditorEmails.any(
-          (e) => e.trim().toLowerCase() == email,
+          (e) => candidates.contains(e.trim().toLowerCase()),
         );
     }
   }
 
-  bool canManagePolicy(User? user) {
-    if (user == null) return false;
-    return isOwner(user);
+  bool canManagePolicy(User? user, {String? activeGoogleEmail}) {
+    return isOwner(user, activeGoogleEmail: activeGoogleEmail);
   }
 
-  String editDeniedReason(User? user) {
+  String editDeniedReason(User? user, {String? activeGoogleEmail}) {
     if (accessMode == SheetAccessMode.viewOnly) {
       return 'Sheet is View Only (Owner: $ownerName). Switch to Edit Access to save changes.';
     }
-    if (accessMode == SheetAccessMode.restricted && !canEdit(user)) {
+    if (accessMode == SheetAccessMode.restricted &&
+        !canEdit(user, activeGoogleEmail: activeGoogleEmail)) {
       return 'Restricted sheet owned by $ownerName ($ownerEmail). Only the Owner or approved editors can edit.';
     }
     return '';

@@ -594,6 +594,11 @@ class AuthNotifier extends Notifier<AuthState> {
 
   Future<void> logout() async {
     await ref.read(authSecurityServiceProvider).logout();
+    try {
+      await ref.read(googleAuthServiceProvider).signOut();
+    } catch (_) {}
+    await ref.read(googleSheetsServiceProvider).disconnect();
+    ref.read(workspaceProvider.notifier).resetForLogout();
     state = AuthState(biometricLockEnabled: state.biometricLockEnabled);
   }
 }
@@ -620,6 +625,7 @@ final navIndexProvider = NotifierProvider<NavIndexNotifier, int>(
 class ScanWorkspaceState {
   final bool isLoading;
   final List<ScanSession> sessions;
+  final List<ScanSession> trashedSessions;
   final ScanSession? activeSession;
   final List<ScanResult> activeSessionResults;
   final List<AreaTemplate> areaTemplates;
@@ -633,10 +639,12 @@ class ScanWorkspaceState {
   final GoogleAccountSession? googleAccount;
   final SheetAccessPolicy? activeSheetPolicy;
   final String? statusBanner;
+  final String? incomingSharedFilePath;
 
   const ScanWorkspaceState({
     this.isLoading = true,
     this.sessions = const [],
+    this.trashedSessions = const [],
     this.activeSession,
     this.activeSessionResults = const [],
     this.areaTemplates = const [],
@@ -655,14 +663,29 @@ class ScanWorkspaceState {
     this.googleAccount,
     this.activeSheetPolicy,
     this.statusBanner,
+    this.incomingSharedFilePath,
   });
 
-  bool canEditFor(User? user) => activeSheetPolicy?.canEdit(user) ?? true;
+  bool canEditFor(User? user) =>
+      activeSheetPolicy?.canEdit(
+        user,
+        activeGoogleEmail: googleAccount?.email,
+      ) ??
+      true;
+
+  bool canManagePolicyFor(User? user) =>
+      activeSheetPolicy?.canManagePolicy(
+        user,
+        activeGoogleEmail: googleAccount?.email,
+      ) ??
+      true;
 
   ScanWorkspaceState copyWith({
     bool? isLoading,
     List<ScanSession>? sessions,
+    List<ScanSession>? trashedSessions,
     ScanSession? activeSession,
+    bool clearActiveSession = false,
     List<ScanResult>? activeSessionResults,
     List<AreaTemplate>? areaTemplates,
     List<TableTemplate>? tableTemplates,
@@ -671,6 +694,7 @@ class ScanWorkspaceState {
     NormalizedRect? selectedArea,
     DetectedTableGrid? activeTableGrid,
     ExcelWorkbookPreview? excelPreview,
+    bool clearExcelPreview = false,
     GoogleExcelAccountConfig? googleExcelConfig,
     bool clearGoogleExcelConfig = false,
     GoogleAccountSession? googleAccount,
@@ -678,11 +702,15 @@ class ScanWorkspaceState {
     SheetAccessPolicy? activeSheetPolicy,
     String? statusBanner,
     bool clearStatusBanner = false,
+    String? incomingSharedFilePath,
+    bool clearIncomingSharedFilePath = false,
   }) {
     return ScanWorkspaceState(
       isLoading: isLoading ?? this.isLoading,
       sessions: sessions ?? this.sessions,
-      activeSession: activeSession ?? this.activeSession,
+      trashedSessions: trashedSessions ?? this.trashedSessions,
+      activeSession:
+          clearActiveSession ? null : (activeSession ?? this.activeSession),
       activeSessionResults: activeSessionResults ?? this.activeSessionResults,
       areaTemplates: areaTemplates ?? this.areaTemplates,
       tableTemplates: tableTemplates ?? this.tableTemplates,
@@ -690,7 +718,8 @@ class ScanWorkspaceState {
       pendingSyncCount: pendingSyncCount ?? this.pendingSyncCount,
       selectedArea: selectedArea ?? this.selectedArea,
       activeTableGrid: activeTableGrid ?? this.activeTableGrid,
-      excelPreview: excelPreview ?? this.excelPreview,
+      excelPreview:
+          clearExcelPreview ? null : (excelPreview ?? this.excelPreview),
       googleExcelConfig: clearGoogleExcelConfig
           ? null
           : (googleExcelConfig ?? this.googleExcelConfig),
@@ -699,6 +728,9 @@ class ScanWorkspaceState {
       activeSheetPolicy: activeSheetPolicy ?? this.activeSheetPolicy,
       statusBanner:
           clearStatusBanner ? null : (statusBanner ?? this.statusBanner),
+      incomingSharedFilePath: clearIncomingSharedFilePath
+          ? null
+          : (incomingSharedFilePath ?? this.incomingSharedFilePath),
     );
   }
 }
@@ -730,6 +762,47 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     } catch (_) {}
   }
 
+  void resetForLogout() {
+    state = ScanWorkspaceState(
+      isLoading: false,
+      activeTableGrid: TableDetectorService.defaultSampleGrid(),
+    );
+  }
+
+  void setIncomingSharedFilePath(String? path) {
+    if (path == null || path.trim().isEmpty) return;
+    state = state.copyWith(incomingSharedFilePath: path.trim());
+  }
+
+  String? consumeIncomingSharedFilePath() {
+    final p = state.incomingSharedFilePath;
+    if (p != null) {
+      state = state.copyWith(clearIncomingSharedFilePath: true);
+    }
+    return p;
+  }
+
+  Future<void> _cleanupSessionFilesOnDisk(
+    ScanSession session,
+    ExcelService excelSvc,
+    LocalStorageRepository storage,
+  ) async {
+    try {
+      final results = await storage.getResultsForSession(session.id);
+      for (final r in results) {
+        if (r.croppedImagePath.trim().isNotEmpty) {
+          final f = File(r.croppedImagePath);
+          if (await f.exists()) {
+            await f.delete();
+          }
+        }
+      }
+    } catch (_) {}
+    try {
+      await excelSvc.deleteWorkbookFileIfManaged(session.excelFilePath);
+    } catch (_) {}
+  }
+
   Future<void> loadAll({
     bool skipGoogleSilentAuth = false,
     bool refreshExcelPreview = true,
@@ -739,33 +812,55 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     }
     final storage = ref.read(storageRepositoryProvider);
     await storage.initialize();
+    final excelSvc = ref.read(excelServiceProvider);
+    await _ensureFormattingLoaded(excelSvc);
+
+    // Purge trashed sheets older than 7 days and reclaim disk storage.
+    try {
+      final expired = await storage.purgeExpiredTrash();
+      for (final s in expired) {
+        await excelSvc.deleteWorkbookFileIfManaged(s.excelFilePath);
+      }
+    } catch (_) {}
+
+    final currentUser = ref.read(authProvider).user;
+    if (currentUser != null) {
+      await storage.ensureStarterSessionForOwner(
+        ownerId: currentUser.id,
+        ownerName: currentUser.name,
+      );
+    }
 
     final listFutures = await Future.wait<dynamic>([
-      storage.getSessions(),
+      currentUser != null
+          ? storage.getSessionsForOwner(currentUser.id)
+          : storage.getSessions(),
+      currentUser != null
+          ? storage.getTrashedSessionsForOwner(currentUser.id)
+          : Future.value(const <ScanSession>[]),
       storage.getAreaTemplates(),
       storage.getTableTemplates(),
       storage.getAuditEntries(),
       storage.getPendingSyncItems(),
     ]);
     final sessions = listFutures[0] as List<ScanSession>;
-    final areaTemplates = listFutures[1] as List<AreaTemplate>;
-    final tableTemplates = listFutures[2] as List<TableTemplate>;
-    final audits = listFutures[3] as List<AuditEntry>;
-    final pendingSync = listFutures[4] as List<SyncQueueItem>;
+    final trashedSessions = listFutures[1] as List<ScanSession>;
+    final areaTemplates = listFutures[2] as List<AreaTemplate>;
+    final tableTemplates = listFutures[3] as List<TableTemplate>;
+    final audits = listFutures[4] as List<AuditEntry>;
+    final pendingSync = listFutures[5] as List<SyncQueueItem>;
 
     final previousActiveId = state.activeSession?.id;
-    var active = (previousActiveId != null && sessions.isNotEmpty)
-        ? sessions.firstWhere(
-            (s) => s.id == previousActiveId,
-            orElse: () => sessions.first,
-          )
-        : (sessions.isNotEmpty ? sessions.first : state.activeSession);
-    final excelSvc = ref.read(excelServiceProvider);
-    await _ensureFormattingLoaded(excelSvc);
+    var active = (previousActiveId != null &&
+            sessions.any((s) => s.id == previousActiveId))
+        ? sessions.firstWhere((s) => s.id == previousActiveId)
+        : (sessions.isNotEmpty ? sessions.first : null);
 
     String starterExcelPath;
     try {
-      starterExcelPath = await excelSvc.createStarterWorkbook();
+      starterExcelPath = await excelSvc.createStarterWorkbook(
+        userFolderId: currentUser?.id,
+      );
       if (active != null &&
           !active.excelFilePath.contains('/') &&
           !active.excelFilePath.contains('\\')) {
@@ -834,7 +929,9 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     state = state.copyWith(
       isLoading: false,
       sessions: sessions,
+      trashedSessions: trashedSessions,
       activeSession: active,
+      clearActiveSession: active == null,
       activeSessionResults: results,
       areaTemplates: areaTemplates,
       tableTemplates: tableTemplates,
@@ -869,25 +966,41 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
 
   Future<void> selectSession(ScanSession session) async {
     final storage = ref.read(storageRepositoryProvider);
-    final results = await storage.getResultsForSession(session.id);
+    final excelSvc = ref.read(excelServiceProvider);
+    var resolvedSession = session;
+    if (!session.excelFilePath.contains('/') &&
+        !session.excelFilePath.contains('\\')) {
+      try {
+        final starterPath = await excelSvc.createStarterWorkbook();
+        resolvedSession = session.copyWith(excelFilePath: starterPath);
+        await storage.saveSession(resolvedSession);
+      } catch (_) {}
+    }
+
+    final results = await storage.getResultsForSession(resolvedSession.id);
     ExcelWorkbookPreview? preview = state.excelPreview;
     try {
-      preview = await ref.read(excelServiceProvider).inspectWorkbook(
-            session.excelFilePath,
-            preferredSheet: session.sheetName,
-          );
-    } catch (_) {}
+      preview = await excelSvc.inspectWorkbook(
+        resolvedSession.excelFilePath,
+        preferredSheet: resolvedSession.sheetName,
+      );
+    } catch (_) {
+      if (preview?.filePath != resolvedSession.excelFilePath) {
+        preview = null;
+      }
+    }
 
     final policy = await _resolvePolicyFor(
-      excelFilePath: session.excelFilePath,
-      sheetLabel: preview?.fileName ?? session.excelFilePath,
+      excelFilePath: resolvedSession.excelFilePath,
+      sheetLabel: preview?.fileName ?? resolvedSession.excelFilePath,
       googleCfg: state.googleExcelConfig,
     );
 
     state = state.copyWith(
-      activeSession: session,
+      activeSession: resolvedSession,
       activeSessionResults: results,
       excelPreview: preview,
+      clearExcelPreview: preview == null,
       activeSheetPolicy: policy,
     );
   }
@@ -1033,6 +1146,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
           sheetName: sheetName,
           headers: headers,
           initialRows: initialRows,
+          userFolderId: ref.read(authProvider).user?.id,
         );
     final preview = await loadWorkbookFromPath(path, preferredSheet: sheetName);
     await createOrActivateSession(
@@ -1119,6 +1233,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       sourcePath: sourcePath,
       bytes: bytes,
       originalFileName: originalFileName,
+      userFolderId: ref.read(authProvider).user?.id,
     );
     await disconnectGoogleSheet();
     final preview = await loadWorkbookFromPath(persistedPath);
@@ -1126,38 +1241,168 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       final rawTitle = ExcelService.cleanDisplayTitle(originalFileName);
       final displayTitle =
           rawTitle.isNotEmpty ? rawTitle : ExcelService.cleanDisplayTitle(preview.fileName);
-      final current = state.activeSession;
-      final isUntouchedStarter = current != null &&
-          current.title == 'Quick Scan Sheet' &&
-          current.scannedCount == 0 &&
-          current.excelFilePath.endsWith('Quick_Scan_Sheet.xlsx');
-
-      if (isUntouchedStarter) {
-        final updated = current.copyWith(
-          title: displayTitle,
-          excelFilePath: persistedPath,
-          sheetName: preview.activeSheet,
-          targetColumn:
-              preview.suggestedTargetColumnLetter ?? current.targetColumn,
-          keyColumnLetter: preview.keyColumnLetter,
-          updatedAt: DateTime.now(),
-        );
-        await ref.read(storageRepositoryProvider).saveSession(updated);
-        state = state.copyWith(activeSession: updated);
-        await loadAll(skipGoogleSilentAuth: true, refreshExcelPreview: false);
-      } else {
-        await createOrActivateSession(
-          title: displayTitle,
-          excelFilePath: persistedPath,
-          sheetName: preview.activeSheet,
-          targetColumn: preview.suggestedTargetColumnLetter ?? 'C',
-          keyColumnLetter: preview.keyColumnLetter,
-          valueType: ColumnValueType.text,
-          mode: current?.mode ?? ScanMode.table,
-        );
-      }
+      await _savePreviewAsSession(
+        preview: preview,
+        displayTitle: displayTitle,
+        activate: true,
+        reloadAfter: true,
+      );
     }
     return preview;
+  }
+
+  Future<ScanSession> _savePreviewAsSession({
+    required ExcelWorkbookPreview preview,
+    required String displayTitle,
+    required bool activate,
+    required bool reloadAfter,
+  }) async {
+    final current = state.activeSession;
+    final storage = ref.read(storageRepositoryProvider);
+    final user = ref.read(authProvider).user;
+    final isUntouchedStarter = current != null &&
+        current.title == 'Quick Scan Sheet' &&
+        current.scannedCount == 0 &&
+        current.excelFilePath.endsWith('Quick_Scan_Sheet.xlsx');
+
+    final ScanSession savedSession;
+    if (isUntouchedStarter) {
+      savedSession = current.copyWith(
+        title: displayTitle,
+        excelFilePath: preview.filePath,
+        sheetName: preview.activeSheet,
+        targetColumn: preview.suggestedTargetColumnLetter ?? current.targetColumn,
+        keyColumnLetter: preview.keyColumnLetter,
+        updatedAt: DateTime.now(),
+      );
+      await storage.saveSession(savedSession);
+      // Always mark the starter slot claimed so subsequent batch items
+      // create distinct sessions instead of overwriting the first upload.
+      state = state.copyWith(activeSession: savedSession);
+      if (activate) {
+        await selectSession(savedSession);
+      }
+      if (reloadAfter) {
+        await loadAll(skipGoogleSilentAuth: true, refreshExcelPreview: false);
+      }
+    } else {
+      final now = DateTime.now();
+      savedSession = ScanSession(
+        id: 'SES-${_uuid.v4().substring(0, 8).toUpperCase()}',
+        title: displayTitle.trim().isEmpty ? 'Quick Scan Sheet' : displayTitle.trim(),
+        excelFilePath: preview.filePath,
+        sheetName: preview.activeSheet,
+        targetColumn: preview.suggestedTargetColumnLetter ?? 'C',
+        keyColumnLetter: preview.keyColumnLetter,
+        valueType: ColumnValueType.text,
+        mode: current?.mode ?? ScanMode.table,
+        scannedCount: 0,
+        ownerId: user?.id ?? 'USR-LOCAL-01',
+        ownerName: user?.name ?? 'User',
+        isSynced: false,
+        createdAt: now,
+        updatedAt: now,
+      );
+      await storage.saveSession(savedSession);
+      if (activate) {
+        state = state.copyWith(activeSession: savedSession);
+        await selectSession(savedSession);
+      }
+      if (reloadAfter) {
+        await loadAll(skipGoogleSilentAuth: true, refreshExcelPreview: false);
+      }
+    }
+    return savedSession;
+  }
+
+  /// Persists and registers a converted table (e.g. from PDF/DOCX/image/HTML)
+  /// as a standalone `.xlsx` file + [ScanSession].
+  Future<BatchWorkbookUploadItem> importConvertedTableAsSession({
+    required String title,
+    required List<String> headers,
+    required List<List<String>> rows,
+    String sheetName = 'Sheet1',
+    bool activate = true,
+    bool reloadAfter = true,
+  }) async {
+    final excelSvc = ref.read(excelServiceProvider);
+    await _ensureFormattingLoaded(excelSvc);
+    final persistedPath = await excelSvc.createNewWorkbook(
+      title: title,
+      sheetName: sheetName,
+      headers: headers,
+      initialRows: rows,
+      userFolderId: ref.read(authProvider).user?.id,
+    );
+    final preview = await loadWorkbookFromPath(
+      persistedPath,
+      preferredSheet: sheetName,
+    );
+    final cleanTitle = ExcelService.cleanDisplayTitle(title);
+    final session = await _savePreviewAsSession(
+      preview: preview,
+      displayTitle: cleanTitle.isEmpty ? 'Imported_Sheet' : cleanTitle,
+      activate: activate,
+      reloadAfter: reloadAfter,
+    );
+    return BatchWorkbookUploadItem(session: session, preview: preview);
+  }
+
+  /// Imports multiple selected spreadsheet files at once, saving a distinct
+  /// [ScanSession] for every valid workbook so the user can switch or merge
+  /// across all uploaded sheets immediately.
+  Future<BatchWorkbookUploadResult> uploadMultipleWorkbooksFromFiles(
+    List<BatchUploadItemInput> files, {
+    bool activateLast = true,
+    void Function(int index, int total, String fileName)? onProgress,
+  }) async {
+    final excelSvc = ref.read(excelServiceProvider);
+    await _ensureFormattingLoaded(excelSvc);
+    final userFolderId = ref.read(authProvider).user?.id;
+    final imported = <BatchWorkbookUploadItem>[];
+    final failed = <String, String>{};
+
+    if (files.isNotEmpty) {
+      await disconnectGoogleSheet();
+    }
+
+    for (var i = 0; i < files.length; i++) {
+      final item = files[i];
+      onProgress?.call(i, files.length, item.originalFileName);
+      try {
+        final persistedPath = await excelSvc.persistUploadedWorkbook(
+          sourcePath: item.sourcePath,
+          bytes: item.bytes,
+          originalFileName: item.originalFileName,
+          userFolderId: userFolderId,
+        );
+        final preview = await excelSvc.inspectWorkbook(persistedPath);
+        final rawTitle = ExcelService.cleanDisplayTitle(item.originalFileName);
+        final displayTitle = rawTitle.isNotEmpty
+            ? rawTitle
+            : ExcelService.cleanDisplayTitle(preview.fileName);
+        final session = await _savePreviewAsSession(
+          preview: preview,
+          displayTitle: displayTitle,
+          activate: false,
+          reloadAfter: false,
+        );
+        imported.add(BatchWorkbookUploadItem(session: session, preview: preview));
+      } on FormatException catch (e) {
+        failed[item.originalFileName] = e.message;
+      } catch (e) {
+        failed[item.originalFileName] = '$e';
+      }
+    }
+
+    if (imported.isNotEmpty) {
+      if (activateLast) {
+        await selectSession(imported.last.session);
+      }
+      await loadAll(skipGoogleSilentAuth: true, refreshExcelPreview: false);
+    }
+
+    return BatchWorkbookUploadResult(imported: imported, failed: failed);
   }
 
   Future<GoogleSheetConnectOutcome> connectGoogleSheet({
@@ -1227,18 +1472,32 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     return outcome;
   }
 
+  void _assertCanEditActiveSheet() {
+    final user = ref.read(authProvider).user;
+    final gEmail = state.googleAccount?.email;
+    final policy = state.activeSheetPolicy;
+    if (policy != null && !policy.canEdit(user, activeGoogleEmail: gEmail)) {
+      throw StateError(
+        policy.editDeniedReason(user, activeGoogleEmail: gEmail),
+      );
+    }
+  }
+
   Future<void> updateActiveSheetAccessMode({
     required SheetAccessMode mode,
     List<String>? allowedEditorEmails,
+    bool syncRemotePermissions = true,
   }) async {
     final currentPolicy = state.activeSheetPolicy;
     if (currentPolicy == null) return;
     final user = ref.read(authProvider).user;
+    final gEmail = state.googleAccount?.email;
     final updated = await ref.read(sheetAccessServiceProvider).updateAccessMode(
           current: currentPolicy,
           newMode: mode,
           actor: user,
           allowedEditorEmails: allowedEditorEmails,
+          activeGoogleEmail: gEmail,
         );
     await ref.read(storageRepositoryProvider).addAuditEntry(
           AuditEntry(
@@ -1255,7 +1514,106 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
           ),
         );
     state = state.copyWith(activeSheetPolicy: updated);
+
+    if (syncRemotePermissions) {
+      final activePath =
+          state.excelPreview?.filePath ?? state.activeSession?.excelFilePath;
+      final googleCfg = state.googleExcelConfig;
+      if (googleCfg != null &&
+          activePath != null &&
+          googleCfg.localMirrorPath == activePath) {
+        try {
+          final authSvc = ref.read(googleAuthServiceProvider);
+          final token =
+              state.googleAccount?.accessToken ?? await authSvc.getValidAccessToken();
+          if (token != null && token.isNotEmpty) {
+            final res = await ref
+                .read(googleSheetsServiceProvider)
+                .updateDriveSharePermission(
+                  fileId: googleCfg.spreadsheetId,
+                  mode: updated.accessMode,
+                  accessToken: token,
+                  allowedEditorEmails: updated.allowedEditorEmails,
+                  isDriveXlsxFile: googleCfg.isDriveXlsxFile,
+                  onRefreshToken: (expired) => authSvc.getValidAccessToken(
+                    forceRefreshAfter401: true,
+                    expiredToken: expired,
+                  ),
+                );
+            if (res.updatedRemote) {
+              final nextCfg = googleCfg.copyWith(sheetUrl: res.shareUrl);
+              await ref.read(googleSheetsServiceProvider).saveConfig(nextCfg);
+              state = state.copyWith(googleExcelConfig: nextCfg);
+            }
+          }
+        } catch (_) {}
+      }
+    }
     await loadAll();
+  }
+
+  /// Syncs Drive/Google Sheet sharing rules (`Edit Access`, `View Only`, or
+  /// `Restricted`) and returns the ready-to-share URL + status message.
+  Future<({String shareUrl, bool updatedRemote, String message})>
+      shareGoogleSheetWithAccess({
+    required SheetAccessMode mode,
+    List<String> allowedEditorEmails = const [],
+    bool convertIfLocal = false,
+  }) async {
+    if (state.activeSheetPolicy != null &&
+        state.canManagePolicyFor(ref.read(authProvider).user)) {
+      await updateActiveSheetAccessMode(
+        mode: mode,
+        allowedEditorEmails: allowedEditorEmails,
+        syncRemotePermissions: false,
+      );
+    }
+
+    var googleCfg = state.googleExcelConfig;
+    final activePath =
+        state.excelPreview?.filePath ?? state.activeSession?.excelFilePath;
+    final isLinked = googleCfg != null &&
+        activePath != null &&
+        googleCfg.localMirrorPath == activePath;
+
+    if (!isLinked) {
+      if (!convertIfLocal) {
+        throw const GoogleAuthException(
+          'This workbook is local only. Enable "Create & Share Google Sheet Link" to generate a cloud link.',
+        );
+      }
+      await syncActiveWorkbookToGoogleDrive(convertToGoogleSheet: true);
+      googleCfg = state.googleExcelConfig;
+    }
+
+    if (googleCfg == null) {
+      throw const GoogleAuthException('Google Sheet is not connected yet.');
+    }
+
+    final authSvc = ref.read(googleAuthServiceProvider);
+    final token =
+        state.googleAccount?.accessToken ?? await authSvc.getValidAccessToken();
+    final res = await ref
+        .read(googleSheetsServiceProvider)
+        .updateDriveSharePermission(
+          fileId: googleCfg.spreadsheetId,
+          mode: mode,
+          accessToken: token,
+          allowedEditorEmails: allowedEditorEmails,
+          isDriveXlsxFile: googleCfg.isDriveXlsxFile,
+          onRefreshToken: (expired) => authSvc.getValidAccessToken(
+            forceRefreshAfter401: true,
+            expiredToken: expired,
+          ),
+        );
+    final updatedCfg = googleCfg.copyWith(sheetUrl: res.shareUrl);
+    await ref.read(googleSheetsServiceProvider).saveConfig(updatedCfg);
+    state = state.copyWith(googleExcelConfig: updatedCfg);
+    return (
+      shareUrl: res.shareUrl,
+      updatedRemote: res.updatedRemote,
+      message: res.message,
+    );
   }
 
   Future<void> transferActiveSheetOwnership({
@@ -1266,6 +1624,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     final currentPolicy = state.activeSheetPolicy;
     if (currentPolicy == null) return;
     final user = ref.read(authProvider).user;
+    final gEmail = state.googleAccount?.email;
     final updated =
         await ref.read(sheetAccessServiceProvider).transferOwnership(
               current: currentPolicy,
@@ -1273,6 +1632,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
               newOwnerName: newOwnerName,
               newOwnerEmail: newOwnerEmail,
               newOwnerRole: newOwnerRole,
+              activeGoogleEmail: gEmail,
             );
     await ref.read(storageRepositoryProvider).addAuditEntry(
           AuditEntry(
@@ -1361,11 +1721,8 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     if (session == null) {
       throw StateError('No active sheet. Select or create an Excel sheet first.');
     }
+    _assertCanEditActiveSheet();
     final user = ref.read(authProvider).user;
-    final policy = state.activeSheetPolicy;
-    if (policy != null && !policy.canEdit(user)) {
-      throw StateError(policy.editDeniedReason(user));
-    }
 
     final targetSheet = overrideSheetName?.trim().isNotEmpty == true
         ? overrideSheetName!.trim()
@@ -1625,12 +1982,15 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
   }
 
   Future<void> deleteResultAndUndo(ScanResult result) async {
-    final user = ref.read(authProvider).user;
-    final policy = state.activeSheetPolicy;
-    if (policy != null && !policy.canEdit(user)) {
-      throw StateError(policy.editDeniedReason(user));
-    }
-    await ref.read(storageRepositoryProvider).deleteScanResult(result.id);
+    _assertCanEditActiveSheet();
+    final storage = ref.read(storageRepositoryProvider);
+    final excelSvc = ref.read(excelServiceProvider);
+    final session = state.sessions.cast<ScanSession?>().firstWhere(
+          (s) => s?.id == result.sessionId,
+          orElse: () => state.activeSession,
+        );
+
+    await storage.deleteScanResult(result.id);
     if (result.croppedImagePath.trim().isNotEmpty) {
       try {
         final proofFile = File(result.croppedImagePath);
@@ -1639,20 +1999,193 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
         }
       } catch (_) {}
     }
-    await ref.read(excelServiceProvider).undoLastWrite();
-    final session = state.activeSession;
-    if (session != null) {
-      final remaining = await ref
-          .read(storageRepositoryProvider)
-          .getResultsForSession(session.id);
-      await ref.read(storageRepositoryProvider).saveSession(
-            session.copyWith(
-              scannedCount: remaining.length,
-              updatedAt: DateTime.now(),
-            ),
+
+    // Clear the exact Excel cell written by this result (instead of blindly popping undo stack).
+    if (session != null && result.excelRowIndex != null) {
+      try {
+        if (await File(session.excelFilePath).exists()) {
+          await excelSvc.clearCellAt(
+            filePath: session.excelFilePath,
+            sheetName: session.sheetName,
+            rowIndex: result.excelRowIndex!,
+            colIndex: ExcelService.columnLetterToIndex(result.targetColumn),
           );
+        }
+      } catch (_) {}
     }
-    await loadAll();
+
+    if (session != null) {
+      final remaining = await storage.getResultsForSession(session.id);
+      await storage.saveSession(
+        session.copyWith(
+          scannedCount: remaining.length,
+          updatedAt: DateTime.now(),
+        ),
+      );
+    }
+    await loadAll(skipGoogleSilentAuth: true);
+  }
+
+  Future<void> updateScanResultEntry(
+    ScanResult result, {
+    required String newValue,
+    String? newRowKey,
+    String? newRowLabel,
+  }) async {
+    _assertCanEditActiveSheet();
+    final storage = ref.read(storageRepositoryProvider);
+    final excelSvc = ref.read(excelServiceProvider);
+    final user = ref.read(authProvider).user;
+    final cleanVal = newValue.trim();
+    final cleanKey = newRowKey?.trim();
+    final cleanLabel = newRowLabel?.trim();
+
+    final updated = result.copyWith(
+      confirmedValue: cleanVal,
+      rowKey: (cleanKey != null && cleanKey.isNotEmpty) ? cleanKey : result.rowKey,
+      rowLabel: cleanLabel ?? result.rowLabel,
+    );
+    await storage.saveScanResult(updated);
+
+    final session = state.sessions.cast<ScanSession?>().firstWhere(
+          (s) => s?.id == result.sessionId,
+          orElse: () => state.activeSession,
+        );
+    if (session != null &&
+        result.excelRowIndex != null &&
+        await File(session.excelFilePath).exists()) {
+      await excelSvc.updateCellDirect(
+        filePath: session.excelFilePath,
+        sheetName: session.sheetName,
+        rowIndex: result.excelRowIndex!,
+        colIndex: ExcelService.columnLetterToIndex(result.targetColumn),
+        value: cleanVal,
+        valueType: result.valueType,
+      );
+      if (cleanKey != null && cleanKey.isNotEmpty && cleanKey != result.rowKey) {
+        await excelSvc.updateCellDirect(
+          filePath: session.excelFilePath,
+          sheetName: session.sheetName,
+          rowIndex: result.excelRowIndex!,
+          colIndex: ExcelService.columnLetterToIndex(session.keyColumnLetter),
+          value: cleanKey,
+        );
+      }
+    }
+
+    await storage.addAuditEntry(
+      AuditEntry(
+        id: 'AUD-${_uuid.v4().substring(0, 8)}',
+        sessionId: result.sessionId,
+        recordKey: updated.rowKey,
+        fieldName: 'Col ${result.targetColumn}',
+        oldValue: result.confirmedValue,
+        newValue: cleanVal,
+        changedByUserId: user?.id ?? session?.ownerId ?? 'USR-LOCAL-01',
+        changedByUserName: user?.name ?? session?.ownerName ?? 'User',
+        reason: 'Edited scanned entry from history',
+        timestamp: DateTime.now(),
+      ),
+    );
+    await loadAll(skipGoogleSilentAuth: true);
+  }
+
+  Future<void> renameSession(ScanSession session, String newTitle) async {
+    final clean = newTitle.trim();
+    if (clean.isEmpty) return;
+    final updated = session.copyWith(
+      title: clean,
+      updatedAt: DateTime.now(),
+    );
+    await ref.read(storageRepositoryProvider).saveSession(updated);
+    await loadAll(skipGoogleSilentAuth: true);
+  }
+
+  Future<void> togglePinSession(ScanSession session) async {
+    final updated = session.copyWith(
+      isPinned: !session.isPinned,
+      updatedAt: DateTime.now(),
+    );
+    await ref.read(storageRepositoryProvider).saveSession(updated);
+    await loadAll(skipGoogleSilentAuth: true);
+  }
+
+  Future<void> updateSessionCategory(
+    ScanSession session,
+    String category,
+  ) async {
+    final updated = session.copyWith(
+      category: category.trim(),
+      updatedAt: DateTime.now(),
+    );
+    await ref.read(storageRepositoryProvider).saveSession(updated);
+    await loadAll(skipGoogleSilentAuth: true);
+  }
+
+  Future<ScanSession> duplicateSession(ScanSession session) async {
+    final user = ref.read(authProvider).user;
+    final excelSvc = ref.read(excelServiceProvider);
+    final storage = ref.read(storageRepositoryProvider);
+    final newTitle = '${session.title} Copy';
+    String newPath = session.excelFilePath;
+    if (await File(session.excelFilePath).exists()) {
+      newPath = await excelSvc.duplicateWorkbook(
+        sourcePath: session.excelFilePath,
+        newTitle: newTitle,
+        userFolderId: user?.id,
+      );
+    } else {
+      newPath = await excelSvc.createNewWorkbook(
+        title: newTitle,
+        sheetName: session.sheetName,
+        userFolderId: user?.id,
+      );
+    }
+    final now = DateTime.now();
+    final duplicated = ScanSession(
+      id: 'SES-${_uuid.v4().substring(0, 8).toUpperCase()}',
+      title: newTitle,
+      excelFilePath: newPath,
+      sheetName: session.sheetName,
+      targetColumn: session.targetColumn,
+      keyColumnLetter: session.keyColumnLetter,
+      valueType: session.valueType,
+      mode: session.mode,
+      scannedCount: 0,
+      ownerId: user?.id ?? session.ownerId,
+      ownerName: user?.name ?? session.ownerName,
+      category: session.category,
+      createdAt: now,
+      updatedAt: now,
+    );
+    await storage.saveSession(duplicated);
+    await loadAll(skipGoogleSilentAuth: true);
+    await selectSession(duplicated);
+    return duplicated;
+  }
+
+  Future<void> moveSessionToTrash(String sessionId) async {
+    await ref.read(storageRepositoryProvider).softDeleteSession(sessionId);
+    if (state.activeSession?.id == sessionId) {
+      state = state.copyWith(clearActiveSession: true, clearExcelPreview: true);
+    }
+    await loadAll(skipGoogleSilentAuth: true);
+  }
+
+  Future<void> restoreSessionFromTrash(String sessionId) async {
+    await ref.read(storageRepositoryProvider).restoreSession(sessionId);
+    await loadAll(skipGoogleSilentAuth: true);
+  }
+
+  Future<void> permanentlyDeleteSession(ScanSession session) async {
+    final storage = ref.read(storageRepositoryProvider);
+    final excelSvc = ref.read(excelServiceProvider);
+    await _cleanupSessionFilesOnDisk(session, excelSvc, storage);
+    await storage.deleteSession(session.id);
+    if (state.activeSession?.id == session.id) {
+      state = state.copyWith(clearActiveSession: true, clearExcelPreview: true);
+    }
+    await loadAll(skipGoogleSilentAuth: true);
   }
 
   Future<void> deleteAreaTemplate(String id) async {
@@ -1666,8 +2199,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
   }
 
   Future<void> deleteSession(String sessionId) async {
-    await ref.read(storageRepositoryProvider).deleteSession(sessionId);
-    await loadAll();
+    await moveSessionToTrash(sessionId);
   }
 
   void updateTableGrid(DetectedTableGrid grid) {
@@ -1683,11 +2215,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
   }) async {
     final session = state.activeSession;
     if (session == null) return 0;
-    final user = ref.read(authProvider).user;
-    final policy = state.activeSheetPolicy;
-    if (policy != null && !policy.canEdit(user)) {
-      throw StateError(policy.editDeniedReason(user));
-    }
+    _assertCanEditActiveSheet();
 
     final excelSvc = ref.read(excelServiceProvider);
     await _ensureFormattingLoaded(excelSvc);
@@ -2036,11 +2564,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     if (filePath == null || filePath.isEmpty) {
       throw StateError('No active Excel workbook open.');
     }
-    final user = ref.read(authProvider).user;
-    final policy = state.activeSheetPolicy;
-    if (policy != null && !policy.canEdit(user)) {
-      throw StateError(policy.editDeniedReason(user));
-    }
+    _assertCanEditActiveSheet();
 
     final targetSheet = sheetName ?? activePreview?.activeSheet ?? 'Sheet1';
     final updatedPreview = await ref.read(excelServiceProvider).updateCellDirect(
@@ -2099,11 +2623,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     if (filePath == null || filePath.isEmpty) {
       throw StateError('No active Excel workbook open.');
     }
-    final user = ref.read(authProvider).user;
-    final policy = state.activeSheetPolicy;
-    if (policy != null && !policy.canEdit(user)) {
-      throw StateError(policy.editDeniedReason(user));
-    }
+    _assertCanEditActiveSheet();
 
     final targetSheet = sheetName ?? activePreview?.activeSheet ?? 'Sheet1';
     final types = <String, ColumnValueType>{
@@ -2164,6 +2684,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       selectedColumnIndices: selectedColumnIndices,
       newTitle: newTitle,
       newSheetName: sourceSheetName,
+      userFolderId: ref.read(authProvider).user?.id,
     );
     final newPreview = await excelSvc.inspectWorkbook(
       newPath,
@@ -2386,11 +2907,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     if (preview == null) {
       throw StateError('No active Excel workbook open.');
     }
-    final user = ref.read(authProvider).user;
-    final policy = state.activeSheetPolicy;
-    if (policy != null && !policy.canEdit(user)) {
-      throw StateError(policy.editDeniedReason(user));
-    }
+    _assertCanEditActiveSheet();
     return preview;
   }
 
@@ -2727,3 +3244,38 @@ final workspaceProvider =
     NotifierProvider<WorkspaceNotifier, ScanWorkspaceState>(
   WorkspaceNotifier.new,
 );
+
+class BatchUploadItemInput {
+  final String? sourcePath;
+  final Uint8List? bytes;
+  final String originalFileName;
+
+  const BatchUploadItemInput({
+    this.sourcePath,
+    this.bytes,
+    required this.originalFileName,
+  });
+}
+
+class BatchWorkbookUploadItem {
+  final ScanSession session;
+  final ExcelWorkbookPreview preview;
+
+  const BatchWorkbookUploadItem({
+    required this.session,
+    required this.preview,
+  });
+}
+
+class BatchWorkbookUploadResult {
+  final List<BatchWorkbookUploadItem> imported;
+  final Map<String, String> failed;
+
+  const BatchWorkbookUploadResult({
+    required this.imported,
+    required this.failed,
+  });
+
+  ExcelWorkbookPreview? get lastPreview =>
+      imported.isEmpty ? null : imported.last.preview;
+}

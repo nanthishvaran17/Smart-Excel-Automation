@@ -1528,6 +1528,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
                                     activateOnCurrentSession: true,
                                     openEditorOnSuccess: false,
                                     allowDocumentConversion: false,
+                                    allowMultiple: false,
                                   );
                                   if (p != null && mounted) {
                                     setState(

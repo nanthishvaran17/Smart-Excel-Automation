@@ -471,6 +471,21 @@ Return ONLY valid JSON with this exact schema:
           final parts = content?['parts'] as List<dynamic>?;
           return (parts?.first as Map<String, dynamic>?)?['text'] as String?;
         }
+      } else if (proxy != null) {
+        final quota = await getQuotaStatus();
+        if (!quota.canUseManagedAi) return null;
+        final uri = proxy.replace(
+          path: '${proxy.path.replaceAll(RegExp(r'/+$'), '')}/v1/text-prompt',
+        );
+        final req = await client.postUrl(uri);
+        req.headers.contentType = ContentType.json;
+        req.write(jsonEncode({'prompt': prompt}));
+        final res = await req.close().timeout(const Duration(seconds: 25));
+        final body = await res.transform(utf8.decoder).join();
+        if (res.statusCode >= 200 && res.statusCode < 300 && body.trim().isNotEmpty) {
+          await _consumeManagedQuota();
+          return body;
+        }
       }
       return null;
     } catch (_) {

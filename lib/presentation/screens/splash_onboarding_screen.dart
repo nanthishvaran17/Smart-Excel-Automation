@@ -73,6 +73,19 @@ class _SplashOnboardingScreenState
   }
 
   Future<void> _finishOnboarding() async {
+    try {
+      final ok = await ref.read(authProvider.notifier).loginOffline(name: 'User');
+      if (!mounted) return;
+      if (ok) {
+        unawaited(
+          ref.read(workspaceProvider.notifier).loadAll().catchError((_) {}),
+        );
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (_) => const MainShell()),
+        );
+        return;
+      }
+    } catch (_) {}
     if (!mounted) return;
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(builder: (_) => const LoginScreen()),

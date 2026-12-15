@@ -11,6 +11,7 @@ import 'package:smart_mark_scan/data/services/auth_security_service.dart';
 import 'package:smart_mark_scan/data/services/excel_service.dart';
 import 'package:smart_mark_scan/data/services/google_auth_service.dart';
 import 'package:smart_mark_scan/data/services/google_sheets_service.dart';
+import 'package:smart_mark_scan/domain/entities/governance.dart';
 import 'package:smart_mark_scan/presentation/providers/app_providers.dart';
 import 'package:smart_mark_scan/presentation/widgets/google_drive_picker_sheet.dart';
 
@@ -506,5 +507,109 @@ void main() {
       value: '96',
     );
     expect(editedPreview.sampleRows.first, ['21CS101', 'Arun', '96']);
+  });
+
+  test('GoogleSheetsService.updateDriveSharePermission syncs View Only, Edit, and Restricted rules', () async {
+    final prevHttp = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = prevHttp);
+
+    final tempDir = await Directory.systemTemp.createTemp('sms_drive_perms_');
+    addTearDown(() => tempDir.delete(recursive: true));
+
+    final recorded = <Map<String, dynamic>>[];
+    final perms = <Map<String, dynamic>>[];
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+
+    server.listen((req) async {
+      final body = await utf8.decoder.bind(req).join();
+      recorded.add({
+        'method': req.method,
+        'path': req.uri.path,
+        'body': body.isEmpty ? null : jsonDecode(body),
+      });
+      if (req.method == 'GET' && req.uri.path.endsWith('/permissions')) {
+        req.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({'permissions': perms}));
+      } else if (req.method == 'POST' && req.uri.path.endsWith('/permissions')) {
+        final payload = jsonDecode(body) as Map<String, dynamic>;
+        final created = {
+          'id': 'perm-${perms.length + 1}',
+          ...payload,
+        };
+        perms.add(created);
+        req.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode(created));
+      } else if (req.method == 'PATCH') {
+        final permId = req.uri.path.split('/').last;
+        final payload = jsonDecode(body) as Map<String, dynamic>;
+        for (final p in perms) {
+          if (p['id'] == permId) {
+            p['role'] = payload['role'];
+          }
+        }
+        req.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({'id': permId, ...payload}));
+      } else if (req.method == 'DELETE') {
+        final permId = req.uri.path.split('/').last;
+        perms.removeWhere((p) => p['id'] == permId);
+        req.response.statusCode = 204;
+      } else {
+        req.response.statusCode = 404;
+      }
+      await req.response.close();
+    });
+
+    final sheetsSvc = GoogleSheetsService(
+      ExcelService(documentsDirectoryProvider: () async => tempDir),
+      AuthSecurityService(),
+      documentsDirectoryProvider: () async => tempDir,
+      driveExportBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+    );
+
+    final viewRes = await sheetsSvc.updateDriveSharePermission(
+      fileId: 'sheet-xyz-1234',
+      mode: SheetAccessMode.viewOnly,
+      accessToken: 'tok-valid',
+    );
+    expect(viewRes.updatedRemote, isTrue);
+    expect(viewRes.shareUrl, contains('/view?usp=sharing'));
+    expect(perms.single['type'], 'anyone');
+    expect(perms.single['role'], 'reader');
+
+    final editRes = await sheetsSvc.updateDriveSharePermission(
+      fileId: 'sheet-xyz-1234',
+      mode: SheetAccessMode.edit,
+      accessToken: 'tok-valid',
+    );
+    expect(editRes.updatedRemote, isTrue);
+    expect(editRes.shareUrl, contains('/edit?usp=sharing'));
+    expect(perms.single['role'], 'writer');
+
+    final restrictedRes = await sheetsSvc.updateDriveSharePermission(
+      fileId: 'sheet-xyz-1234',
+      mode: SheetAccessMode.restricted,
+      accessToken: 'tok-valid',
+      allowedEditorEmails: ['editor1@gmail.com'],
+    );
+    expect(restrictedRes.updatedRemote, isTrue);
+    expect(perms.any((p) => p['type'] == 'anyone'), isFalse);
+    expect(
+      perms.any(
+        (p) =>
+            p['type'] == 'user' &&
+            p['role'] == 'writer' &&
+            p['emailAddress'] == 'editor1@gmail.com',
+      ),
+      isTrue,
+    );
+    expect(recorded, isNotEmpty);
   });
 }

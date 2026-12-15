@@ -127,7 +127,11 @@ class _SheetAccessSheetState extends ConsumerState<_SheetAccessSheet> {
     final ws = ref.watch(workspaceProvider);
     final user = ref.watch(authProvider).user;
     final policy = ws.activeSheetPolicy;
-    final canManage = policy?.canManagePolicy(user) ?? true;
+    final canManage = policy?.canManagePolicy(
+          user,
+          activeGoogleEmail: ws.googleAccount?.email,
+        ) ??
+        true;
 
     return ConstrainedBox(
       constraints: BoxConstraints(

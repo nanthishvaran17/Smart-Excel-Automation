@@ -1736,83 +1736,96 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     try {
       await showMobileBottomSheet<void>(
         context: context,
-        builder: (ctx) => Padding(
-          padding: const EdgeInsets.fromLTRB(
-            AppTheme.s16,
-            AppTheme.s8,
-            AppTheme.s16,
-            AppTheme.s24,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Target Excel File',
-                style: Theme.of(ctx).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 8),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(
-                  Icons.upload_file_rounded,
-                  color: AppTheme.primary,
+        builder: (ctx) {
+          final ws = ref.read(workspaceProvider);
+          return SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(
+              AppTheme.s16,
+              AppTheme.s8,
+              AppTheme.s16,
+              AppTheme.s24,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Target Excel File',
+                  style: Theme.of(ctx).textTheme.titleLarge,
                 ),
-                title: const Text('Upload File (Excel, PDF, PPT, TXT, Image)'),
-                subtitle: const Text('Scan & convert any file or pick an .xlsx'),
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  await pickAndUploadExcelWorkbook(
-                    context,
-                    ref,
-                    activateOnCurrentSession: true,
-                    openEditorOnSuccess: false,
-                  );
-                },
-              ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.add_rounded, color: AppTheme.accent),
-                title: const Text('Create New Excel'),
-                subtitle: const Text('Start fresh or pick a ready template'),
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  await showCreateNewSheetBottomSheet(context, ref);
-                },
-              ),
-              if (ref.read(workspaceProvider).excelPreview != null)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.visibility_outlined),
-                  title: const Text('View Current Sheet'),
-                  subtitle: Text(
-                    ExcelService.cleanDisplayTitle(
-                      ref.read(workspaceProvider).excelPreview!.fileName,
-                    ),
-                  ),
-                  onTap: () async {
-                    final preview = ref.read(workspaceProvider).excelPreview;
+                const SizedBox(height: 8),
+                SavedSheetsQuickPickerList(
+                  sessions: ws.sessions,
+                  activeSessionId: ws.activeSession?.id,
+                  onSelect: (s) async {
                     Navigator.pop(ctx);
-                    if (preview != null && mounted) {
-                      await showExcelWorkbookPreviewSheet(context, preview);
-                    }
+                    await ref.read(workspaceProvider.notifier).selectSession(s);
                   },
                 ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.tune_rounded),
-                title: const Text('Advanced Sheet Setup'),
-                subtitle: const Text('Target column, value type & templates'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const SetupScreen()),
-                  );
-                },
-              ),
-            ],
-          ),
-        ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(
+                    Icons.upload_file_rounded,
+                    color: AppTheme.primary,
+                  ),
+                  title: const Text('Upload File (Excel, PDF, PPT, TXT, Image)'),
+                  subtitle: const Text(
+                    'Pick 1 or many .xlsx / .csv files or scan a document',
+                  ),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await pickAndUploadExcelWorkbook(
+                      context,
+                      ref,
+                      activateOnCurrentSession: true,
+                      openEditorOnSuccess: false,
+                    );
+                  },
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.add_rounded, color: AppTheme.accent),
+                  title: const Text('Create New Excel'),
+                  subtitle: const Text('Start fresh or pick a ready template'),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await showCreateNewSheetBottomSheet(context, ref);
+                  },
+                ),
+                if (ws.excelPreview != null)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.visibility_outlined),
+                    title: const Text('View Current Sheet'),
+                    subtitle: Text(
+                      ExcelService.cleanDisplayTitle(
+                        ws.excelPreview!.fileName,
+                      ),
+                    ),
+                    onTap: () async {
+                      final preview = ref.read(workspaceProvider).excelPreview;
+                      Navigator.pop(ctx);
+                      if (preview != null && mounted) {
+                        await showExcelWorkbookPreviewSheet(context, preview);
+                      }
+                    },
+                  ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.tune_rounded),
+                  title: const Text('Advanced Sheet Setup'),
+                  subtitle: const Text('Target column, value type & templates'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const SetupScreen()),
+                    );
+                  },
+                ),
+              ],
+            ),
+          );
+        },
       );
     } finally {
       _isOverlayOpen = false;
@@ -1843,7 +1856,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Scanner Options',
+                    l10n.t('scanner_options'),
                     style: Theme.of(ctx).textTheme.titleLarge,
                   ),
                   const SizedBox(height: 10),
@@ -2474,6 +2487,36 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                             ),
                           ),
                         ],
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            else if (_cameraReady)
+              Positioned(
+                left: 14,
+                right: 14,
+                top: 62,
+                child: IgnorePointer(
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.56),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Text(
+                        l10n.t('scan_frame_hint'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ),

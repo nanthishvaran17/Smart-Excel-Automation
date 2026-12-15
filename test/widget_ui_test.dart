@@ -6,6 +6,7 @@ import 'package:smart_mark_scan/core/theme/app_theme.dart';
 import 'package:smart_mark_scan/data/services/excel_service.dart';
 import 'package:smart_mark_scan/data/services/ocr_service.dart';
 import 'package:smart_mark_scan/data/services/table_detector_service.dart';
+import 'package:smart_mark_scan/domain/entities/scanning.dart';
 import 'package:smart_mark_scan/presentation/navigation/main_shell.dart';
 import 'package:smart_mark_scan/presentation/providers/app_providers.dart';
 import 'package:smart_mark_scan/presentation/screens/files_screen.dart';
@@ -849,6 +850,74 @@ void main() {
 
     expect(find.text('This worksheet tab is currently empty.'), findsOneWidget);
     expect(find.text('Add First Column'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('SavedSheetsQuickPickerList shows multiple uploaded sheets and switches cleanly at 360x640', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final now = DateTime.now();
+    final sessions = [
+      ScanSession(
+        id: 'SES-1',
+        title: 'January_Sales',
+        excelFilePath: 'C:/tmp/jan.xlsx',
+        sheetName: 'Orders',
+        targetColumn: 'C',
+        valueType: ColumnValueType.text,
+        mode: ScanMode.table,
+        scannedCount: 5,
+        ownerId: 'USR-LOCAL-01',
+        ownerName: 'User',
+        createdAt: now,
+        updatedAt: now,
+      ),
+      ScanSession(
+        id: 'SES-2',
+        title: 'February_Stock',
+        excelFilePath: 'C:/tmp/feb.xlsx',
+        sheetName: 'Stock',
+        targetColumn: 'B',
+        valueType: ColumnValueType.text,
+        mode: ScanMode.table,
+        scannedCount: 2,
+        ownerId: 'USR-LOCAL-01',
+        ownerName: 'User',
+        createdAt: now,
+        updatedAt: now,
+      ),
+    ];
+
+    ScanSession? tapped;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Padding(
+            padding: const EdgeInsets.all(16),
+            child: SavedSheetsQuickPickerList(
+              sessions: sessions,
+              activeSessionId: 'SES-1',
+              onSelect: (s) async => tapped = s,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Your Uploaded & Saved Sheets (2)'), findsOneWidget);
+    expect(find.text('January_Sales'), findsOneWidget);
+    expect(find.text('February_Stock'), findsOneWidget);
+    expect(find.text('Active'), findsOneWidget);
+
+    await tester.tap(find.text('February_Stock'));
+    await tester.pumpAndSettle();
+    expect(tapped?.id, 'SES-2');
     expect(tester.takeException(), isNull);
   });
 }

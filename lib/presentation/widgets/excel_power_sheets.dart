@@ -14,6 +14,7 @@ import '../../core/widgets/common_cards.dart';
 import '../../core/widgets/top_pull_down_drawer.dart';
 import '../../data/services/excel_automation_service.dart';
 import '../../data/services/excel_service.dart';
+import '../../domain/entities/governance.dart';
 import '../providers/app_providers.dart';
 import 'excel_preview_sheet.dart';
 
@@ -966,8 +967,11 @@ Future<void> dispatchExcelXlsxShare({
   required WidgetRef ref,
   required ExcelWorkbookPreview preview,
   ExcelFormattingOptions? formatting,
+  SheetAccessMode? accessMode,
+  String? extraShareLink,
 }) async {
-  final latestPreview = ref.read(workspaceProvider).excelPreview;
+  final ws = ref.read(workspaceProvider);
+  final latestPreview = ws.excelPreview;
   final active = (latestPreview != null &&
           latestPreview.filePath == preview.filePath)
       ? latestPreview
@@ -979,6 +983,12 @@ Future<void> dispatchExcelXlsxShare({
     formatting: formatting ?? ref.read(appSettingsProvider).excelFormatting,
   );
   final fileName = p.basename(sharePath);
+  final effectiveMode = accessMode ?? ws.activeSheetPolicy?.accessMode;
+  final accessTag =
+      effectiveMode != null ? ' • Access: ${effectiveMode.label}' : '';
+  final linkLine = (extraShareLink != null && extraShareLink.trim().isNotEmpty)
+      ? '\nGoogle Sheet Link: ${extraShareLink.trim()}'
+      : '';
   await SharePlus.instance.share(
     ShareParams(
       files: [
@@ -989,29 +999,67 @@ Future<void> dispatchExcelXlsxShare({
         ),
       ],
       subject: fileName,
-      text: '$fileName (${active.activeSheet})',
+      text: '$fileName (${active.activeSheet}$accessTag)$linkLine',
     ),
   );
 }
 
-/// Clean Share `.xlsx` sheet allowing quick Font & Font Size customization before
-/// exporting a brand-new flushed copy (eliminating stale/cached Android shares).
+List<String> _parseShareEmails(String raw) {
+  return raw
+      .split(RegExp(r'[,;\s]+'))
+      .map((e) => e.trim())
+      .where((e) => e.isNotEmpty)
+      .toList();
+}
+
+/// Clean Share `.xlsx` + Access Permission sheet allowing quick access
+/// (`Edit Access`, `View Only`, `Restricted`), Google Sheet link sharing, and
+/// Font / Font Size customization before exporting a fresh flushed `.xlsx`.
 Future<ExcelWorkbookPreview?> shareExcelWorkbookSheet(
   BuildContext context,
   WidgetRef ref, {
   required ExcelWorkbookPreview preview,
 }) {
+  final wsInit = ref.read(workspaceProvider);
+  final authUser = ref.read(authProvider).user;
+  final initPolicy = wsInit.activeSheetPolicy;
+  final canManage = initPolicy?.canManagePolicy(
+        authUser,
+        activeGoogleEmail: wsInit.googleAccount?.email,
+      ) ??
+      true;
+
   var draft = ref.read(appSettingsProvider).excelFormatting;
+  var accessMode = initPolicy?.accessMode ?? SheetAccessMode.edit;
+  final editorsCtrl = TextEditingController(
+    text: (initPolicy?.allowedEditorEmails ?? const []).join(', '),
+  );
+  final googleCfg = wsInit.googleExcelConfig;
+  final isLinked =
+      googleCfg != null && googleCfg.localMirrorPath == preview.filePath;
+  var includeGoogleLink = isLinked;
+  String? copiedLinkUrl = isLinked ? googleCfg.sheetUrl : null;
+  String? linkStatusBanner;
   var busy = false;
+  var linkBusy = false;
 
   return showMobileBottomSheet<ExcelWorkbookPreview?>(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setS) {
         final scheme = Theme.of(ctx).colorScheme;
+        final isNowLinked = isLinked || copiedLinkUrl != null;
+        final modeHint = switch (accessMode) {
+          SheetAccessMode.edit =>
+            'Recipients can open and edit rows or cells (Google link = Editor).',
+          SheetAccessMode.viewOnly =>
+            'Opens read-only in preview & Google Drive link (Anyone with link: View Only).',
+          SheetAccessMode.restricted =>
+            'Locked to Sheet Owner and the approved editor emails below.',
+        };
         return ConstrainedBox(
           constraints:
-              BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.82),
+              BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.86),
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(
               AppTheme.s16,
@@ -1183,7 +1231,210 @@ Future<ExcelWorkbookPreview?> shareExcelWorkbookSheet(
                     ],
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 14),
+                Text(
+                  'Share Access & Restrictions',
+                  style: Theme.of(ctx).textTheme.labelLarge,
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final m in SheetAccessMode.values)
+                      ChoiceChip(
+                        avatar: Icon(
+                          switch (m) {
+                            SheetAccessMode.edit => Icons.edit_outlined,
+                            SheetAccessMode.viewOnly =>
+                              Icons.visibility_outlined,
+                            SheetAccessMode.restricted =>
+                              Icons.lock_outline_rounded,
+                          },
+                          size: 15,
+                        ),
+                        label: Text(m.label),
+                        selected: accessMode == m,
+                        onSelected: (busy || linkBusy || !canManage)
+                            ? null
+                            : (_) => setS(() {
+                                  accessMode = m;
+                                  linkStatusBanner = null;
+                                }),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  canManage
+                      ? modeHint
+                      : 'Only Owner (${initPolicy?.ownerName ?? 'Owner'}) can change sheet access.',
+                  style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                        color: canManage
+                            ? scheme.onSurfaceVariant
+                            : AppTheme.danger,
+                      ),
+                ),
+                if (accessMode == SheetAccessMode.restricted) ...[
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: editorsCtrl,
+                    enabled: canManage && !busy && !linkBusy,
+                    keyboardType: TextInputType.emailAddress,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      labelText: 'Allowed Editor Emails',
+                      hintText: 'teammate@gmail.com, lead@gmail.com',
+                      prefixIcon: Icon(Icons.group_add_outlined, size: 18),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: scheme.outlineVariant.withValues(alpha: 0.7),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.link_rounded,
+                            size: 18,
+                            color: isNowLinked ? AppTheme.accent : AppTheme.primary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              isNowLinked
+                                  ? 'Google Sheet Link (${accessMode.label})'
+                                  : 'Google Sheet Cloud Link',
+                              style: Theme.of(ctx)
+                                  .textTheme
+                                  .labelMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        isNowLinked
+                            ? 'Update Google Drive link permission to ${accessMode.label} and copy or share it.'
+                            : 'Want recipients to open online with ${accessMode.label}? Sync to Google Sheet & get a link.',
+                        style: Theme.of(ctx).textTheme.bodySmall,
+                      ),
+                      if (linkStatusBanner != null) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          linkStatusBanner!,
+                          style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                                color: AppTheme.accent,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                      ],
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: (busy || linkBusy)
+                                  ? null
+                                  : () async {
+                                      setS(() {
+                                        linkBusy = true;
+                                        linkStatusBanner = null;
+                                      });
+                                      try {
+                                        final res = await ref
+                                            .read(workspaceProvider.notifier)
+                                            .shareGoogleSheetWithAccess(
+                                              mode: accessMode,
+                                              allowedEditorEmails:
+                                                  _parseShareEmails(
+                                                editorsCtrl.text,
+                                              ),
+                                              convertIfLocal: !isLinked,
+                                            );
+                                        await Clipboard.setData(
+                                          ClipboardData(text: res.shareUrl),
+                                        );
+                                        if (!ctx.mounted) return;
+                                        setS(() {
+                                          copiedLinkUrl = res.shareUrl;
+                                          includeGoogleLink = true;
+                                          linkStatusBanner =
+                                              '${res.message} Link copied!';
+                                        });
+                                      } catch (e) {
+                                        if (!ctx.mounted) return;
+                                        ScaffoldMessenger.of(ctx).showSnackBar(
+                                          SnackBar(
+                                            backgroundColor: AppTheme.danger,
+                                            content: Text('$e'),
+                                          ),
+                                        );
+                                      } finally {
+                                        if (ctx.mounted) {
+                                          setS(() => linkBusy = false);
+                                        }
+                                      }
+                                    },
+                              icon: linkBusy
+                                  ? const SizedBox(
+                                      width: 15,
+                                      height: 15,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.copy_rounded, size: 16),
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  linkBusy
+                                      ? 'Syncing Link...'
+                                      : (isLinked
+                                          ? 'Sync & Copy Link'
+                                          : 'Create Sheet Link & Copy'),
+                                  maxLines: 1,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (copiedLinkUrl != null &&
+                              copiedLinkUrl!.isNotEmpty) ...[
+                            const SizedBox(width: 8),
+                            OutlinedButton.icon(
+                              onPressed: (busy || linkBusy)
+                                  ? null
+                                  : () async {
+                                      await SharePlus.instance.share(
+                                        ShareParams(
+                                          subject: preview.fileName,
+                                          text:
+                                              '${preview.fileName} (${accessMode.label}): $copiedLinkUrl',
+                                        ),
+                                      );
+                                    },
+                              icon: const Icon(Icons.open_in_new_rounded,
+                                  size: 16),
+                              label: const Text('Send Link'),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
@@ -1192,11 +1443,24 @@ Future<ExcelWorkbookPreview?> shareExcelWorkbookSheet(
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 14),
                     ),
-                    onPressed: busy
+                    onPressed: (busy || linkBusy)
                         ? null
                         : () async {
                             setS(() => busy = true);
                             try {
+                              if (canManage &&
+                                  ref.read(workspaceProvider).activeSheetPolicy !=
+                                      null) {
+                                await ref
+                                    .read(workspaceProvider.notifier)
+                                    .updateActiveSheetAccessMode(
+                                      mode: accessMode,
+                                      allowedEditorEmails: _parseShareEmails(
+                                        editorsCtrl.text,
+                                      ),
+                                      syncRemotePermissions: true,
+                                    );
+                              }
                               final updated = await ref
                                   .read(workspaceProvider.notifier)
                                   .updateExcelFormatting(
@@ -1210,6 +1474,9 @@ Future<ExcelWorkbookPreview?> shareExcelWorkbookSheet(
                                   ref: ref,
                                   preview: target,
                                   formatting: draft,
+                                  accessMode: accessMode,
+                                  extraShareLink:
+                                      includeGoogleLink ? copiedLinkUrl : null,
                                 );
                               }
                               if (ctx.mounted) {
@@ -1246,7 +1513,7 @@ Future<ExcelWorkbookPreview?> shareExcelWorkbookSheet(
         );
       },
     ),
-  );
+  ).whenComplete(editorsCtrl.dispose);
 }
 
 // -----------------------------------------------------------------------------
@@ -1913,11 +2180,15 @@ Future<ExcelWorkbookPreview?> showCompareTwoSheetsSheet(
 Future<ExcelWorkbookPreview?> showMergeOrSplitWorkbooksSheet(
   BuildContext context,
   WidgetRef ref,
-  ExcelWorkbookPreview? activePreview,
-) {
+  ExcelWorkbookPreview? activePreview, {
+  List<String>? initialSourcePaths,
+}) {
   final excelSvc = ref.read(excelServiceProvider);
   final pickedPaths = <String>[
-    if (activePreview != null) activePreview.filePath,
+    if (initialSourcePaths != null)
+      ...initialSourcePaths
+    else if (activePreview != null)
+      activePreview.filePath,
   ];
   final titleCtrl = TextEditingController(text: 'Combined_Master_Sheet');
   var includeSource = true;
@@ -1930,6 +2201,10 @@ Future<ExcelWorkbookPreview?> showMergeOrSplitWorkbooksSheet(
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setS) {
         final colCount = activePreview == null ? 0 : _effectiveColCount(activePreview);
+        final savedSessions = ref.read(workspaceProvider).sessions;
+        final savedChoices = savedSessions
+            .where((s) => !pickedPaths.contains(s.excelFilePath))
+            .toList();
 
         Future<void> addMoreFiles() async {
           final res = await FilePicker.pickFiles(
@@ -1937,6 +2212,7 @@ Future<ExcelWorkbookPreview?> showMergeOrSplitWorkbooksSheet(
           );
           if (res.isEmpty) return;
           setS(() => busy = true);
+          final userFolderId = ref.read(authProvider).user?.id;
           try {
             for (final f in res) {
               final bytes =
@@ -1945,6 +2221,7 @@ Future<ExcelWorkbookPreview?> showMergeOrSplitWorkbooksSheet(
                 sourcePath: f.path,
                 bytes: bytes.isNotEmpty ? bytes : null,
                 originalFileName: f.name,
+                userFolderId: userFolderId,
               );
               if (!pickedPaths.contains(saved)) pickedPaths.add(saved);
             }
@@ -2024,6 +2301,18 @@ Future<ExcelWorkbookPreview?> showMergeOrSplitWorkbooksSheet(
                       label: const Text('Add .xlsx / .csv'),
                       onPressed: busy ? null : addMoreFiles,
                     ),
+                    for (final s in savedChoices.take(6))
+                      ActionChip(
+                        avatar: const Icon(Icons.playlist_add_rounded, size: 18),
+                        label: Text(s.title),
+                        onPressed: busy
+                            ? null
+                            : () => setS(() {
+                                  if (!pickedPaths.contains(s.excelFilePath)) {
+                                    pickedPaths.add(s.excelFilePath);
+                                  }
+                                }),
+                      ),
                   ],
                 ),
                 const SizedBox(height: 14),

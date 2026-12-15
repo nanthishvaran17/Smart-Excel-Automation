@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../../domain/entities/governance.dart';
 import 'auth_security_service.dart';
 import 'excel_service.dart';
 
@@ -895,6 +896,218 @@ class GoogleSheetsService {
     } finally {
       client.close();
     }
+  }
+
+  static String shareUrlFor({
+    required String fileId,
+    required SheetAccessMode mode,
+    bool isDriveXlsxFile = false,
+  }) {
+    if (isDriveXlsxFile) {
+      return 'https://drive.google.com/file/d/$fileId/view?usp=sharing';
+    }
+    return mode == SheetAccessMode.edit
+        ? 'https://docs.google.com/spreadsheets/d/$fileId/edit?usp=sharing'
+        : 'https://docs.google.com/spreadsheets/d/$fileId/view?usp=sharing';
+  }
+
+  /// Syncs Google Drive v3 sharing permissions (`anyone` reader/writer or
+  /// email-restricted editors) for a linked Google Sheet or Drive `.xlsx` file.
+  Future<({bool updatedRemote, String shareUrl, String message})>
+      updateDriveSharePermission({
+    required String fileId,
+    required SheetAccessMode mode,
+    String? accessToken,
+    List<String> allowedEditorEmails = const [],
+    bool isDriveXlsxFile = false,
+    Future<String?> Function(String expiredToken)? onRefreshToken,
+  }) async {
+    final shareUrl = shareUrlFor(
+      fileId: fileId,
+      mode: mode,
+      isDriveXlsxFile: isDriveXlsxFile,
+    );
+    var token = accessToken?.trim() ?? '';
+    if (token.isEmpty) {
+      return (
+        updatedRemote: false,
+        shareUrl: shareUrl,
+        message:
+            'Saved access locally. Sign in with Google Drive to update cloud link sharing.',
+      );
+    }
+
+    Future<bool> attempt(String activeToken) async {
+      final client = _httpClientFactory()
+        ..connectionTimeout = const Duration(seconds: 12);
+      try {
+        final listUri = _driveExportBaseUri.replace(
+          path: '/drive/v3/files/$fileId/permissions',
+          queryParameters: const {
+            'fields': 'permissions(id,type,role,emailAddress)',
+          },
+        );
+        final listReq = await client.getUrl(listUri);
+        listReq.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer $activeToken',
+        );
+        final listRes = await listReq.close().timeout(const Duration(seconds: 12));
+        final listBody = await listRes.transform(utf8.decoder).join();
+        if (listRes.statusCode == 401) return false;
+        if (listRes.statusCode < 200 || listRes.statusCode >= 300) {
+          throw GoogleSheetConnectionException(
+            'Could not read Drive sharing permissions (HTTP ${listRes.statusCode}).',
+            requiresAuthOrSharing:
+                listRes.statusCode == 401 || listRes.statusCode == 403,
+          );
+        }
+
+        final parsed = jsonDecode(listBody) as Map<String, dynamic>;
+        final perms = (parsed['permissions'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .toList();
+
+        Future<bool> deletePermission(String permId) async {
+          final delUri = _driveExportBaseUri.replace(
+            path: '/drive/v3/files/$fileId/permissions/$permId',
+          );
+          final req = await client.deleteUrl(delUri);
+          req.headers.set(
+            HttpHeaders.authorizationHeader,
+            'Bearer $activeToken',
+          );
+          final res = await req.close().timeout(const Duration(seconds: 12));
+          await res.drain<void>();
+          if (res.statusCode == 401) return false;
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            throw GoogleSheetConnectionException(
+              'Could not update Drive permission (HTTP ${res.statusCode}).',
+              requiresAuthOrSharing: res.statusCode == 403,
+            );
+          }
+          return true;
+        }
+
+        Future<bool> sendJson(
+          String method,
+          Uri uri,
+          Map<String, dynamic> payload,
+        ) async {
+          final req = await client.openUrl(method, uri);
+          req.headers.set(
+            HttpHeaders.authorizationHeader,
+            'Bearer $activeToken',
+          );
+          req.headers.contentType = ContentType.json;
+          req.write(jsonEncode(payload));
+          final res = await req.close().timeout(const Duration(seconds: 12));
+          await res.drain<void>();
+          if (res.statusCode == 401) return false;
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            throw GoogleSheetConnectionException(
+              'Could not save Drive sharing rule (HTTP ${res.statusCode}).',
+              requiresAuthOrSharing: res.statusCode == 403,
+            );
+          }
+          return true;
+        }
+
+        final anyonePerms = perms.where((p) => p['type'] == 'anyone').toList();
+
+        if (mode == SheetAccessMode.restricted) {
+          for (final perm in anyonePerms) {
+            final id = perm['id'] as String?;
+            if (id != null && id.isNotEmpty) {
+              if (!await deletePermission(id)) return false;
+            }
+          }
+          final existingWriters = perms
+              .where(
+                (p) =>
+                    p['type'] == 'user' &&
+                    (p['role'] == 'writer' || p['role'] == 'owner'),
+              )
+              .map((p) => (p['emailAddress'] as String? ?? '').trim().toLowerCase())
+              .toSet();
+          for (final rawEmail in allowedEditorEmails) {
+            final clean = rawEmail.trim();
+            if (!isValidGoogleEmail(clean)) continue;
+            if (existingWriters.contains(clean.toLowerCase())) continue;
+            final addUri = _driveExportBaseUri.replace(
+              path: '/drive/v3/files/$fileId/permissions',
+              queryParameters: const {'sendNotificationEmail': 'false'},
+            );
+            final ok = await sendJson('POST', addUri, {
+              'type': 'user',
+              'role': 'writer',
+              'emailAddress': clean,
+            });
+            if (!ok) return false;
+          }
+        } else {
+          final targetRole =
+              mode == SheetAccessMode.edit ? 'writer' : 'reader';
+          if (anyonePerms.isNotEmpty) {
+            final first = anyonePerms.first;
+            final permId = first['id'] as String? ?? '';
+            if (permId.isNotEmpty && first['role'] != targetRole) {
+              final patchUri = _driveExportBaseUri.replace(
+                path: '/drive/v3/files/$fileId/permissions/$permId',
+              );
+              final ok = await sendJson('PATCH', patchUri, {
+                'role': targetRole,
+              });
+              if (!ok) return false;
+            }
+          } else {
+            final createUri = _driveExportBaseUri.replace(
+              path: '/drive/v3/files/$fileId/permissions',
+            );
+            final ok = await sendJson('POST', createUri, {
+              'type': 'anyone',
+              'role': targetRole,
+            });
+            if (!ok) return false;
+          }
+        }
+        return true;
+      } on GoogleSheetConnectionException {
+        rethrow;
+      } on SocketException {
+        throw const GoogleSheetConnectionException(
+          'No internet connection to update Google Drive link sharing.',
+          isOffline: true,
+        );
+      } finally {
+        client.close();
+      }
+    }
+
+    var succeeded = await attempt(token);
+    if (!succeeded && onRefreshToken != null) {
+      final refreshed = await onRefreshToken(token);
+      if (refreshed != null && refreshed.trim().isNotEmpty) {
+        token = refreshed.trim();
+        succeeded = await attempt(token);
+      }
+    }
+    if (!succeeded) {
+      throw const GoogleSheetConnectionException(
+        'Google Drive token expired. Reconnect Google Drive to update sharing.',
+        requiresAuthOrSharing: true,
+      );
+    }
+
+    final statusMsg = switch (mode) {
+      SheetAccessMode.edit =>
+        'Google link set to Anyone with link can Edit.',
+      SheetAccessMode.viewOnly =>
+        'Google link set to Anyone with link can View Only.',
+      SheetAccessMode.restricted =>
+        'Google link Restricted to owner & approved editors.',
+    };
+    return (updatedRemote: true, shareUrl: shareUrl, message: statusMsg);
   }
 
   Future<Uint8List> _downloadXlsxBytes(

@@ -9,6 +9,7 @@ import 'package:smart_mark_scan/core/theme/app_theme.dart';
 import 'package:smart_mark_scan/data/services/excel_automation_service.dart';
 import 'package:smart_mark_scan/data/services/excel_service.dart';
 import 'package:smart_mark_scan/data/services/ocr_service.dart';
+import 'package:smart_mark_scan/domain/entities/governance.dart';
 import 'package:smart_mark_scan/domain/services/validation_engine.dart';
 import 'package:smart_mark_scan/presentation/providers/app_providers.dart';
 import 'package:smart_mark_scan/presentation/screens/setup_screen.dart';
@@ -1210,6 +1211,185 @@ Rice ₹320
       expect(tester.getSize(find.text('Replace All')).height, lessThan(26));
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets(
+        'Share Excel sheet lets owner pick Edit / View Only / Restricted cleanly on mobile (360x640)',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      const preview = ExcelWorkbookPreview(
+        filePath: 'C:/tmp/share_access.xlsx',
+        fileName: 'Share_Access.xlsx',
+        sheetNames: ['Sheet1'],
+        activeSheet: 'Sheet1',
+        headerRowIndex: 0,
+        headers: ['Item', 'Amount'],
+        sampleRows: [
+          ['Pens', '120'],
+        ],
+        sampleRowSheetIndices: [1],
+        keyColumnLetter: 'A',
+        keyToRowIndex: {'Pens': 1},
+        totalDataRows: 1,
+      );
+      final policy = SheetAccessPolicy(
+        sheetKey: 'local:share_access.xlsx',
+        sheetLabel: 'Share_Access.xlsx',
+        accessMode: SheetAccessMode.edit,
+        ownerId: 'USR-LOCAL-01',
+        ownerName: 'Sheet Owner',
+        ownerEmail: 'owner@gmail.com',
+        updatedAt: DateTime(2026, 12, 15),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            workspaceProvider.overrideWith(
+              () => _AccessTestWorkspaceNotifier(preview, policy),
+            ),
+          ],
+          child: SmartMarkScanApp(
+            homeOverride: Scaffold(
+              body: Consumer(
+                builder: (context, ref, _) => Center(
+                  child: FilledButton(
+                    onPressed: () => shareExcelWorkbookSheet(
+                      context,
+                      ref,
+                      preview: preview,
+                    ),
+                    child: const Text('Open Share Access'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Open Share Access'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Share Access & Restrictions'), findsOneWidget);
+      expect(find.text('Edit Access'), findsOneWidget);
+      expect(find.text('View Only'), findsOneWidget);
+      expect(find.text('Restricted'), findsOneWidget);
+      expect(find.text('Create Sheet Link & Copy'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Restricted'));
+      await tester.tap(find.text('Restricted'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Allowed Editor Emails'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'ExcelPreviewSheet displays View Only banner, opens Read-Only cell inspector, and lets owner Enable Edit in 1 tap',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      const preview = ExcelWorkbookPreview(
+        filePath: 'C:/tmp/view_only_preview.xlsx',
+        fileName: 'View_Only.xlsx',
+        sheetNames: ['Sheet1'],
+        activeSheet: 'Sheet1',
+        headerRowIndex: 0,
+        headers: ['Name', 'Amount'],
+        sampleRows: [
+          ['Arun', '250'],
+        ],
+        sampleRowSheetIndices: [1],
+        keyColumnLetter: 'A',
+        keyToRowIndex: {'Arun': 1},
+        totalDataRows: 1,
+      );
+      final viewPolicy = SheetAccessPolicy(
+        sheetKey: 'local:view_only_preview.xlsx',
+        sheetLabel: 'View_Only.xlsx',
+        accessMode: SheetAccessMode.viewOnly,
+        ownerId: 'USR-LOCAL-01',
+        ownerName: 'Sheet Owner',
+        ownerEmail: 'owner@gmail.com',
+        updatedAt: DateTime(2026, 12, 15),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            workspaceProvider.overrideWith(
+              () => _AccessTestWorkspaceNotifier(preview, viewPolicy),
+            ),
+          ],
+          child: SmartMarkScanApp(
+            homeOverride: Scaffold(
+              body: Builder(
+                builder: (context) => Center(
+                  child: FilledButton(
+                    onPressed: () =>
+                        showExcelWorkbookPreviewSheet(context, preview),
+                    child: const Text('Open View Only Workbook'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Open View Only Workbook'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('View Only • Owner: Sheet Owner'), findsOneWidget);
+      expect(find.text('Enable Edit'), findsWidgets);
+
+      // Tapping a cell in View Only mode opens the Read-Only inspector instead of edit keyboard bar
+      await tester.tap(find.text('250').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Enable Edit Access'), findsOneWidget);
+      expect(find.text('Copy'), findsOneWidget);
+
+      await tester.tap(find.text('Enable Edit Access'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('View Only • Owner: Sheet Owner'), findsNothing);
+      expect(find.text('Add Row'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+}
+
+class _AccessTestWorkspaceNotifier extends WorkspaceNotifier {
+  final ExcelWorkbookPreview _initialPreview;
+  final SheetAccessPolicy _initialPolicy;
+  _AccessTestWorkspaceNotifier(this._initialPreview, this._initialPolicy);
+
+  @override
+  ScanWorkspaceState build() => ScanWorkspaceState(
+        excelPreview: _initialPreview,
+        activeSheetPolicy: _initialPolicy,
+      );
+
+  @override
+  Future<void> updateActiveSheetAccessMode({
+    required SheetAccessMode mode,
+    List<String>? allowedEditorEmails,
+    bool syncRemotePermissions = true,
+  }) async {
+    state = state.copyWith(
+      activeSheetPolicy: state.activeSheetPolicy?.copyWith(
+        accessMode: mode,
+        allowedEditorEmails:
+            allowedEditorEmails ?? state.activeSheetPolicy?.allowedEditorEmails,
+      ),
+    );
   }
 }
 
