@@ -94,42 +94,104 @@ Future<void> showEditScanEntryDialog(
   }
 }
 
+Future<String?> showEditTitleDialog(
+  BuildContext context, {
+  required String dialogTitle,
+  required String fieldLabel,
+  required String initialText,
+  String hintText = 'e.g. Monthly_Sales_2026',
+  String cancelLabel = 'Cancel',
+  String saveLabel = 'Save',
+}) {
+  return showDialog<String>(
+    context: context,
+    builder: (_) => _EditTitleAlertDialog(
+      dialogTitle: dialogTitle,
+      fieldLabel: fieldLabel,
+      initialText: initialText,
+      hintText: hintText,
+      cancelLabel: cancelLabel,
+      saveLabel: saveLabel,
+    ),
+  );
+}
+
+class _EditTitleAlertDialog extends StatefulWidget {
+  final String dialogTitle;
+  final String fieldLabel;
+  final String initialText;
+  final String hintText;
+  final String cancelLabel;
+  final String saveLabel;
+
+  const _EditTitleAlertDialog({
+    required this.dialogTitle,
+    required this.fieldLabel,
+    required this.initialText,
+    required this.hintText,
+    required this.cancelLabel,
+    required this.saveLabel,
+  });
+
+  @override
+  State<_EditTitleAlertDialog> createState() => _EditTitleAlertDialogState();
+}
+
+class _EditTitleAlertDialogState extends State<_EditTitleAlertDialog> {
+  late final TextEditingController _ctrl = TextEditingController(
+    text: widget.initialText,
+  );
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.dialogTitle),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        textInputAction: TextInputAction.done,
+        onSubmitted: (_) => Navigator.pop(context, _ctrl.text.trim()),
+        decoration: InputDecoration(
+          labelText: widget.fieldLabel,
+          hintText: widget.hintText,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(widget.cancelLabel),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _ctrl.text.trim()),
+          child: Text(widget.saveLabel),
+        ),
+      ],
+    );
+  }
+}
+
 Future<void> showRenameSessionDialog(
   BuildContext context,
   WidgetRef ref,
   ScanSession session,
 ) async {
   final l10n = AppLocalizations.of(context);
-  final ctrl = TextEditingController(text: session.title);
-  try {
-    final nextName = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(l10n.t('rename_sheet')),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: InputDecoration(
-            labelText: l10n.t('sheet_name_label'),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(l10n.t('cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            child: Text(l10n.t('save')),
-          ),
-        ],
-      ),
-    );
-    if (nextName != null && nextName.isNotEmpty) {
-      await ref.read(workspaceProvider.notifier).renameSession(session, nextName);
-    }
-  } finally {
-    ctrl.dispose();
+  final nextName = await showEditTitleDialog(
+    context,
+    dialogTitle: l10n.t('rename_sheet'),
+    fieldLabel: l10n.t('sheet_name_label'),
+    initialText: session.title,
+    cancelLabel: l10n.t('cancel'),
+    saveLabel: l10n.t('save'),
+  );
+  if (nextName != null && nextName.isNotEmpty) {
+    await ref.read(workspaceProvider.notifier).renameSession(session, nextName);
   }
 }
 

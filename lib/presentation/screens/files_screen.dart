@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_cards.dart';
@@ -1905,66 +1906,216 @@ class _SheetsAndDriveTab extends ConsumerWidget {
     ScanWorkspaceState ws,
     dynamic policy,
   ) async {
+    final displayTitle = ExcelService.cleanDisplayTitle(preview.fileName);
     final action = await showMobileBottomSheet<String>(
       context: context,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppTheme.s16,
-          AppTheme.s8,
-          AppTheme.s16,
-          AppTheme.s24,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              preview.fileName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(ctx).textTheme.titleLarge,
+      builder: (ctx) {
+        final scheme = Theme.of(ctx).colorScheme;
+        return ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(
+              AppTheme.s16,
+              AppTheme.s8,
+              AppTheme.s16,
+              AppTheme.s24,
             ),
-            const SizedBox(height: AppTheme.s8),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.ios_share_rounded),
-              title: const Text('Share .xlsx Workbook'),
-              onTap: () => Navigator.pop(ctx, 'share'),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: scheme.primaryContainer,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        Icons.table_chart_rounded,
+                        color: scheme.primary,
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            displayTitle.isEmpty ? preview.fileName : displayTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                ),
+                          ),
+                          Text(
+                            '${preview.activeSheet} • ${preview.totalDataRows} rows • ${preview.headers.length} cols',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(ctx).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Edit & Sheet Actions',
+                  style: Theme.of(ctx).textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                ),
+                const SizedBox(height: 4),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    Icons.drive_file_rename_outline,
+                    color: scheme.primary,
+                  ),
+                  title: const Text('Edit Excel Title (Rename)'),
+                  subtitle: Text(
+                    preview.fileName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.pop(ctx, 'rename'),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(
+                    Icons.edit_note_rounded,
+                    color: AppTheme.accent,
+                  ),
+                  title: const Text('Open Full Sheet Editor'),
+                  subtitle: const Text('Edit cells, formulas, tabs & totals'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.pop(ctx, 'open'),
+                ),
+                if (ws.activeSession != null) ...[
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.document_scanner_outlined),
+                    title: const Text('Scan into This Sheet'),
+                    onTap: () => Navigator.pop(ctx, 'scan'),
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.copy_all_outlined),
+                    title: const Text('Duplicate Workbook'),
+                    onTap: () => Navigator.pop(ctx, 'duplicate'),
+                  ),
+                ],
+                const Divider(height: 18),
+                Text(
+                  'Share & Export',
+                  style: Theme.of(ctx).textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                ),
+                const SizedBox(height: 4),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.ios_share_rounded),
+                  title: const Text('Share .xlsx Workbook'),
+                  subtitle: const Text('With Edit / View Only / Restricted access'),
+                  onTap: () => Navigator.pop(ctx, 'share'),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(
+                    Icons.cloud_upload_outlined,
+                    color: AppTheme.accent,
+                  ),
+                  title: const Text('Convert to Google Sheet (Drive)'),
+                  onTap: () => Navigator.pop(ctx, 'gsheet'),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.picture_as_pdf_outlined),
+                  title: const Text('Export A4 PDF'),
+                  onTap: () => Navigator.pop(ctx, 'pdf'),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.table_rows_outlined),
+                  title: const Text('Export & Share CSV'),
+                  onTap: () => Navigator.pop(ctx, 'csv'),
+                ),
+                if (policy != null) ...[
+                  const Divider(height: 18),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.admin_panel_settings_outlined),
+                    title: const Text('Sheet Access & Ownership'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => Navigator.pop(ctx, 'access'),
+                  ),
+                ],
+                if (ws.activeSession != null) ...[
+                  const Divider(height: 18),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(
+                      Icons.delete_outline_rounded,
+                      color: AppTheme.danger,
+                    ),
+                    title: const Text(
+                      'Move to Trash',
+                      style: TextStyle(color: AppTheme.danger),
+                    ),
+                    onTap: () => Navigator.pop(ctx, 'delete'),
+                  ),
+                ],
+              ],
             ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(
-                Icons.cloud_upload_outlined,
-                color: AppTheme.accent,
-              ),
-              title: const Text('Convert to Google Sheet (Drive)'),
-              onTap: () => Navigator.pop(ctx, 'gsheet'),
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.picture_as_pdf_outlined),
-              title: const Text('Export A4 PDF'),
-              onTap: () => Navigator.pop(ctx, 'pdf'),
-            ),
-            if (ws.activeSession != null)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.table_rows_outlined),
-                title: const Text('Export CSV'),
-                onTap: () => Navigator.pop(ctx, 'csv'),
-              ),
-            if (policy != null)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.admin_panel_settings_outlined),
-                title: const Text('Sheet Access & Ownership'),
-                onTap: () => Navigator.pop(ctx, 'access'),
-              ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
     if (action == null || !context.mounted) return;
+    if (action == 'open') {
+      await showExcelWorkbookPreviewSheet(context, preview);
+      return;
+    } else if (action == 'rename') {
+      if (ws.activeSession != null) {
+        await showRenameSessionDialog(context, ref, ws.activeSession!);
+      } else {
+        final nextTitle = await showEditTitleDialog(
+          context,
+          dialogTitle: 'Edit Excel Title',
+          fieldLabel: 'Sheet Name',
+          initialText: displayTitle,
+        );
+        if (nextTitle != null && nextTitle.isNotEmpty) {
+          await ref
+              .read(workspaceProvider.notifier)
+              .renameActiveWorkbookTitle(nextTitle);
+        }
+      }
+      return;
+    } else if (action == 'scan' && ws.activeSession != null) {
+      ref.read(navIndexProvider.notifier).setIndex(1);
+      return;
+    } else if (action == 'duplicate' && ws.activeSession != null) {
+      await _handleSessionAction(context, ref, ws.activeSession!, 'duplicate');
+      return;
+    } else if (action == 'delete' && ws.activeSession != null) {
+      await _handleSessionAction(context, ref, ws.activeSession!, 'delete');
+      return;
+    }
     if (action == 'pdf') {
       try {
         final pdfSvc = ref.read(pdfReportServiceProvider);
@@ -1991,22 +2142,22 @@ class _SheetsAndDriveTab extends ConsumerWidget {
           );
         }
       }
-    } else if (action == 'csv' && ws.activeSession != null) {
+    } else if (action == 'csv') {
       try {
-        final path = await ref
-            .read(excelServiceProvider)
-            .exportResultsToCsv(
-              sessionTitle: ws.activeSession!.title,
-              results: ws.activeSessionResults,
-            );
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              backgroundColor: AppTheme.accent,
-              content: Text('CSV exported to $path'),
-            ),
-          );
-        }
+        final excelSvc = ref.read(excelServiceProvider);
+        final path = (preview.headers.isNotEmpty || preview.sampleRows.isNotEmpty)
+            ? await excelSvc.exportWorkbookPreviewToCsv(preview)
+            : await excelSvc.exportResultsToCsv(
+                sessionTitle: ws.activeSession?.title ?? displayTitle,
+                results: ws.activeSessionResults,
+              );
+        await SharePlus.instance.share(
+          ShareParams(
+            files: [XFile(path, mimeType: 'text/csv')],
+            subject: '$displayTitle.csv',
+            text: '$displayTitle (${preview.activeSheet})',
+          ),
+        );
       } catch (e) {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(

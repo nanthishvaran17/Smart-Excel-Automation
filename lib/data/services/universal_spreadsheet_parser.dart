@@ -512,57 +512,152 @@ class UniversalSpreadsheetParser {
     return String.fromCharCodes(codeUnits).replaceFirst('\uFEFF', '');
   }
 
-  /// Parses CSV, TSV, semicolon, or pipe-delimited text into trimmed non-empty rows.
+  /// Parses CSV, TSV, semicolon, pipe, fixed-width `.prn`, and Excel `sep=...`
+  /// files (including messy CSVs with unclosed quotes) into trimmed non-empty rows.
   static List<List<String>> parseDelimitedRows(String text) {
-    final cleaned = text
+    var cleaned = text
         .replaceFirst('\uFEFF', '')
         .replaceAll('\r\n', '\n')
         .replaceAll('\r', '\n');
     if (cleaned.trim().isEmpty) return const [];
 
-    final sampleLines = cleaned
-        .split('\n')
-        .where((l) => l.trim().isNotEmpty)
-        .take(5)
-        .toList();
-    final sampleText = sampleLines.join('\n');
-
-    String? bestDelimiter;
-    var bestHits = 0;
-    for (final d in const ['\t', ',', ';', '|']) {
-      final hits = d.allMatches(sampleText).length;
-      if (hits > bestHits) {
-        bestHits = hits;
-        bestDelimiter = d;
+    // 1. Handle Excel `sep=;` / `sep=,` / `sep=\t` directive on first line
+    String? explicitDelim;
+    final lines = cleaned.split('\n');
+    if (lines.isNotEmpty) {
+      final firstTrim = lines.first.trim();
+      final sepMatch = RegExp(
+        r'^sep\s*=\s*(.+)$',
+        caseSensitive: false,
+      ).firstMatch(firstTrim);
+      if (sepMatch != null) {
+        final rawSep = sepMatch.group(1)!.trim();
+        explicitDelim = rawSep == r'\t' ? '\t' : rawSep.substring(0, 1);
+        cleaned = lines.skip(1).join('\n');
       }
     }
+    if (cleaned.trim().isEmpty) return const [];
 
-    List<List<dynamic>> convertWith(String delim) {
-      return CsvToListConverter(
-        eol: '\n',
-        fieldDelimiter: delim,
-        shouldParseNumbers: false,
-      ).convert(cleaned);
-    }
+    final nonEmptyLines = cleaned
+        .split('\n')
+        .where((l) => l.trim().isNotEmpty)
+        .toList();
+    final sampleLines = nonEmptyLines.take(15).toList();
+    final sampleText = sampleLines.join('\n');
 
-    var rows = convertWith(bestDelimiter ?? ',');
-    if (rows.isNotEmpty && rows.first.length == 1) {
-      for (final d in const ['\t', ';', '|', ',']) {
-        if (d == bestDelimiter) continue;
-        if (sampleText.contains(d)) {
-          final alt = convertWith(d);
-          if (alt.isNotEmpty && alt.first.length > rows.first.length) {
-            rows = alt;
-            break;
-          }
+    String? bestDelimiter = explicitDelim;
+    if (bestDelimiter == null) {
+      var bestScore = -1;
+      for (final d in const ['\t', ',', ';', '|']) {
+        final counts = sampleLines
+            .map((l) => d.allMatches(l).length)
+            .where((c) => c > 0)
+            .toList();
+        if (counts.isEmpty) continue;
+        // Prefer delimiter present across multiple rows with consistent counts
+        final score = counts.length * 10 + counts.fold<int>(0, (a, b) => a + b);
+        if (score > bestScore) {
+          bestScore = score;
+          bestDelimiter = d;
         }
       }
     }
 
-    return rows
-        .map((r) => r.map((c) => c.toString().trim()).toList())
-        .where((r) => r.any((c) => c.isNotEmpty))
-        .toList();
+    final delim = bestDelimiter ?? ',';
+    List<List<String>> parsed = const [];
+    try {
+      final rawRows = CsvToListConverter(
+        eol: '\n',
+        fieldDelimiter: delim,
+        shouldParseNumbers: false,
+      ).convert(cleaned);
+      parsed = rawRows
+          .map((r) => r.map((c) => c.toString().trim()).toList())
+          .where((r) => r.any((c) => c.isNotEmpty))
+          .toList();
+    } catch (_) {
+      parsed = const [];
+    }
+
+    // Rescue messy CSVs where an unclosed `"` collapsed many lines into 1 giant row
+    if (parsed.isEmpty ||
+        (nonEmptyLines.length >= 3 && parsed.length * 2 < nonEmptyLines.length)) {
+      final tolerant = _parseLineByLineDelimited(nonEmptyLines, delim);
+      if (tolerant.length > parsed.length) {
+        parsed = tolerant;
+      }
+    }
+
+    // If still single-column across rows, try colon or fixed-width multi-space (.prn)
+    if (parsed.isNotEmpty &&
+        parsed.every((r) => r.length <= 1) &&
+        explicitDelim == null) {
+      final spaceSplitRows = nonEmptyLines
+          .where((l) => RegExp(r'\S\s{2,}\S').hasMatch(l))
+          .toList();
+      if (spaceSplitRows.length >= 2) {
+        return nonEmptyLines
+            .map((l) => l.trim().split(RegExp(r'\s{2,}')).map((c) => c.trim()).toList())
+            .where((r) => r.any((c) => c.isNotEmpty))
+            .toList();
+      }
+      final colonRows = nonEmptyLines
+          .where((l) => RegExp(r'^[^:\n]{1,40}:\s+\S+').hasMatch(l.trim()))
+          .toList();
+      if (colonRows.length >= 2 && !sampleText.contains('http')) {
+        return nonEmptyLines.map((l) {
+          final idx = l.indexOf(':');
+          if (idx > 0) {
+            return [l.substring(0, idx).trim(), l.substring(idx + 1).trim()];
+          }
+          return [l.trim()];
+        }).toList();
+      }
+    }
+
+    return parsed;
+  }
+
+  /// Quote-tolerant line-by-line CSV parser for real-world dirty exports with
+  /// stray inch marks (`15" Screen`) or unbalanced quotes.
+  static List<List<String>> _parseLineByLineDelimited(
+    List<String> lines,
+    String delim,
+  ) {
+    final delimUnit = delim.codeUnitAt(0);
+    final rows = <List<String>>[];
+    for (final line in lines) {
+      final cells = <String>[];
+      final buf = StringBuffer();
+      var inQuotes = false;
+      for (var i = 0; i < line.length; i++) {
+        final ch = line.codeUnitAt(i);
+        if (ch == 0x22 /* " */) {
+          if (inQuotes && i + 1 < line.length && line.codeUnitAt(i + 1) == 0x22) {
+            buf.write('"');
+            i++;
+          } else {
+            // Treat quote as closing/opening only if another quote exists ahead on this line
+            // or we are already closing an opening quote at field start.
+            final hasClosingQuote =
+                !inQuotes && line.indexOf('"', i + 1) != -1 && buf.isEmpty;
+            if (inQuotes || hasClosingQuote) {
+              inQuotes = !inQuotes;
+            } else {
+              buf.write('"');
+            }
+          }
+        } else if (ch == delimUnit && !inQuotes) {
+          cells.add(buf.toString().trim());
+          buf.clear();
+        } else {
+          buf.writeCharCode(ch);
+        }
+      }
+      cells.add(buf.toString().trim());
+      if (cells.any((c) => c.isNotEmpty)) rows.add(cells);
+    }
+    return rows;
   }
 
   /// Parses SpreadsheetML `.xml`, HTML `<table>` exports (including multi-table),

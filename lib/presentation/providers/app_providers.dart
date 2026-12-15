@@ -2090,15 +2090,71 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     await loadAll(skipGoogleSilentAuth: true);
   }
 
-  Future<void> renameSession(ScanSession session, String newTitle) async {
-    final clean = newTitle.trim();
-    if (clean.isEmpty) return;
-    final updated = session.copyWith(
-      title: clean,
-      updatedAt: DateTime.now(),
+  Future<ExcelWorkbookPreview?> renameActiveWorkbookTitle(
+    String newTitle, {
+    ScanSession? targetSession,
+  }) async {
+    final clean = newTitle
+        .replaceAll(RegExp(r'\.xlsx$', caseSensitive: false), '')
+        .trim();
+    if (clean.isEmpty) return state.excelPreview;
+
+    final excelSvc = ref.read(excelServiceProvider);
+    final storage = ref.read(storageRepositoryProvider);
+    final session = targetSession ?? state.activeSession;
+    final currentPath = session?.excelFilePath ?? state.excelPreview?.filePath;
+    if (currentPath == null || currentPath.isEmpty) return state.excelPreview;
+
+    final renamedPath = await excelSvc.renameWorkbookFile(
+      sourcePath: currentPath,
+      newTitle: clean,
     );
-    await ref.read(storageRepositoryProvider).saveSession(updated);
+
+    if (session != null) {
+      await storage.saveSession(
+        session.copyWith(
+          title: clean,
+          excelFilePath: renamedPath,
+          updatedAt: DateTime.now(),
+        ),
+      );
+    }
+    // Keep any other sessions referencing the same file path in sync
+    for (final s in state.sessions) {
+      if (s.id != session?.id && s.excelFilePath == currentPath) {
+        await storage.saveSession(
+          s.copyWith(
+            title: clean,
+            excelFilePath: renamedPath,
+            updatedAt: DateTime.now(),
+          ),
+        );
+      }
+    }
+
+    final googleCfg = state.googleExcelConfig;
+    if (googleCfg != null && googleCfg.localMirrorPath == currentPath) {
+      final updatedCfg = googleCfg.copyWith(localMirrorPath: renamedPath);
+      await ref.read(googleSheetsServiceProvider).saveConfig(updatedCfg);
+    }
+
+    final isTargetActive = targetSession == null ||
+        state.activeSession?.id == session?.id ||
+        state.excelPreview?.filePath == currentPath;
+    ExcelWorkbookPreview? refreshed;
+    if (isTargetActive && await File(renamedPath).exists()) {
+      refreshed = await excelSvc.inspectWorkbook(
+        renamedPath,
+        preferredSheet: state.excelPreview?.activeSheet ?? session?.sheetName,
+      );
+      state = state.copyWith(excelPreview: refreshed);
+    }
     await loadAll(skipGoogleSilentAuth: true);
+    return refreshed ?? state.excelPreview;
+  }
+
+  Future<void> renameSession(ScanSession session, String newTitle) async {
+    await renameActiveWorkbookTitle(newTitle, targetSession: session);
   }
 
   Future<void> togglePinSession(ScanSession session) async {

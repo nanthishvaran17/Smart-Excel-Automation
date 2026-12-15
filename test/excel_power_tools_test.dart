@@ -10,6 +10,7 @@ import 'package:smart_mark_scan/data/services/excel_automation_service.dart';
 import 'package:smart_mark_scan/data/services/excel_service.dart';
 import 'package:smart_mark_scan/data/services/ocr_service.dart';
 import 'package:smart_mark_scan/domain/entities/governance.dart';
+import 'package:smart_mark_scan/domain/entities/scanning.dart';
 import 'package:smart_mark_scan/domain/services/validation_engine.dart';
 import 'package:smart_mark_scan/presentation/providers/app_providers.dart';
 import 'package:smart_mark_scan/presentation/screens/setup_screen.dart';
@@ -1363,6 +1364,114 @@ Rice ₹320
       expect(find.text('Add Row'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    test(
+        'ExcelService.renameWorkbookFile and exportWorkbookPreviewToCsv keep disk filename & CSV export accurate',
+        () async {
+      final tmp = await Directory.systemTemp.createTemp('sms_rename_csv_');
+      addTearDown(() => tmp.delete(recursive: true));
+      final excelSvc = ExcelService(documentsDirectoryProvider: () async => tmp);
+
+      final path = await excelSvc.createNewWorkbook(
+        title: 'Old_Title',
+        sheetName: 'Ledger',
+        headers: ['Item', 'Amount'],
+        initialRows: [
+          ['Sugar', '120'],
+        ],
+      );
+      final renamed = await excelSvc.renameWorkbookFile(
+        sourcePath: path,
+        newTitle: 'Shop Monthly Budget',
+      );
+      expect(File(renamed).existsSync(), isTrue);
+      expect(File(path).existsSync(), isFalse);
+      expect(renamed.endsWith('Shop_Monthly_Budget.xlsx'), isTrue);
+
+      final preview = await excelSvc.inspectWorkbook(renamed);
+      final csvPath = await excelSvc.exportWorkbookPreviewToCsv(preview);
+      final csvText = await File(csvPath).readAsString();
+      expect(csvText, contains('Item,Amount'));
+      expect(csvText, contains('Sugar,120'));
+    });
+
+    testWidgets(
+        'ExcelPreviewSheet lets user edit Excel title from AppBar & opens flat Tools & Style options cleanly at 360x640',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      const preview = ExcelWorkbookPreview(
+        filePath: 'C:/tmp/old_sheet.xlsx',
+        fileName: 'Old_Sheet.xlsx',
+        sheetNames: ['Sheet1'],
+        activeSheet: 'Sheet1',
+        headerRowIndex: 0,
+        headers: ['Name', 'Total'],
+        sampleRows: [
+          ['Arun', '500'],
+        ],
+        sampleRowSheetIndices: [1],
+        keyColumnLetter: 'A',
+        keyToRowIndex: {'Arun': 1},
+        totalDataRows: 1,
+      );
+      final policy = SheetAccessPolicy(
+        sheetKey: 'local:old_sheet.xlsx',
+        sheetLabel: 'Old_Sheet.xlsx',
+        accessMode: SheetAccessMode.edit,
+        ownerId: 'USR-LOCAL-01',
+        ownerName: 'Sheet Owner',
+        ownerEmail: 'owner@gmail.com',
+        updatedAt: DateTime(2026, 12, 15),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            workspaceProvider.overrideWith(
+              () => _AccessTestWorkspaceNotifier(preview, policy),
+            ),
+          ],
+          child: SmartMarkScanApp(
+            homeOverride: Scaffold(
+              body: Builder(
+                builder: (context) => Center(
+                  child: FilledButton(
+                    onPressed: () =>
+                        showExcelWorkbookPreviewSheet(context, preview),
+                    child: const Text('Open Title Edit Test'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Open Title Edit Test'));
+      await tester.pumpAndSettle();
+
+      // Open Tools & Style -> verifies flat categorized list + Rename action
+      await tester.tap(find.text('Tools & Style'));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit Excel Title (Rename)'), findsOneWidget);
+      expect(find.text('Import, Voice & Data Tools'), findsOneWidget);
+      expect(find.text('Voice Dictate Row'), findsOneWidget);
+
+      await tester.tap(find.text('Edit Excel Title (Rename)'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Edit Excel Title'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, 'New_Sales_Sheet');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('New_Sales_Sheet.xlsx'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   }
 }
 
@@ -1376,6 +1485,29 @@ class _AccessTestWorkspaceNotifier extends WorkspaceNotifier {
         excelPreview: _initialPreview,
         activeSheetPolicy: _initialPolicy,
       );
+
+  @override
+  Future<ExcelWorkbookPreview?> renameActiveWorkbookTitle(
+    String newTitle, {
+    ScanSession? targetSession,
+  }) async {
+    final clean = newTitle.trim();
+    final updated = ExcelWorkbookPreview(
+      filePath: _initialPreview.filePath,
+      fileName: clean.endsWith('.xlsx') ? clean : '$clean.xlsx',
+      sheetNames: _initialPreview.sheetNames,
+      activeSheet: _initialPreview.activeSheet,
+      headerRowIndex: _initialPreview.headerRowIndex,
+      headers: _initialPreview.headers,
+      sampleRows: _initialPreview.sampleRows,
+      sampleRowSheetIndices: _initialPreview.sampleRowSheetIndices,
+      keyColumnLetter: _initialPreview.keyColumnLetter,
+      keyToRowIndex: _initialPreview.keyToRowIndex,
+      totalDataRows: _initialPreview.totalDataRows,
+    );
+    state = state.copyWith(excelPreview: updated);
+    return updated;
+  }
 
   @override
   Future<void> updateActiveSheetAccessMode({

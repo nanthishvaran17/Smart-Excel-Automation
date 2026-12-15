@@ -315,7 +315,7 @@ class ExcelService {
   static String cleanDisplayTitle(String fileName) {
     final withoutExt = fileName.replaceAll(
       RegExp(
-        r'\.(xlsx|xlsm|xltx|xltm|xlam|xls|ods|fods|csv|tsv|tab|txt|xml|html|htm)$',
+        r'\.(xlsx|xlsm|xltx|xltm|xlam|xls|ods|fods|csv|tsv|tab|prn|dat|txt|xml|html|htm)$',
         caseSensitive: false,
       ),
       '',
@@ -635,6 +635,8 @@ class ExcelService {
       '.csv',
       '.tsv',
       '.tab',
+      '.prn',
+      '.dat',
       '.txt',
       '.html',
       '.htm',
@@ -1525,6 +1527,70 @@ class ExcelService {
       return "'$raw";
     }
     return raw;
+  }
+
+  /// Safely renames an `.xlsx` file on disk inside the same directory, avoiding
+  /// collisions and returning the new path.
+  Future<String> renameWorkbookFile({
+    required String sourcePath,
+    required String newTitle,
+  }) async {
+    final srcFile = File(sourcePath);
+    if (!await srcFile.exists()) return sourcePath;
+    final cleanStem = newTitle
+        .replaceAll(
+          RegExp(r'\.(xlsx|xlsm|csv|tsv)$', caseSensitive: false),
+          '',
+        )
+        .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F]+'), '_')
+        .replaceAll(RegExp(r'\s+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    final safeStem = cleanStem.isEmpty ? 'Sheet' : cleanStem;
+    final dir = Directory(p.dirname(sourcePath));
+    final currentNorm = p.normalize(sourcePath).toLowerCase();
+    var targetPath = p.join(dir.path, '$safeStem.xlsx');
+    if (p.normalize(targetPath).toLowerCase() == currentNorm) {
+      return sourcePath;
+    }
+    var suffix = 2;
+    while (await File(targetPath).exists()) {
+      if (p.normalize(targetPath).toLowerCase() == currentNorm) {
+        return sourcePath;
+      }
+      targetPath = p.join(dir.path, '${safeStem}_$suffix.xlsx');
+      suffix++;
+    }
+    final renamed = await srcFile.rename(targetPath);
+    return renamed.path;
+  }
+
+  /// Exports active Excel sheet headers + rows into a clean RFC-4180 CSV file.
+  Future<String> exportWorkbookPreviewToCsv(
+    ExcelWorkbookPreview preview,
+  ) async {
+    final dir = await _documentsDirectoryProvider();
+    final exportDir = Directory(p.join(dir.path, 'exports'));
+    if (!await exportDir.exists()) {
+      await exportDir.create(recursive: true);
+    }
+    final safeName = cleanDisplayTitle(preview.fileName)
+        .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    final stem = safeName.isEmpty ? 'Export_Sheet' : safeName;
+    final csvPath = p.join(
+      exportDir.path,
+      '${stem}_${DateTime.now().millisecondsSinceEpoch}.csv',
+    );
+    final rows = <List<dynamic>>[
+      if (preview.headers.isNotEmpty)
+        preview.headers.map(_sanitizeCsvCell).toList(),
+      ...preview.sampleRows.map(
+        (r) => r.map(_sanitizeCsvCell).toList(),
+      ),
+    ];
+    final csvString = const ListToCsvConverter().convert(rows);
+    await File(csvPath).writeAsString(csvString, flush: true);
+    return csvPath;
   }
 
   /// Exports scanned results to a clean RFC-4180 CSV file (with formula-injection guard).

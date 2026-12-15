@@ -18,6 +18,7 @@ import '../../domain/entities/scanning.dart';
 import '../providers/app_providers.dart';
 import 'excel_charts_sheet.dart';
 import 'excel_power_sheets.dart';
+import 'files_trash_sheet.dart';
 import 'google_drive_picker_sheet.dart';
 import 'scan_to_sheet_popup.dart';
 import 'sheet_access_dialog.dart';
@@ -80,6 +81,8 @@ Future<ExcelWorkbookPreview?> pickAndUploadExcelWorkbook(
       '.xltm',
       '.xlam',
       '.tab',
+      '.prn',
+      '.dat',
       '.html',
       '.htm',
       '.xml',
@@ -2791,6 +2794,48 @@ class _ExcelWorkbookEditorSheetState
     }
   }
 
+  Future<void> _renameWorkbookTitleDialog() async {
+    if (!_canEditSheet) {
+      await _enableEditAccessQuick();
+      return;
+    }
+    final currentTitle = ExcelService.cleanDisplayTitle(_preview.fileName);
+    final nextName = await showEditTitleDialog(
+      context,
+      dialogTitle: 'Edit Excel Title',
+      fieldLabel: 'Excel Title',
+      initialText: currentTitle.isEmpty ? _preview.fileName : currentTitle,
+    );
+    if (nextName == null || nextName.trim().isEmpty || !mounted) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _isBusy = true);
+    try {
+      final refreshed = await ref
+          .read(workspaceProvider.notifier)
+          .renameActiveWorkbookTitle(nextName.trim());
+      if (mounted) {
+        if (refreshed != null) {
+          setState(() => _preview = refreshed);
+        }
+        messenger.showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.accent,
+            content: Text('Renamed to "${nextName.trim()}"'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(backgroundColor: AppTheme.danger, content: Text('$e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
   Future<void> _showExcelToolsDrawer({
     required bool isDriveLinked,
     required List<List<String>> filteredRows,
@@ -2846,8 +2891,24 @@ class _ExcelWorkbookEditorSheetState
                     ),
                   ],
                 ),
+                if (canEdit)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(
+                      Icons.drive_file_rename_outline,
+                      color: AppTheme.primary,
+                    ),
+                    title: const Text('Edit Excel Title (Rename)'),
+                    subtitle: Text(
+                      ExcelService.cleanDisplayTitle(_preview.fileName),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => runTool(drawerCtx, _renameWorkbookTitleDialog),
+                  ),
                 if (policy != null) ...[
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 2),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: Icon(
@@ -3131,90 +3192,87 @@ class _ExcelWorkbookEditorSheetState
                         ),
                       ),
                     ],
-                  if (canEdit)
-                    ExpansionTile(
-                      tilePadding: EdgeInsets.zero,
-                      title: Text(
-                        'More Data Tools (Voice, Paste, Merge)',
-                        style: Theme.of(drawerCtx).textTheme.labelLarge,
-                      ),
-                    children: [
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.mic_rounded),
-                        title: const Text('Voice Dictate Row'),
-                        onTap: () => runTool(drawerCtx, () async {
-                          final updated = await showVoiceToRowSheet(
-                            parentCtx,
-                            ref,
-                            _preview,
-                          );
-                          if (updated != null && mounted) {
-                            setState(() => _preview = updated);
-                          }
-                        }),
-                      ),
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.content_paste_go_rounded),
-                        title: const Text('Paste Text to Excel'),
-                        onTap: () => runTool(drawerCtx, () async {
-                          final updated = await showPasteTextToExcelSheet(
-                            parentCtx,
-                            ref,
-                            _preview,
-                          );
-                          if (updated != null && mounted) {
-                            setState(() => _preview = updated);
-                          }
-                        }),
-                      ),
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.compare_arrows_rounded),
-                        title: const Text('Compare / VLOOKUP'),
-                        onTap: () => runTool(drawerCtx, () async {
-                          final updated = await showCompareTwoSheetsSheet(
-                            parentCtx,
-                            ref,
-                            _preview,
-                          );
-                          if (updated != null && mounted) {
-                            setState(() => _preview = updated);
-                          }
-                        }),
-                      ),
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.call_merge_rounded),
-                        title: const Text('Merge or Split Tabs'),
-                        onTap: () => runTool(drawerCtx, () async {
-                          final updated = await showMergeOrSplitWorkbooksSheet(
-                            parentCtx,
-                            ref,
-                            _preview,
-                          );
-                          if (updated != null && mounted) {
-                            setState(() => _preview = updated);
-                          }
-                        }),
-                      ),
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.ios_share_rounded),
-                        title: const Text('Export Filtered Summary'),
-                        onTap: () => runTool(
-                          drawerCtx,
-                          () => showExportFilteredSheet(
-                            parentCtx,
-                            ref,
-                            _preview,
-                            filteredRows,
-                          ),
+                  if (canEdit) ...[
+                    const Divider(height: 16),
+                    Text(
+                      'Import, Voice & Data Tools',
+                      style: Theme.of(drawerCtx).textTheme.labelLarge,
+                    ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.mic_rounded),
+                      title: const Text('Voice Dictate Row'),
+                      onTap: () => runTool(drawerCtx, () async {
+                        final updated = await showVoiceToRowSheet(
+                          parentCtx,
+                          ref,
+                          _preview,
+                        );
+                        if (updated != null && mounted) {
+                          setState(() => _preview = updated);
+                        }
+                      }),
+                    ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.content_paste_go_rounded),
+                      title: const Text('Paste Text to Excel'),
+                      onTap: () => runTool(drawerCtx, () async {
+                        final updated = await showPasteTextToExcelSheet(
+                          parentCtx,
+                          ref,
+                          _preview,
+                        );
+                        if (updated != null && mounted) {
+                          setState(() => _preview = updated);
+                        }
+                      }),
+                    ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.compare_arrows_rounded),
+                      title: const Text('Compare / VLOOKUP'),
+                      onTap: () => runTool(drawerCtx, () async {
+                        final updated = await showCompareTwoSheetsSheet(
+                          parentCtx,
+                          ref,
+                          _preview,
+                        );
+                        if (updated != null && mounted) {
+                          setState(() => _preview = updated);
+                        }
+                      }),
+                    ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.call_merge_rounded),
+                      title: const Text('Merge or Split Tabs'),
+                      onTap: () => runTool(drawerCtx, () async {
+                        final updated = await showMergeOrSplitWorkbooksSheet(
+                          parentCtx,
+                          ref,
+                          _preview,
+                        );
+                        if (updated != null && mounted) {
+                          setState(() => _preview = updated);
+                        }
+                      }),
+                    ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.ios_share_rounded),
+                      title: const Text('Export Filtered Summary'),
+                      onTap: () => runTool(
+                        drawerCtx,
+                        () => showExportFilteredSheet(
+                          parentCtx,
+                          ref,
+                          _preview,
+                          filteredRows,
                         ),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ],
                 if (isDriveLinked)
                   ListTile(
@@ -3391,24 +3449,45 @@ class _ExcelWorkbookEditorSheetState
           icon: const Icon(Icons.arrow_back_rounded),
         ),
         titleSpacing: 0,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              _preview.fileName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
+        title: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: (_isBusy || !canEditSheet) ? null : _renameWorkbookTitleDialog,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        _preview.fileName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
+                    ),
+                    if (canEditSheet) ...[
+                      const SizedBox(width: 4),
+                      Icon(
+                        Icons.edit_outlined,
+                        size: 14,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ],
+                  ],
+                ),
+                Text(
+                  '${_preview.activeSheet} • ${_preview.totalDataRows} rows • $colCount cols${isDriveLinked ? ' • Drive Synced' : ''}${policy != null && policy.accessMode != SheetAccessMode.edit ? ' • ${policy.accessMode.label}' : ''}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
             ),
-            Text(
-              '${_preview.activeSheet} • ${_preview.totalDataRows} rows • $colCount cols${isDriveLinked ? ' • Drive Synced' : ''}${policy != null && policy.accessMode != SheetAccessMode.edit ? ' • ${policy.accessMode.label}' : ''}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
+          ),
         ),
         actions: [
           if (colCount > 0) ...[

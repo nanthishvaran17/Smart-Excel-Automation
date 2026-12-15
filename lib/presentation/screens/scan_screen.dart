@@ -441,8 +441,17 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
 
           if (pass1Good) {
             finalGrid = grid1;
+          } else if (fromAutoCapture) {
+            // Keep Auto Scan super responsive: skip slow Cloud AI & heavy passes on blurry/moving frames.
+            if (mounted) {
+              setState(() {
+                _autoStatusIsSuccess = false;
+                _autoStatusMessage = 'Hold steady over the table...';
+              });
+            }
+            return;
           } else {
-            // Only escalate to Cloud AI or heavy Paper Normalization when Pass 1 was weak/garbled.
+            // Only escalate to Cloud AI or heavy Paper Normalization on manual shutter when Pass 1 was weak.
             DetectedTableGrid? aiGrid;
             if (settings.useAiVisionOcr) {
               final aiSvc = ref.read(aiVisionOcrServiceProvider);
@@ -705,6 +714,15 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             !TableDetectorService.isLikelyGarbledRawText(firstOcr.rawText);
 
         if (!localLooksGood) {
+          if (fromAutoCapture) {
+            if (mounted) {
+              setState(() {
+                _autoStatusIsSuccess = false;
+                _autoStatusMessage = 'Align text cleanly inside frame...';
+              });
+            }
+            return;
+          }
           if (!isSample &&
               mode != ScanMode.singleValue &&
               settings.useAiVisionOcr) {
@@ -2130,6 +2148,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final ws = ref.watch(workspaceProvider);
+    final settings = ref.watch(appSettingsProvider);
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -2313,6 +2332,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               child: Row(
                 children: [
                   Expanded(
+                    flex: 2,
                     child: Align(
                       alignment: Alignment.centerLeft,
                       child: InkWell(
@@ -2320,7 +2340,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                         onTap: _openQuickSheetPicker,
                         child: Container(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
+                            horizontal: 10,
                             vertical: 7,
                           ),
                           decoration: BoxDecoration(
@@ -2335,7 +2355,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                                 size: 15,
                                 color: AppTheme.accent,
                               ),
-                              const SizedBox(width: 6),
+                              const SizedBox(width: 5),
                               Flexible(
                                 child: Text(
                                   ws.excelPreview != null
@@ -2365,66 +2385,147 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                     ),
                   ),
                   const SizedBox(width: 6),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(20),
-                    onTap: _toggleAutoCapture,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: _autoCapture
-                            ? AppTheme.accent
-                            : Colors.black.withValues(alpha: 0.58),
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            _autoCapture
-                                ? Icons.timer_rounded
-                                : Icons.timer_off_outlined,
-                            size: 15,
-                            color: Colors.white,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            l10n.t('auto_capture'),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
+                  Flexible(
+                    flex: 3,
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Tooltip(
+                              message:
+                                  'Quick Scan (1-tap direct save without popup)',
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(20),
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  final next = !settings.skipPopupQuickConvert;
+                                  ref
+                                      .read(appSettingsProvider.notifier)
+                                      .setSkipPopupQuickConvert(next);
+                                  setState(() {
+                                    _autoStatusIsSuccess = next;
+                                    _autoStatusMessage = next
+                                        ? 'Quick Save ON • Scans save straight to Excel'
+                                        : null;
+                                  });
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 7,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: settings.skipPopupQuickConvert
+                                        ? AppTheme.warning
+                                        : Colors.black.withValues(alpha: 0.58),
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.bolt_rounded,
+                                        size: 15,
+                                        color: Colors.white,
+                                      ),
+                                      SizedBox(width: 3),
+                                      Text(
+                                        'Quick',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 5),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(20),
+                              onTap: _toggleAutoCapture,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 7,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: _autoCapture
+                                      ? AppTheme.accent
+                                      : Colors.black.withValues(alpha: 0.58),
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      _autoCapture
+                                          ? Icons.timer_rounded
+                                          : Icons.timer_off_outlined,
+                                      size: 15,
+                                      color: Colors.white,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      l10n.t('auto_capture'),
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            IconButton.filledTonal(
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 36,
+                                height: 36,
+                              ),
+                              style: IconButton.styleFrom(
+                                backgroundColor:
+                                    Colors.black.withValues(alpha: 0.58),
+                                foregroundColor:
+                                    _flashOn ? Colors.amber : Colors.white,
+                              ),
+                              tooltip: l10n.t('flash'),
+                              onPressed: _toggleFlash,
+                              icon: Icon(
+                                _flashOn
+                                    ? Icons.flash_on_rounded
+                                    : Icons.flash_off_rounded,
+                                size: 19,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            IconButton.filledTonal(
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 36,
+                                height: 36,
+                              ),
+                              style: IconButton.styleFrom(
+                                backgroundColor:
+                                    Colors.black.withValues(alpha: 0.58),
+                                foregroundColor: Colors.white,
+                              ),
+                              tooltip: 'Scanner Options',
+                              onPressed: _openScannerToolsSheet,
+                              icon:
+                                  const Icon(Icons.more_horiz_rounded, size: 19),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  IconButton.filledTonal(
-                    style: IconButton.styleFrom(
-                      backgroundColor: Colors.black.withValues(alpha: 0.58),
-                      foregroundColor: _flashOn ? Colors.amber : Colors.white,
-                    ),
-                    tooltip: l10n.t('flash'),
-                    onPressed: _toggleFlash,
-                    icon: Icon(
-                      _flashOn
-                          ? Icons.flash_on_rounded
-                          : Icons.flash_off_rounded,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  IconButton.filledTonal(
-                    style: IconButton.styleFrom(
-                      backgroundColor: Colors.black.withValues(alpha: 0.58),
-                      foregroundColor: Colors.white,
-                    ),
-                    tooltip: 'Scanner Options',
-                    onPressed: _openScannerToolsSheet,
-                    icon: const Icon(Icons.more_horiz_rounded),
                   ),
                 ],
               ),

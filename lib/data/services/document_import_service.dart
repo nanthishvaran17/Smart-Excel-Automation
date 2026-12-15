@@ -60,6 +60,8 @@ class DocumentImportService {
     '.csv',
     '.tsv',
     '.tab',
+    '.prn',
+    '.dat',
   };
 
   static const Set<String> imageExtensions = {
@@ -78,6 +80,8 @@ class DocumentImportService {
     '.csv',
     '.tsv',
     '.tab',
+    '.prn',
+    '.dat',
     '.xls',
     '.ods',
     '.fods',
@@ -88,9 +92,18 @@ class DocumentImportService {
     '.pptx',
     '.ppt',
     '.docx',
+    '.doc',
+    '.odt',
+    '.odp',
+    '.rtf',
+    '.vcf',
     '.txt',
     '.log',
     '.md',
+    '.yaml',
+    '.yml',
+    '.ini',
+    '.sql',
     '.json',
     '.xml',
     '.html',
@@ -307,6 +320,85 @@ class DocumentImportService {
       );
     }
 
+    if (ext == '.doc') {
+      onProgress?.call('Extracting text from .doc Word file...');
+      final lines = _extractReadableStringsFromLegacyBinary(data);
+      final grid = buildGridFromLines(lines, defaultHeaders: const ['Section', 'Content']);
+      if (grid.cells.isEmpty) {
+        throw const FormatException(
+          'Could not read text from this legacy .doc binary file. Save as .docx or .pdf and try again.',
+        );
+      }
+      final outGrid = numbersOnly ? TableDetectorService.toNumbersOnlyGrid(grid) : grid;
+      return DocumentImportExtraction(
+        sourceFileName: originalFileName,
+        suggestedSheetTitle: suggestedTitle,
+        formatLabel: 'DOC',
+        isDirectWorkbook: false,
+        tableGrid: outGrid,
+        summaryLabel: 'DOC • ${outGrid.cells.length} rows × ${outGrid.colCount} cols',
+      );
+    }
+
+    if (ext == '.odt' || ext == '.odp') {
+      onProgress?.call('Reading OpenDocument ($originalFileName)...');
+      final grid = _extractGridFromOpenDocumentTextOrSlides(data);
+      if (grid.cells.isEmpty) {
+        throw FormatException(
+          'No readable tables or paragraphs found inside this $ext file.',
+        );
+      }
+      final outGrid = numbersOnly ? TableDetectorService.toNumbersOnlyGrid(grid) : grid;
+      final fmtLabel = ext.replaceFirst('.', '').toUpperCase();
+      return DocumentImportExtraction(
+        sourceFileName: originalFileName,
+        suggestedSheetTitle: suggestedTitle,
+        formatLabel: fmtLabel,
+        isDirectWorkbook: false,
+        tableGrid: outGrid,
+        summaryLabel:
+            '$fmtLabel • ${outGrid.cells.length} rows × ${outGrid.colCount} cols',
+      );
+    }
+
+    if (ext == '.rtf') {
+      onProgress?.call('Reading RTF document ($originalFileName)...');
+      final plainText = _stripRtfToPlainLines(
+        UniversalSpreadsheetParser.decodeSpreadsheetText(data),
+      );
+      final grid = extractGridFromTextOrMarkup(plainText, extension: '.txt');
+      if (grid.cells.isEmpty) {
+        throw const FormatException('No readable text found inside this .rtf file.');
+      }
+      final outGrid = numbersOnly ? TableDetectorService.toNumbersOnlyGrid(grid) : grid;
+      return DocumentImportExtraction(
+        sourceFileName: originalFileName,
+        suggestedSheetTitle: suggestedTitle,
+        formatLabel: 'RTF',
+        isDirectWorkbook: false,
+        tableGrid: outGrid,
+        summaryLabel: 'RTF • ${outGrid.cells.length} rows × ${outGrid.colCount} cols',
+      );
+    }
+
+    if (ext == '.vcf') {
+      onProgress?.call('Extracting contacts ($originalFileName)...');
+      final vcfText = UniversalSpreadsheetParser.decodeSpreadsheetText(data);
+      final grid = _extractVcfContactsGrid(vcfText);
+      if (grid.cells.isEmpty) {
+        throw const FormatException('No contacts found in this .vcf file.');
+      }
+      final outGrid = numbersOnly ? TableDetectorService.toNumbersOnlyGrid(grid) : grid;
+      return DocumentImportExtraction(
+        sourceFileName: originalFileName,
+        suggestedSheetTitle: suggestedTitle,
+        formatLabel: 'VCF',
+        isDirectWorkbook: false,
+        tableGrid: outGrid,
+        summaryLabel: 'VCF • ${outGrid.cells.length} contacts',
+      );
+    }
+
     if (ext == '.pdf') {
       onProgress?.call('Scanning PDF pages ($originalFileName)...');
       return _extractFromPdfBytes(
@@ -342,12 +434,16 @@ class DocumentImportService {
     if (ext == '.txt' ||
         ext == '.log' ||
         ext == '.md' ||
+        ext == '.yaml' ||
+        ext == '.yml' ||
+        ext == '.ini' ||
+        ext == '.sql' ||
         ext == '.json' ||
         ext == '.html' ||
         ext == '.htm' ||
         ext == '.xml') {
       onProgress?.call('Converting ${ext.toUpperCase()} into table rows...');
-      final raw = utf8.decode(data, allowMalformed: true);
+      final raw = UniversalSpreadsheetParser.decodeSpreadsheetText(data);
       final grid = extractGridFromTextOrMarkup(raw, extension: ext);
       if (grid.cells.isEmpty) {
         throw const FormatException(
@@ -367,7 +463,7 @@ class DocumentImportService {
     }
 
     throw FormatException(
-      'Unsupported file format "$ext". Supported: Excel (.xlsx/.csv), PDF, PPT/PPTX, DOCX, TXT, and Images (.jpg/.png).',
+      'Unsupported file format "$ext". Supported: Excel/CSV (.xlsx/.xlsm/.xls/.ods/.csv/.tsv/.prn), PDF, Word (.docx/.doc/.odt/.rtf), PPT/PPTX, TXT/JSON/HTML/XML/VCF, and Images.',
     );
   }
 
@@ -895,6 +991,122 @@ class DocumentImportService {
     );
   }
 
+  static DetectedTableGrid _extractGridFromOpenDocumentTextOrSlides(
+    Uint8List bytes,
+  ) {
+    final odsTables = UniversalSpreadsheetParser.parseOdsBytes(bytes);
+    if (odsTables.isNotEmpty) {
+      final firstRows = odsTables.values.first;
+      if (firstRows.length >= 2 ||
+          (firstRows.isNotEmpty && firstRows.first.length >= 2)) {
+        return _gridFromMatrix(firstRows, hasHeaderRow: firstRows.length >= 2);
+      }
+    }
+    try {
+      final archive = ZipDecoder().decodeBytes(bytes);
+      final content = archive.files.cast<ArchiveFile?>().firstWhere(
+            (f) => f != null && f.name.toLowerCase() == 'content.xml',
+            orElse: () => null,
+          );
+      if (content != null) {
+        final rawXml = UniversalSpreadsheetParser.decodeSpreadsheetText(
+          Uint8List.fromList(content.content as List<int>),
+        );
+        final doc = XmlDocument.parse(rawXml);
+        final lines = <String>[];
+        for (final node in doc.descendants.whereType<XmlElement>()) {
+          if (node.name.local == 'p' || node.name.local == 'h') {
+            final t = node.innerText.trim();
+            if (t.isNotEmpty) lines.add(t);
+          }
+        }
+        return buildGridFromLines(lines);
+      }
+    } catch (_) {}
+    return const DetectedTableGrid(
+      rowDividers: [0.1, 0.9],
+      colDividers: [0.1, 0.9],
+      detectedHeaders: ['Item'],
+      cells: [],
+      cellConfidences: [],
+    );
+  }
+
+  static String _stripRtfToPlainLines(String rtf) {
+    if (!rtf.trimLeft().startsWith(r'{\rtf')) return rtf;
+    var s = rtf
+        .replaceAll(
+          RegExp(r'\{\\(?:fonttbl|colortbl|stylesheet|info|pict|object)\b[^{}]*(?:\{[^{}]*\}[^{}]*)*\}'),
+          ' ',
+        )
+        .replaceAll(r'\tab', '\t')
+        .replaceAll(r'\cell', '\t')
+        .replaceAll(RegExp(r'\\(?:par|line|row)\b\s?'), '\n')
+        .replaceAllMapped(
+          RegExp(r"\\'([0-9a-fA-F]{2})"),
+          (m) => String.fromCharCode(int.parse(m.group(1)!, radix: 16)),
+        )
+        .replaceAllMapped(
+          RegExp(r'\\u(-?\d+)\??'),
+          (m) {
+            var code = int.tryParse(m.group(1)!) ?? 32;
+            if (code < 0) code += 65536;
+            return String.fromCharCode(code);
+          },
+        )
+        .replaceAll(RegExp(r'\\[a-zA-Z]+-?\d*\s?'), '')
+        .replaceAll('{', '')
+        .replaceAll('}', '');
+    return s
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .join('\n');
+  }
+
+  static DetectedTableGrid _extractVcfContactsGrid(String raw) {
+    final rows = <List<String>>[
+      ['Name', 'Phone', 'Email', 'Company'],
+    ];
+    final blocks = raw.split(RegExp(r'END:VCARD', caseSensitive: false));
+    for (final block in blocks) {
+      if (!block.toUpperCase().contains('BEGIN:VCARD')) continue;
+      String name = '';
+      String phone = '';
+      String email = '';
+      String org = '';
+      for (final line in block.split(RegExp(r'\r?\n'))) {
+        final t = line.trim();
+        final upper = t.toUpperCase();
+        final colon = t.indexOf(':');
+        if (colon <= 0) continue;
+        final val = t.substring(colon + 1).trim();
+        if (upper.startsWith('FN:') || upper.startsWith('FN;')) {
+          if (name.isEmpty) name = val;
+        } else if (upper.startsWith('TEL:') || upper.startsWith('TEL;')) {
+          if (phone.isEmpty) phone = val;
+        } else if (upper.startsWith('EMAIL:') || upper.startsWith('EMAIL;')) {
+          if (email.isEmpty) email = val;
+        } else if (upper.startsWith('ORG:') || upper.startsWith('ORG;')) {
+          if (org.isEmpty) org = val.replaceAll(';', ' ').trim();
+        }
+      }
+      if (name.isNotEmpty || phone.isNotEmpty || email.isNotEmpty) {
+        rows.add([name, phone, email, org]);
+      }
+    }
+    if (rows.length <= 1) {
+      return const DetectedTableGrid(
+        rowDividers: [0.1, 0.9],
+        colDividers: [0.1, 0.9],
+        detectedHeaders: ['Name'],
+        cells: [],
+        cellConfidences: [],
+      );
+    }
+    return _gridFromMatrix(rows, hasHeaderRow: true);
+  }
+
   Future<DocumentImportExtraction> _extractFromImageBytes(
     Uint8List rawBytes, {
     required String fileName,
@@ -907,6 +1119,34 @@ class DocumentImportService {
     required bool numbersOnly,
     String? hintContext,
   }) async {
+    // Fast local ML Kit OCR first (takes <500ms); escalate to Cloud AI only if
+    // local extraction is sparse, garbled, or empty.
+    if (ocrService != null && tableDetector != null) {
+      final elems = await ocrService.recognizeTableElementsFromBytes(rawBytes);
+      if (elems.isNotEmpty) {
+        var grid = await tableDetector.detectTableGridWithOcr(
+          rawBytes,
+          ocrElements: elems,
+        );
+        if (TableDetectorService.isCoherentTableGrid(grid) &&
+            !TableDetectorService.isLikelyGarbledOrSparseOcr(grid)) {
+          grid = TableDetectorService.predictSemanticHeadersAndRelations(grid);
+          final finalGrid =
+              numbersOnly ? TableDetectorService.toNumbersOnlyGrid(grid) : grid;
+          return DocumentImportExtraction(
+            sourceFileName: fileName,
+            suggestedSheetTitle: suggestedTitle,
+            formatLabel: formatLabel,
+            isDirectWorkbook: false,
+            tableGrid: finalGrid,
+            previewImageBytes: rawBytes,
+            summaryLabel:
+                '$formatLabel • ${finalGrid.cells.length} rows × ${finalGrid.colCount} cols',
+          );
+        }
+      }
+    }
+
     if (useAiVision && aiVisionService != null) {
       if (await aiVisionService.hasConfiguredApiKey()) {
         try {
@@ -932,30 +1172,7 @@ class DocumentImportService {
       }
     }
 
-    if (ocrService != null && tableDetector != null) {
-      final elems = await ocrService.recognizeTableElementsFromBytes(rawBytes);
-      if (elems.isNotEmpty) {
-        var grid = await tableDetector.detectTableGridWithOcr(
-          rawBytes,
-          ocrElements: elems,
-        );
-        if (TableDetectorService.isCoherentTableGrid(grid)) {
-          grid = TableDetectorService.predictSemanticHeadersAndRelations(grid);
-          final finalGrid =
-              numbersOnly ? TableDetectorService.toNumbersOnlyGrid(grid) : grid;
-          return DocumentImportExtraction(
-            sourceFileName: fileName,
-            suggestedSheetTitle: suggestedTitle,
-            formatLabel: formatLabel,
-            isDirectWorkbook: false,
-            tableGrid: finalGrid,
-            previewImageBytes: rawBytes,
-            summaryLabel:
-                '$formatLabel • ${finalGrid.cells.length} rows × ${finalGrid.colCount} cols',
-          );
-        }
-      }
-
+    if (ocrService != null) {
       final ocr = await ocrService.recognizeFromBytes(
         imageBytes: rawBytes,
         valueType: numbersOnly ? ColumnValueType.number : ColumnValueType.text,

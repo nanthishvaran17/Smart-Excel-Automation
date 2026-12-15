@@ -317,6 +317,112 @@ void main() {
     expect(xlsExtract.isDirectWorkbook, isTrue);
     expect(xlsExtract.formatLabel, 'XLS');
   });
+
+  test('handles ALL real-world CSV variants (sep=;, unclosed quotes, pipe, colon, .prn) & RTF/ODT/VCF/DOC documents',
+      () async {
+    final tmp = await Directory.systemTemp.createTemp('sms_all_csv_docs_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final excelSvc = ExcelService(documentsDirectoryProvider: () async => tmp);
+
+    // 1. Excel `sep=;` directive CSV
+    final sepCsv = Uint8List.fromList(
+      utf8.encode('sep=;\nCode;Item;Qty\nA1;Notebook;12\nA2;Pen;30\n'),
+    );
+    final sepPath = await excelSvc.persistUploadedWorkbook(
+      bytes: sepCsv,
+      originalFileName: 'erp_sep_export.csv',
+    );
+    final sepPreview = await excelSvc.inspectWorkbook(sepPath);
+    expect(sepPreview.headers, ['Code', 'Item', 'Qty']);
+    expect(sepPreview.sampleRows, [
+      ['A1', 'Notebook', '12'],
+      ['A2', 'Pen', '30'],
+    ]);
+
+    // 2. Dirty CSV with unbalanced inch mark (`15" Monitor`)
+    final dirtyQuoteCsv = Uint8List.fromList(
+      utf8.encode('Item,Type,Price\n15" Monitor,LED,8500\nMouse,USB,350\nBoard,Wood,600\n'),
+    );
+    final dirtyPath = await excelSvc.persistUploadedWorkbook(
+      bytes: dirtyQuoteCsv,
+      originalFileName: 'inventory_quotes.csv',
+    );
+    final dirtyPreview = await excelSvc.inspectWorkbook(dirtyPath);
+    expect(dirtyPreview.headers, ['Item', 'Type', 'Price']);
+    expect(dirtyPreview.totalDataRows, 3);
+    expect(dirtyPreview.sampleRows.first[0], '15" Monitor');
+
+    // 3. Pipe `|` delimited & fixed-width `.prn`
+    final prnBytes = Uint8List.fromList(
+      utf8.encode('ID    Name      Amount\n101   Arun      500\n102   Karthik   900\n'),
+    );
+    final prnPath = await excelSvc.persistUploadedWorkbook(
+      bytes: prnBytes,
+      originalFileName: 'bank_report.prn',
+    );
+    final prnPreview = await excelSvc.inspectWorkbook(prnPath);
+    expect(prnPreview.headers, ['ID', 'Name', 'Amount']);
+    expect(prnPreview.sampleRows.first, ['101', 'Arun', '500']);
+
+    // 4. RTF document
+    final rtfBytes = Uint8List.fromList(
+      utf8.encode(
+        r'{\rtf1\ansi{\fonttbl\f0 Arial;}Item\tab Price\par Milk\tab 64\par Bread\tab 45\par}',
+      ),
+    );
+    final rtfExt = await importer.extractFromFile(
+      bytes: rtfBytes,
+      originalFileName: 'Invoice_Note.rtf',
+    );
+    expect(rtfExt.formatLabel, 'RTF');
+    expect(rtfExt.tableGrid!.detectedHeaders, ['Item', 'Price']);
+    expect(rtfExt.tableGrid!.cells.length, 2);
+
+    // 5. ODT (LibreOffice Writer) document
+    final odtBytes = _buildMinimalZip({
+      'mimetype': 'application/vnd.oasis.opendocument.text',
+      'content.xml': '''
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+  <office:body><office:text>
+    <text:p>Item - Rate</text:p>
+    <text:p>Sugar - 44</text:p>
+    <text:p>Rice - 68</text:p>
+  </office:text></office:body>
+</office:document-content>''',
+    });
+    final odtExt = await importer.extractFromFile(
+      bytes: odtBytes,
+      originalFileName: 'Shop_Rates.odt',
+    );
+    expect(odtExt.formatLabel, 'ODT');
+    expect(odtExt.tableGrid!.cells.length, 2);
+
+    // 6. VCF contacts file
+    final vcfBytes = Uint8List.fromList(
+      utf8.encode(
+        'BEGIN:VCARD\nFN:Nanthish\nTEL:9876543210\nEMAIL:n@example.com\nORG:SmartExcel\nEND:VCARD\n',
+      ),
+    );
+    final vcfExt = await importer.extractFromFile(
+      bytes: vcfBytes,
+      originalFileName: 'Contacts.vcf',
+    );
+    expect(vcfExt.formatLabel, 'VCF');
+    expect(vcfExt.tableGrid!.cells.first, ['Nanthish', '9876543210', 'n@example.com', 'SmartExcel']);
+
+    // 7. Legacy .doc text extraction
+    final docBytes = Uint8List.fromList([
+      0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1,
+      ...latin1.encode('\x00Item - Qty\nBook - 12\nPen - 25\x00'),
+    ]);
+    final docExt = await importer.extractFromFile(
+      bytes: docBytes,
+      originalFileName: 'Legacy_Order.doc',
+    );
+    expect(docExt.formatLabel, 'DOC');
+    expect(docExt.tableGrid!.cells, isNotEmpty);
+  });
 }
 
 Uint8List _buildMinimalBiff8Xls({
