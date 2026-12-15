@@ -19,22 +19,20 @@ import 'google_drive_picker_sheet.dart';
 import 'scan_to_sheet_popup.dart';
 import 'sheet_copilot_sheet.dart';
 
-/// Opens the system file picker for `.xlsx` / `.csv` / `.tsv` as well as `.pdf`,
-/// `.pptx`/`.ppt`, `.docx`, `.txt`, `.json`, `.html`, `.jpg`, `.png` (no broad
-/// storage permissions required via Android SAF).
-/// Spreadsheets load directly into the workbook and open the sheet editor;
-/// other documents/images are scanned automatically into [ScanToSheetPopup].
+/// Opens the system file picker for `.xlsx` / `.csv` without Android MIME-type
+/// filtering bugs, persists the file into app storage, parses it, and gives
+/// immediate user feedback via SnackBar.
 Future<ExcelWorkbookPreview?> pickAndUploadExcelWorkbook(
   BuildContext context,
   WidgetRef ref, {
   bool activateOnCurrentSession = false,
-  bool openEditorOnSuccess = true,
+  bool openEditorOnSuccess = false,
   bool allowDocumentConversion = true,
 }) async {
   var dialogOpen = false;
   try {
+    await ref.read(permissionServiceProvider).ensureStoragePermission();
     final picked = await FilePicker.pickFile(
-      dialogTitle: 'Select Excel, CSV, or Document',
       type: FileType.any,
     );
     if (picked == null) return null;
@@ -169,18 +167,13 @@ Future<ExcelWorkbookPreview?> pickAndUploadExcelWorkbook(
           activateOnCurrentSession: activateOnCurrentSession,
         );
 
-    if (dialogOpen && context.mounted) {
-      Navigator.of(context, rootNavigator: true).pop();
-      dialogOpen = false;
-    }
-
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: AppTheme.accent,
           content: Text(
-            'Opened "${ExcelService.cleanDisplayTitle(preview.fileName)}" '
-            '(${preview.activeSheet} • ${preview.totalDataRows} rows)',
+            'Loaded "${preview.fileName}" (${preview.activeSheet}) • '
+            '${preview.totalDataRows} rows',
           ),
         ),
       );
@@ -190,10 +183,6 @@ Future<ExcelWorkbookPreview?> pickAndUploadExcelWorkbook(
     }
     return preview;
   } on FormatException catch (e) {
-    if (dialogOpen && context.mounted) {
-      Navigator.of(context, rootNavigator: true).pop();
-      dialogOpen = false;
-    }
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -204,15 +193,11 @@ Future<ExcelWorkbookPreview?> pickAndUploadExcelWorkbook(
     }
     return null;
   } catch (e) {
-    if (dialogOpen && context.mounted) {
-      Navigator.of(context, rootNavigator: true).pop();
-      dialogOpen = false;
-    }
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: AppTheme.danger,
-          content: Text('Could not open file: $e'),
+          content: Text('Could not open Excel file: $e'),
         ),
       );
     }
