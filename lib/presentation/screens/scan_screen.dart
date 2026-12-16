@@ -29,19 +29,63 @@ import 'template_designer_screen.dart';
 
 class _AutoBatchConfig {
   final List<String> headers;
+  final Map<String, String> columnLettersByHeader;
+  final String keyHeader;
   final bool matchByKey;
+  final bool autoCameraOn;
   final int savedCount;
+  final String? lastSavedSummary;
+  final ScanResult? lastSavedResult;
 
   const _AutoBatchConfig({
     required this.headers,
+    this.columnLettersByHeader = const {},
+    this.keyHeader = '',
     this.matchByKey = true,
+    this.autoCameraOn = true,
     this.savedCount = 0,
+    this.lastSavedSummary,
+    this.lastSavedResult,
   });
 
-  _AutoBatchConfig copyWith({int? savedCount}) => _AutoBatchConfig(
+  String columnLetterFor(int index) {
+    if (index >= 0 && index < headers.length) {
+      final h = headers[index];
+      final mapped = columnLettersByHeader[h];
+      if (mapped != null && mapped.trim().isNotEmpty) {
+        return mapped.trim().toUpperCase();
+      }
+    }
+    return ExcelService.indexToColumnLetter(index);
+  }
+
+  String get keyColumnLetter {
+    if (keyHeader.isNotEmpty) {
+      final mapped = columnLettersByHeader[keyHeader];
+      if (mapped != null && mapped.trim().isNotEmpty) {
+        return mapped.trim().toUpperCase();
+      }
+    }
+    return columnLetterFor(0);
+  }
+
+  _AutoBatchConfig copyWith({
+    int? savedCount,
+    String? lastSavedSummary,
+    ScanResult? lastSavedResult,
+    bool clearLastSaved = false,
+  }) =>
+      _AutoBatchConfig(
         headers: headers,
+        columnLettersByHeader: columnLettersByHeader,
+        keyHeader: keyHeader,
         matchByKey: matchByKey,
+        autoCameraOn: autoCameraOn,
         savedCount: savedCount ?? this.savedCount,
+        lastSavedSummary:
+            clearLastSaved ? null : (lastSavedSummary ?? this.lastSavedSummary),
+        lastSavedResult:
+            clearLastSaved ? null : (lastSavedResult ?? this.lastSavedResult),
       );
 }
 
@@ -279,7 +323,9 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         _lastAutoSavedSignature = null;
         _lastAutoTableSignature = null;
         _autoStatusIsSuccess = false;
-        _autoStatusMessage = 'Auto Convert ON (Col $col) • Point at sheet';
+        _autoStatusMessage = _autoBatchConfig != null
+            ? 'Auto Booklet ON (${_autoBatchConfig!.headers.join(', ')}) • Hold next booklet'
+            : 'Auto Convert ON (Col $col) • Point at sheet';
       } else {
         _autoStatusMessage = null;
         _autoStatusIsSuccess = false;
@@ -294,6 +340,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
 
   Future<void> _captureAndProcess({
     Uint8List? overrideBytes,
+    String? sourcePath,
     bool isSample = false,
     bool fromAutoCapture = false,
     bool fromUploadedImage = false,
@@ -352,10 +399,12 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
       }
 
       Uint8List rawBytes;
+      var resolvedSourcePath = sourcePath;
       if (overrideBytes != null) {
         rawBytes = overrideBytes;
       } else if (_cameraReady && _cameraController != null) {
         final shot = await _cameraController!.takePicture();
+        resolvedSourcePath = shot.path;
         rawBytes = await File(shot.path).readAsBytes();
       } else {
         if (mounted && !fromAutoCapture) {
@@ -423,21 +472,25 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             ocrSvc: ocrSvc,
             detector: detector,
             preProcessed: !useLazyFast,
+            sourceFilePath: useLazyFast ? resolvedSourcePath : null,
           );
           if (grid1 == null && croppedOrRaw != rawBytes) {
             grid1 = await _extractLocalTableFast(
               rawBytes,
               ocrSvc: ocrSvc,
               detector: detector,
+              sourceFilePath: resolvedSourcePath,
             );
           }
 
           final pass1Good = grid1 != null &&
               TableDetectorService.isCoherentTableGrid(grid1) &&
               grid1.cells.isNotEmpty &&
-              (grid1.cells.length >= 2 || _avgGridConfidence(grid1) >= 0.72) &&
-              _avgGridConfidence(grid1) >= 0.68 &&
-              !TableDetectorService.isLikelyGarbledOrSparseOcr(grid1);
+              (fromUploadedImage ||
+                  settings.skipPopupQuickConvert ||
+                  ((grid1.cells.length >= 2 || _avgGridConfidence(grid1) >= 0.72) &&
+                      _avgGridConfidence(grid1) >= 0.68 &&
+                      !TableDetectorService.isLikelyGarbledOrSparseOcr(grid1)));
 
           if (pass1Good) {
             finalGrid = grid1;
@@ -603,23 +656,51 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             targetSheetOverride = updatedPreview.activeSheet;
           }
           final colTypes = TableDetectorService.inferColumnTypes(finalGrid);
+          final cfg = _autoBatchConfig;
           final mapping = <int, ColumnRule>{
             for (var c = 0; c < finalGrid.colCount; c++)
               c: ColumnRule(
-                excelColumnLetter: ExcelService.indexToColumnLetter(c),
+                excelColumnLetter: () {
+                  final headerName = c < finalGrid.detectedHeaders.length
+                      ? finalGrid.detectedHeaders[c]
+                      : 'Col ${c + 1}';
+                  if (cfg != null) {
+                    final mappedLetter = cfg.columnLettersByHeader[headerName] ??
+                        cfg.columnLettersByHeader.entries
+                            .cast<MapEntry<String, String>?>()
+                            .firstWhere(
+                              (e) =>
+                                  e != null &&
+                                  e.key.trim().toLowerCase() ==
+                                      headerName.trim().toLowerCase(),
+                              orElse: () => null,
+                            )
+                            ?.value;
+                    if (mappedLetter != null && mappedLetter.trim().isNotEmpty) {
+                      return mappedLetter.trim().toUpperCase();
+                    }
+                  }
+                  return ExcelService.indexToColumnLetter(c);
+                }(),
                 headerName: c < finalGrid.detectedHeaders.length
                     ? finalGrid.detectedHeaders[c]
                     : 'Col ${c + 1}',
                 valueType: c < colTypes.length ? colTypes[c] : ColumnValueType.text,
               ),
           };
+          int? keyColIdx;
+          if (cfg?.matchByKey ?? false) {
+            final idx = finalGrid.detectedHeaders.indexWhere(
+              (h) => h.trim().toLowerCase() == cfg!.keyHeader.trim().toLowerCase(),
+            );
+            keyColIdx = idx >= 0 ? idx : 0;
+          }
           final written = await ref
               .read(workspaceProvider.notifier)
               .saveTableGridToExcel(
                 grid: finalGrid,
                 columnMapping: mapping,
-                keyColIndex:
-                    (_autoBatchConfig?.matchByKey ?? false) ? 0 : null,
+                keyColIndex: keyColIdx,
                 matchExistingByKey: _autoBatchConfig?.matchByKey ?? false,
                 overrideSheetName: targetSheetOverride,
               );
@@ -630,6 +711,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               if (_autoBatchConfig != null) {
                 _autoBatchConfig = _autoBatchConfig!.copyWith(
                   savedCount: _autoBatchConfig!.savedCount + written,
+                  lastSavedSummary: '$written rows → $targetSheetOverride',
                 );
               }
               _autoStatusIsSuccess = true;
@@ -693,6 +775,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             valueType: effectiveType,
             knownKeys: knownKeys,
             isPreProcessed: !useLazyFast,
+            sourceFilePath: useLazyFast ? resolvedSourcePath : null,
           ),
           correctionsFuture,
         ).wait;
@@ -710,8 +793,10 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               );
 
         final localLooksGood = firstOcr.rawText.trim().isNotEmpty &&
-            firstOcr.overallConfidence >= 0.68 &&
-            !TableDetectorService.isLikelyGarbledRawText(firstOcr.rawText);
+            !TableDetectorService.isLikelyGarbledRawText(firstOcr.rawText) &&
+            (fromUploadedImage ||
+                settings.skipPopupQuickConvert ||
+                firstOcr.overallConfidence >= 0.68);
 
         if (!localLooksGood) {
           if (fromAutoCapture) {
@@ -815,11 +900,73 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
           final mapped = TableDetectorService.extractConfiguredColumnsFromOcr(
             ocr: ocr,
             targetHeaders: cfg.headers,
+            columnLettersByHeader: cfg.columnLettersByHeader,
           );
-          if (mapped.isNotEmpty) {
+          final missingHeaders = <String>[];
+          for (var i = 0; i < cfg.headers.length; i++) {
+            final colLetter = cfg.columnLetterFor(i);
+            if ((mapped[colLetter] ?? '').trim().isEmpty) {
+              missingHeaders.add(cfg.headers[i]);
+            }
+          }
+
+          if (missingHeaders.isNotEmpty) {
+            if (fromAutoCapture) {
+              if (mounted) {
+                setState(() {
+                  _autoStatusIsSuccess = false;
+                  _autoStatusMessage = mapped.isEmpty
+                      ? 'Hold booklet inside frame (${cfg.headers.join(', ')})...'
+                      : 'Need ${missingHeaders.join(' & ')} — hold steady...';
+                });
+              }
+              return;
+            }
+            // On manual capture with missing fields, let user quickly confirm/fill in popup
+            // unless we extracted at least one field on a sample test.
+            if (!isSample && mapped.length < cfg.headers.length) {
+              // Fall through to ScanToSheetPopup below so nothing is lost.
+            }
+          }
+
+          if (mapped.isNotEmpty && (missingHeaders.isEmpty || isSample)) {
+            final keyColLetter = cfg.keyColumnLetter;
+            final resolvedRowKey = (mapped[keyColLetter] ?? '').trim().isNotEmpty
+                ? mapped[keyColLetter]!.trim()
+                : rowKey;
+            final nameIdx = cfg.headers.indexWhere((h) {
+              final l = h.toLowerCase();
+              return l.contains('name') || l.contains('student');
+            });
+            final resolvedRowLabel = nameIdx >= 0
+                ? (mapped[cfg.columnLetterFor(nameIdx)] ?? rowLabel)
+                : rowLabel;
+
+            final orderedValues = [
+              for (var i = 0; i < cfg.headers.length; i++)
+                (mapped[cfg.columnLetterFor(i)] ?? '').trim(),
+            ];
+            final orderedSig = [
+              for (var i = 0; i < cfg.headers.length; i++)
+                '${cfg.columnLetterFor(i)}:${orderedValues[i].toUpperCase()}',
+            ].join('|');
+
+            if (fromAutoCapture && orderedSig == _lastAutoSavedSignature) {
+              if (mounted) {
+                setState(() {
+                  _autoStatusIsSuccess = true;
+                  final displayKey =
+                      resolvedRowKey.isNotEmpty ? resolvedRowKey : 'booklet';
+                  _autoStatusMessage =
+                      'Saved $displayKey ✓ — Show next booklet';
+                });
+              }
+              return;
+            }
+
             final headerMap = <String, String>{
               for (var i = 0; i < cfg.headers.length; i++)
-                ExcelService.indexToColumnLetter(i): cfg.headers[i],
+                cfg.columnLetterFor(i): cfg.headers[i],
             };
             final colTypes = <String, ColumnValueType>{
               for (final e in mapped.entries)
@@ -827,31 +974,51 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                     ? ColumnValueType.number
                     : ColumnValueType.text,
             };
-            final summaryText = mapped.values.join(' → ');
+            final summaryText =
+                orderedValues.where((v) => v.isNotEmpty).join(' → ');
             final saved =
                 await ref.read(workspaceProvider.notifier).convertScanToSheet(
-                      rowKey: mapped['A'] ?? rowKey,
-                      rowLabel: cfg.headers.length > 2
-                          ? (mapped['B'] ?? rowLabel)
-                          : rowLabel,
+                      rowKey: resolvedRowKey,
+                      rowLabel: resolvedRowLabel,
                       rawOcrText: ocr.rawText,
-                      confirmedValue: mapped.values.last,
+                      confirmedValue: orderedValues.lastWhere(
+                        (v) => v.isNotEmpty,
+                        orElse: () => mapped.values.last,
+                      ),
                       digitConfidences: ocr.digitConfidences,
                       overallConfidence: ocr.overallConfidence,
                       croppedProofBytes: proofBytes,
                       barcodeValue: barcode,
+                      overrideKeyColumn: keyColLetter,
                       multiColumnValues: mapped,
                       multiColumnHeaders: headerMap,
                       multiColumnTypes: colTypes,
                       matchByKey: cfg.matchByKey,
                     );
+            _lastAutoSavedSignature = orderedSig;
             HapticFeedback.heavyImpact();
+            if (settings.autoVoiceConfirm) {
+              ref.read(ttsVoiceServiceProvider).speakConfirmation(
+                    label: resolvedRowKey.isNotEmpty
+                        ? resolvedRowKey
+                        : resolvedRowLabel,
+                    value: orderedValues.lastWhere(
+                      (v) => v.isNotEmpty,
+                      orElse: () => summaryText,
+                    ),
+                    languageCode: ref.read(localeProvider).languageCode,
+                  );
+            }
             if (mounted) {
+              final nextCount = cfg.savedCount + 1;
               setState(() {
-                _autoBatchConfig =
-                    cfg.copyWith(savedCount: cfg.savedCount + 1);
+                _autoBatchConfig = cfg.copyWith(
+                  savedCount: nextCount,
+                  lastSavedSummary: summaryText,
+                  lastSavedResult: saved,
+                );
                 _autoStatusIsSuccess = true;
-                _autoStatusMessage = 'Saved $summaryText ✓';
+                _autoStatusMessage = 'Saved #$nextCount: $summaryText ✓';
               });
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
@@ -860,7 +1027,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                   duration: const Duration(seconds: 2),
                   backgroundColor: AppTheme.accent,
                   content: Text(
-                    'Saved #${_autoBatchConfig!.savedCount}: $summaryText',
+                    'Saved #$nextCount: $summaryText',
                   ),
                   action: SnackBarAction(
                     label: 'Undo',
@@ -869,6 +1036,16 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                       ref
                           .read(workspaceProvider.notifier)
                           .deleteResultAndUndo(saved);
+                      _lastAutoSavedSignature = null;
+                      if (mounted && _autoBatchConfig != null) {
+                        setState(() {
+                          final prevCount = _autoBatchConfig!.savedCount;
+                          _autoBatchConfig = _autoBatchConfig!.copyWith(
+                            savedCount: prevCount > 0 ? prevCount - 1 : 0,
+                            clearLastSaved: true,
+                          );
+                        });
+                      }
                     },
                   ),
                 ),
@@ -876,6 +1053,8 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
             }
             return;
           }
+          // If manual capture fell through due to missing fields, continue to popup.
+          if (fromAutoCapture) return;
         }
 
         final validationOutcome =
@@ -1211,12 +1390,14 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     required OcrService ocrSvc,
     required TableDetectorService detector,
     bool preProcessed = false,
+    String? sourceFilePath,
   }) async {
     try {
       final (elems, dividers) = await (
         ocrSvc.recognizeTableElementsFromBytes(
           imgBytes,
           isPreProcessed: preProcessed,
+          sourceFilePath: sourceFilePath,
         ),
         detector.detectRawDividers(imgBytes),
       ).wait;
@@ -1312,6 +1493,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
           if (bytes.isEmpty) continue;
           await _captureAndProcess(
             overrideBytes: bytes,
+            sourcePath: pickedList[i].path,
             fromAutoCapture: false,
             fromUploadedImage: true,
           );
@@ -1334,6 +1516,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
         }
         await _captureAndProcess(
           overrideBytes: bytes,
+          sourcePath: pickedList.first.path,
           fromAutoCapture: _autoCapture,
           fromUploadedImage: true,
         );
@@ -1605,30 +1788,188 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     }
   }
 
+  bool _isStarterOnlyPreview(ExcelWorkbookPreview? preview) {
+    if (preview == null) return true;
+    if (preview.totalDataRows > 0) return false;
+    final nonEmpty =
+        preview.headers.map((h) => h.trim()).where((h) => h.isNotEmpty).toList();
+    if (nonEmpty.isEmpty) return true;
+    return ExcelService.isStarterHeaderRow(nonEmpty);
+  }
+
+  bool _isKeyFieldHeader(String header) {
+    final l = header.toLowerCase().trim();
+    return l == 'id' ||
+        l.contains('reg') ||
+        l.contains('roll') ||
+        l.contains('usn') ||
+        l.contains('htno') ||
+        l.contains('hall') ||
+        l.contains('seat') ||
+        l.contains('code') ||
+        l.contains('key');
+  }
+
+  _AutoBatchConfig _buildAutoBatchConfig({
+    required List<String> headers,
+    required bool matchByKey,
+    required bool autoCameraOn,
+    ExcelWorkbookPreview? preview,
+  }) {
+    final cleaned = [
+      for (final h in headers)
+        if (h.trim().isNotEmpty) h.trim(),
+    ];
+    final colMap = <String, String>{};
+    final useExistingCols = preview != null && !_isStarterOnlyPreview(preview);
+
+    if (useExistingCols) {
+      final existing = preview.headers;
+      final usedIndices = <int>{};
+      var nextFreeCol = existing.length;
+
+      bool headersRoughlyMatch(String a, String b) {
+        final al = a.toLowerCase().trim();
+        final bl = b.toLowerCase().trim();
+        if (al.isEmpty || bl.isEmpty) return false;
+        if (al == bl || al.contains(bl) || bl.contains(al)) return true;
+        const groups = [
+          ['reg', 'register', 'roll', 'usn', 'htno', 'id', 'key', 'code'],
+          ['name', 'student', 'candidate'],
+          ['mark', 'marks', 'score', 'total', 'amount', 'value'],
+          ['subject', 'course', 'paper'],
+          ['phone', 'mobile', 'contact'],
+        ];
+        for (final g in groups) {
+          if (g.any((k) => al.contains(k)) && g.any((k) => bl.contains(k))) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      for (final h in cleaned) {
+        var foundIdx = -1;
+        for (var i = 0; i < existing.length; i++) {
+          if (usedIndices.contains(i)) continue;
+          if (existing[i].trim().toLowerCase() == h.toLowerCase()) {
+            foundIdx = i;
+            break;
+          }
+        }
+        if (foundIdx == -1) {
+          for (var i = 0; i < existing.length; i++) {
+            if (usedIndices.contains(i)) continue;
+            if (headersRoughlyMatch(h, existing[i])) {
+              foundIdx = i;
+              break;
+            }
+          }
+        }
+        if (foundIdx >= 0) {
+          usedIndices.add(foundIdx);
+          colMap[h] = ExcelService.indexToColumnLetter(foundIdx);
+        } else {
+          while (usedIndices.contains(nextFreeCol)) {
+            nextFreeCol++;
+          }
+          usedIndices.add(nextFreeCol);
+          colMap[h] = ExcelService.indexToColumnLetter(nextFreeCol);
+          nextFreeCol++;
+        }
+      }
+    } else {
+      for (var i = 0; i < cleaned.length; i++) {
+        colMap[cleaned[i]] = ExcelService.indexToColumnLetter(i);
+      }
+    }
+
+    final keyHeader = cleaned.firstWhere(
+      _isKeyFieldHeader,
+      orElse: () => cleaned.isNotEmpty ? cleaned.first : '',
+    );
+
+    return _AutoBatchConfig(
+      headers: cleaned,
+      columnLettersByHeader: colMap,
+      keyHeader: keyHeader,
+      matchByKey: matchByKey,
+      autoCameraOn: autoCameraOn,
+    );
+  }
+
   Future<void> _showAutoBatchSetupSheet() async {
     _isOverlayOpen = true;
+    final l10n = AppLocalizations.of(context);
     final ws = ref.read(workspaceProvider);
-    final existingHeaders =
-        ws.excelPreview?.headers.where((h) => h.trim().isNotEmpty).toList() ??
-            const <String>[];
+    final preview = ws.excelPreview;
+    final hasCustomSheetHeaders =
+        preview != null && !_isStarterOnlyPreview(preview);
+    final existingHeaders = hasCustomSheetHeaders
+        ? preview.headers.where((h) => h.trim().isNotEmpty).toList()
+        : const <String>[];
     final initialCols = _autoBatchConfig?.headers.join(', ') ??
         (existingHeaders.isNotEmpty
             ? existingHeaders.join(', ')
             : 'Reg No, Mark');
     final colsCtrl = TextEditingController(text: initialCols);
     var matchByKey = _autoBatchConfig?.matchByKey ?? true;
+    var autoCameraOn = _autoBatchConfig?.autoCameraOn ?? true;
+
+    List<String> parseFields(String raw) => raw
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+
+    void toggleFieldChip(
+      String field,
+      void Function(void Function()) setSheetState,
+    ) {
+      final current = parseFields(colsCtrl.text);
+      final idx = current.indexWhere(
+        (f) => f.toLowerCase() == field.toLowerCase(),
+      );
+      if (idx >= 0) {
+        if (current.length > 1) {
+          current.removeAt(idx);
+        }
+      } else {
+        current.add(field);
+      }
+      setSheetState(() {
+        colsCtrl.text = current.join(', ');
+      });
+    }
 
     try {
       await showMobileBottomSheet<void>(
         context: context,
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setSheetState) {
+            final currentPreview = ref.read(workspaceProvider).excelPreview;
+            final selectedFields = parseFields(colsCtrl.text);
+            final selectedLower =
+                selectedFields.map((e) => e.toLowerCase()).toSet();
             final presets = <({String label, String cols})>[
               (label: 'Marks (Reg + Mark)', cols: 'Reg No, Mark'),
               (label: 'Full Marks (Reg + Name + Mark)', cols: 'Reg No, Name, Mark'),
+              (label: 'Subject (Reg + Subject + Mark)', cols: 'Reg No, Subject, Mark'),
               (label: 'Phone Book (Name + Phone)', cols: 'Name, Phone Number'),
               (label: 'Bills (Item + Amount)', cols: 'Item, Amount'),
             ];
+            const quickFieldTags = [
+              'Reg No',
+              'Name',
+              'Mark',
+              'Subject',
+              'Q1',
+              'Q2',
+              'Total',
+              'Section',
+              'Grade',
+            ];
+
             return SingleChildScrollView(
               padding: EdgeInsets.fromLTRB(
                 AppTheme.s16,
@@ -1643,20 +1984,26 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                   Row(
                     children: [
                       const Icon(
-                        Icons.bolt_rounded,
+                        Icons.checklist_rtl_rounded,
                         color: AppTheme.accent,
                       ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'Auto-Save Batch Setup',
+                          l10n.t('auto_booklet_title'),
                           style: Theme.of(ctx).textTheme.titleLarge,
                         ),
                       ),
                       if (_autoBatchConfig != null)
                         TextButton(
                           onPressed: () {
-                            setState(() => _autoBatchConfig = null);
+                            _autoCaptureTimer?.cancel();
+                            setState(() {
+                              _autoBatchConfig = null;
+                              _autoCapture = false;
+                              _autoStatusMessage = null;
+                              _lastAutoSavedSignature = null;
+                            });
                             Navigator.pop(ctx);
                           },
                           child: const Text('Turn Off'),
@@ -1665,9 +2012,78 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Pick the columns you want ONCE, then scan or upload multiple photos non-stop — every mark saves directly into Excel with zero popups.',
+                    l10n.t('auto_booklet_desc'),
                     style: Theme.of(ctx).textTheme.bodySmall,
                   ),
+                  const SizedBox(height: 10),
+                  if (currentPreview != null)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppTheme.accent.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: AppTheme.accent.withValues(alpha: 0.25),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.table_chart_outlined,
+                            size: 18,
+                            color: AppTheme.accent,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Excel: ${ExcelService.cleanDisplayTitle(currentPreview.fileName)} (${currentPreview.activeSheet})',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(ctx)
+                                  .textTheme
+                                  .bodyMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                            onPressed: () async {
+                              Navigator.pop(ctx);
+                              await _openQuickSheetPicker();
+                            },
+                            child: const Text('Switch'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (existingHeaders.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      'Columns in Your Excel (Tap to pick)',
+                      style: Theme.of(ctx).textTheme.labelMedium,
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: existingHeaders.map((h) {
+                        final isSelected =
+                            selectedLower.contains(h.toLowerCase());
+                        return FilterChip(
+                          selected: isSelected,
+                          label: Text(h),
+                          onSelected: (_) => toggleFieldChip(h, setSheetState),
+                        );
+                      }).toList(),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   Text(
                     'Quick Presets',
@@ -1690,17 +2106,47 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                   const SizedBox(height: 12),
                   TextField(
                     controller: colsCtrl,
+                    onChanged: (_) => setSheetState(() {}),
                     decoration: const InputDecoration(
-                      labelText: 'Columns to Extract (comma separated)',
+                      labelText: 'Required Fields (comma separated)',
                       hintText: 'e.g. Reg No, Mark',
                       prefixIcon: Icon(Icons.view_column_rounded),
                     ),
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: quickFieldTags.map((tag) {
+                      final isSelected =
+                          selectedLower.contains(tag.toLowerCase());
+                      return FilterChip(
+                        selected: isSelected,
+                        visualDensity: VisualDensity.compact,
+                        label: Text(tag),
+                        onSelected: (_) => toggleFieldChip(tag, setSheetState),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 8),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
+                    secondary: const Icon(
+                      Icons.videocam_outlined,
+                      color: AppTheme.accent,
+                    ),
+                    title: Text(l10n.t('auto_camera_on')),
+                    subtitle: Text(l10n.t('auto_camera_on_sub')),
+                    value: autoCameraOn,
+                    onChanged: (v) => setSheetState(() => autoCameraOn = v),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    secondary: const Icon(Icons.merge_type_rounded),
                     title: const Text('Update row if Reg No / ID matches'),
-                    subtitle: const Text('Avoids duplicate student rows'),
+                    subtitle: const Text(
+                      'Matches existing student row & avoids duplicates',
+                    ),
                     value: matchByKey,
                     onChanged: (v) => setSheetState(() => matchByKey = v),
                   ),
@@ -1710,11 +2156,11 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                       Flexible(
                         child: OutlinedButton.icon(
                           onPressed: () async {
-                            final preview = await showCreateNewSheetBottomSheet(
+                            final created = await showCreateNewSheetBottomSheet(
                               context,
                               ref,
                             );
-                            if (preview != null && ctx.mounted) {
+                            if (created != null && ctx.mounted) {
                               setSheetState(() {});
                             }
                           },
@@ -1733,31 +2179,59 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                             backgroundColor: AppTheme.accent,
                             foregroundColor: Colors.white,
                           ),
-                          onPressed: () {
-                            final headers = colsCtrl.text
-                                .split(',')
-                                .map((e) => e.trim())
-                                .where((e) => e.isNotEmpty)
-                                .toList();
-                            if (headers.isEmpty) return;
-                            setState(() {
-                              _autoBatchConfig = _AutoBatchConfig(
-                                headers: headers,
-                                matchByKey: matchByKey,
-                              );
-                            });
-                            Navigator.pop(ctx);
-                          },
+                          onPressed: selectedFields.isEmpty
+                              ? null
+                              : () async {
+                                  final latestPreview =
+                                      ref.read(workspaceProvider).excelPreview;
+                                  final nextConfig = _buildAutoBatchConfig(
+                                    headers: selectedFields,
+                                    matchByKey: matchByKey,
+                                    autoCameraOn: autoCameraOn,
+                                    preview: latestPreview,
+                                  );
+                                  final curSession =
+                                      ref.read(workspaceProvider).activeSession;
+                                  if (curSession != null &&
+                                      curSession.mode == ScanMode.table) {
+                                    await ref
+                                        .read(workspaceProvider.notifier)
+                                        .updateActiveMode(ScanMode.document);
+                                  }
+                                  if (!mounted) return;
+                                  setState(() {
+                                    _autoBatchConfig = nextConfig;
+                                    _rapidBatchMode = false;
+                                    _lastAutoSavedSignature = null;
+                                    _lastAutoTableSignature = null;
+                                    _autoCapture = autoCameraOn;
+                                    _autoStatusIsSuccess = false;
+                                    _autoStatusMessage = autoCameraOn
+                                        ? 'Auto Booklet ON (${nextConfig.headers.join(', ')}) • Hold Booklet #1'
+                                        : 'Fields set: ${nextConfig.headers.join(', ')} • Tap Scan';
+                                  });
+                                  if (autoCameraOn) {
+                                    _startAutoCaptureTimer();
+                                  } else {
+                                    _autoCaptureTimer?.cancel();
+                                  }
+                                  if (ctx.mounted) {
+                                    Navigator.pop(ctx);
+                                  }
+                                },
                           icon: const Icon(Icons.play_arrow_rounded),
-                          label: const FittedBox(
+                          label: FittedBox(
                             fit: BoxFit.scaleDown,
-                            child: Text('Start Auto-Saving', maxLines: 1),
+                            child: Text(
+                              '${l10n.t('start_auto_scan')} (${selectedFields.length})',
+                              maxLines: 1,
+                            ),
                           ),
                         ),
                       ),
                     ],
                   ),
-                  if (_autoBatchConfig != null && ws.excelPreview != null) ...[
+                  if (_autoBatchConfig != null && currentPreview != null) ...[
                     const SizedBox(height: 8),
                     SizedBox(
                       width: double.infinity,
@@ -1766,7 +2240,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                           Navigator.pop(ctx);
                           showExcelWorkbookPreviewSheet(
                             context,
-                            ws.excelPreview!,
+                            currentPreview,
                           );
                         },
                         icon: const Icon(Icons.table_view_rounded, size: 18),
@@ -2208,6 +2682,11 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                               darkHallMode: _darkHallMode,
                               onPickGallery:
                                   _isProcessing ? null : _pickFromGallery,
+                              onSetupFields:
+                                  _isProcessing ? null : _showAutoBatchSetupSheet,
+                              activeFieldsLabel: _autoBatchConfig != null
+                                  ? '${_autoBatchConfig!.headers.join(', ')} (${_autoBatchConfig!.savedCount} saved)'
+                                  : null,
                             ),
             ),
 
@@ -2531,7 +3010,70 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               ),
             ),
 
-            if (_autoCapture || _autoStatusMessage != null)
+            if (_autoBatchConfig != null || _batchProgressLabel != null)
+              Positioned(
+                left: 14,
+                right: 14,
+                top: 62,
+                child: Center(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: _showAutoBatchSetupSheet,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: (_autoStatusIsSuccess
+                                ? AppTheme.accent
+                                : Colors.black87)
+                            .withValues(alpha: 0.90),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: _autoStatusIsSuccess
+                              ? Colors.white70
+                              : AppTheme.accent,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _autoStatusIsSuccess
+                                ? Icons.check_circle_rounded
+                                : Icons.checklist_rtl_rounded,
+                            size: 15,
+                            color: Colors.white,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              _batchProgressLabel ??
+                                  _autoStatusMessage ??
+                                  'Auto Booklet: ${_autoBatchConfig!.headers.join(', ')} (${_autoBatchConfig!.savedCount} saved)',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          const Icon(
+                            Icons.tune_rounded,
+                            size: 14,
+                            color: Colors.white70,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            else if (_autoCapture || _autoStatusMessage != null)
               Positioned(
                 left: 14,
                 right: 14,
@@ -2583,44 +3125,46 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                   ),
                 ),
               )
-            else if (_autoBatchConfig != null || _batchProgressLabel != null)
+            else
               Positioned(
                 left: 14,
                 right: 14,
                 top: 62,
                 child: Center(
                   child: InkWell(
-                    borderRadius: BorderRadius.circular(20),
+                    key: const Key('auto_fields_setup_pill'),
+                    borderRadius: BorderRadius.circular(16),
                     onTap: _showAutoBatchSetupSheet,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12,
-                        vertical: 6,
+                        vertical: 5,
                       ),
                       decoration: BoxDecoration(
-                        color: AppTheme.accent.withValues(alpha: 0.90),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: Colors.white60),
+                        color: Colors.black.withValues(alpha: 0.62),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: AppTheme.accent.withValues(alpha: 0.55),
+                        ),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           const Icon(
-                            Icons.bolt_rounded,
-                            size: 15,
-                            color: Colors.white,
+                            Icons.checklist_rtl_rounded,
+                            size: 14,
+                            color: AppTheme.accent,
                           ),
                           const SizedBox(width: 6),
                           Flexible(
                             child: Text(
-                              _batchProgressLabel ??
-                                  'Auto-Save ON: ${_autoBatchConfig!.headers.join(', ')} (${_autoBatchConfig!.savedCount} saved)',
+                              l10n.t('set_fields_banner'),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 color: Colors.white,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
                               ),
                             ),
                           ),
@@ -2629,33 +3173,119 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                     ),
                   ),
                 ),
-              )
-            else if (_cameraReady)
+              ),
+
+            if (_autoBatchConfig != null &&
+                _autoBatchConfig!.savedCount > 0 &&
+                !_isProcessing &&
+                _batchQueue.isEmpty)
               Positioned(
-                left: 14,
-                right: 14,
-                top: 62,
-                child: IgnorePointer(
-                  child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 5,
+                left: 16,
+                right: 16,
+                bottom: 148,
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.80),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: AppTheme.accent.withValues(alpha: 0.7),
                       ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.56),
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      child: Text(
-                        l10n.t('scan_frame_hint'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.check_circle_rounded,
+                          size: 15,
+                          color: AppTheme.accent,
                         ),
-                      ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            '#${_autoBatchConfig!.savedCount}: ${_autoBatchConfig!.lastSavedSummary ?? 'Saved'}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        if (_autoBatchConfig!.lastSavedResult != null) ...[
+                          const SizedBox(width: 6),
+                          InkWell(
+                            onTap: () async {
+                              final res = _autoBatchConfig!.lastSavedResult!;
+                              await ref
+                                  .read(workspaceProvider.notifier)
+                                  .deleteResultAndUndo(res);
+                              _lastAutoSavedSignature = null;
+                              if (mounted && _autoBatchConfig != null) {
+                                setState(() {
+                                  final c = _autoBatchConfig!.savedCount;
+                                  _autoBatchConfig = _autoBatchConfig!.copyWith(
+                                    savedCount: c > 0 ? c - 1 : 0,
+                                    clearLastSaved: true,
+                                  );
+                                  _autoStatusIsSuccess = false;
+                                  _autoStatusMessage =
+                                      'Undid last scan — rescan booklet';
+                                });
+                              }
+                            },
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              child: Text(
+                                'Undo',
+                                style: TextStyle(
+                                  color: Colors.amberAccent,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (ws.excelPreview != null) ...[
+                          const SizedBox(width: 4),
+                          InkWell(
+                            onTap: () async {
+                              _isOverlayOpen = true;
+                              try {
+                                await showExcelWorkbookPreviewSheet(
+                                  context,
+                                  ws.excelPreview!,
+                                );
+                              } finally {
+                                _isOverlayOpen = false;
+                              }
+                            },
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              child: Text(
+                                'View Excel',
+                                style: TextStyle(
+                                  color: AppTheme.accent,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
                 ),
@@ -2962,10 +3592,14 @@ class _DockActionTile extends StatelessWidget {
 class _OfflinePreviewBackdrop extends StatelessWidget {
   final bool darkHallMode;
   final VoidCallback? onPickGallery;
+  final VoidCallback? onSetupFields;
+  final String? activeFieldsLabel;
 
   const _OfflinePreviewBackdrop({
     required this.darkHallMode,
     this.onPickGallery,
+    this.onSetupFields,
+    this.activeFieldsLabel,
   });
 
   @override
@@ -3054,6 +3688,26 @@ class _OfflinePreviewBackdrop extends StatelessWidget {
                     onPressed: onPickGallery,
                     icon: const Icon(Icons.photo_library_outlined, size: 18),
                     label: const Text('Choose Photo'),
+                  ),
+                ),
+              ],
+              if (onSetupFields != null) ...[
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 40),
+                    ),
+                    onPressed: onSetupFields,
+                    icon: const Icon(Icons.checklist_rtl_rounded, size: 18),
+                    label: Text(
+                      activeFieldsLabel != null
+                          ? activeFieldsLabel!
+                          : 'Set Required Fields',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ),
               ],

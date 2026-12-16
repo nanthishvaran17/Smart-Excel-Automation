@@ -5,9 +5,14 @@ import 'dart:typed_data';
 // ignore: depend_on_referenced_packages
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:smart_mark_scan/data/services/document_import_service.dart';
 import 'package:smart_mark_scan/data/services/excel_service.dart';
+import 'package:smart_mark_scan/data/services/ocr_service.dart';
+import 'package:smart_mark_scan/data/services/table_detector_service.dart';
 import 'package:smart_mark_scan/data/services/universal_spreadsheet_parser.dart';
+import 'package:smart_mark_scan/domain/entities/scanning.dart';
+import 'package:smart_mark_scan/domain/services/validation_engine.dart';
 
 Uint8List _buildMinimalZip(Map<String, String> entries) {
   final archive = Archive();
@@ -189,6 +194,43 @@ void main() {
     expect(extraction.tableGrid?.detectedHeaders, ['Code', 'Total']);
     expect(extraction.tableGrid?.cells, [
       ['A101', '450'],
+    ]);
+
+    // Also handle separate BT..ET blocks with cm transforms (common in PDF report generators)
+    const separateBlockStream = '''
+q
+1 0 0 1 50 700 cm
+BT /F1 10 Tf (Item) Tj ET
+Q
+q
+1 0 0 1 200 700 cm
+BT /F1 10 Tf (Qty) Tj ET
+Q
+q
+1 0 0 1 320 700 cm
+BT /F1 10 Tf (Amount) Tj ET
+Q
+q
+1 0 0 1 50 680 cm
+BT /F1 10 Tf (Rice) Tj ET
+Q
+q
+1 0 0 1 200 680 cm
+BT /F1 10 Tf (2) Tj ET
+Q
+q
+1 0 0 1 320 680 cm
+BT /F1 10 Tf (320) Tj ET
+Q
+''';
+    final splitPdf = _buildMinimalFlatePdf(separateBlockStream);
+    final splitExt = await importer.extractFromFile(
+      bytes: splitPdf,
+      originalFileName: 'Bill_Report.pdf',
+    );
+    expect(splitExt.tableGrid?.detectedHeaders, ['Item', 'Qty', 'Amount']);
+    expect(splitExt.tableGrid?.cells, [
+      ['Rice', '2', '320'],
     ]);
   });
 
@@ -423,6 +465,110 @@ void main() {
     expect(docExt.formatLabel, 'DOC');
     expect(docExt.tableGrid!.cells, isNotEmpty);
   });
+
+  test('image upload runs single-pass OCR in parallel without duplicate ML Kit calls',
+      () async {
+    final samplePng =
+        Uint8List.fromList(img.encodePng(img.Image(width: 16, height: 16)));
+
+    final spyOcr = _SpySinglePassOcrService(
+      elements: const [
+        OcrPositionedElement(text: 'ID', left: 0.05, top: 0.08, right: 0.20, bottom: 0.14),
+        OcrPositionedElement(text: 'Name', left: 0.35, top: 0.08, right: 0.60, bottom: 0.14),
+        OcrPositionedElement(text: 'Amount', left: 0.72, top: 0.08, right: 0.92, bottom: 0.14),
+        OcrPositionedElement(text: '101', left: 0.05, top: 0.25, right: 0.20, bottom: 0.31),
+        OcrPositionedElement(text: 'Arun', left: 0.35, top: 0.25, right: 0.58, bottom: 0.31),
+        OcrPositionedElement(text: '500', left: 0.74, top: 0.25, right: 0.92, bottom: 0.31),
+      ],
+      rawText: 'ID\tName\tAmount\n101\tArun\t500',
+    );
+    final detector = TableDetectorService();
+
+    final ext = await importer.extractFromFile(
+      bytes: samplePng,
+      originalFileName: 'fast_bill.png',
+      ocrService: spyOcr,
+      tableDetector: detector,
+    );
+    expect(spyOcr.singlePassCalls, 1);
+    expect(spyOcr.redundantCalls, 0);
+    expect(ext.formatLabel, 'PNG');
+    expect(ext.tableGrid, isNotNull);
+    expect(ext.tableGrid!.cells, isNotEmpty);
+
+    // Also test sparse/receipt fallback reuses fullResult from the same single pass!
+    final receiptSpy = _SpySinglePassOcrService(
+      elements: const [
+        OcrPositionedElement(text: 'Vendor: Star Mart', left: 0.1, top: 0.1, right: 0.8, bottom: 0.16),
+      ],
+      rawText: 'Vendor: Star Mart\nDate: 15/12/2026\nTotal: 950',
+    );
+    final kvExt = await importer.extractFromFile(
+      bytes: samplePng,
+      originalFileName: 'receipt.png',
+      ocrService: receiptSpy,
+      tableDetector: detector,
+    );
+    expect(receiptSpy.singlePassCalls, 1);
+    expect(receiptSpy.redundantCalls, 0);
+    expect(kvExt.tableGrid, isNotNull);
+  });
+}
+
+class _SpySinglePassOcrService extends OcrService {
+  final List<OcrPositionedElement> elements;
+  final String rawText;
+  int singlePassCalls = 0;
+  int redundantCalls = 0;
+
+  _SpySinglePassOcrService({
+    required this.elements,
+    required this.rawText,
+  }) : super(ValidationEngine());
+
+  @override
+  Future<({List<OcrPositionedElement> tableElements, OcrRecognitionResult fullResult})>
+      recognizeTableAndFullResult({
+    required Uint8List imageBytes,
+    ColumnValueType valueType = ColumnValueType.text,
+    bool isPreProcessed = false,
+    String? sourceFilePath,
+    Map<String, String> ocrCorrections = const {},
+    Iterable<String> knownKeys = const [],
+  }) async {
+    singlePassCalls++;
+    final full = interpretRecognizedText(
+      rawText: rawText,
+      valueType: valueType,
+      positionedElements: elements,
+      mlConfidence: 0.94,
+    );
+    return (tableElements: elements, fullResult: full);
+  }
+
+  @override
+  Future<OcrRecognitionResult> recognizeFromBytes({
+    required Uint8List imageBytes,
+    required ColumnValueType valueType,
+    Map<String, String> ocrCorrections = const {},
+    Iterable<String> knownKeys = const [],
+    bool isPreProcessed = false,
+    bool includeBarcode = true,
+    String? sourceFilePath,
+  }) async {
+    redundantCalls++;
+    return interpretRecognizedText(rawText: rawText, valueType: valueType);
+  }
+
+  @override
+  Future<List<OcrPositionedElement>> recognizeTableElementsFromBytes(
+    Uint8List imageBytes, {
+    bool isPreProcessed = false,
+    String? sourceFilePath,
+  }) async {
+    redundantCalls++;
+    return elements;
+  }
 }
 
 Uint8List _buildMinimalBiff8Xls({

@@ -7,6 +7,19 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
+/// Data for a single worksheet tab included in an exported PDF report.
+class PdfSheetTabData {
+  final String sheetName;
+  final List<String> headers;
+  final List<List<String>> rows;
+
+  const PdfSheetTabData({
+    required this.sheetName,
+    required this.headers,
+    required this.rows,
+  });
+}
+
 /// Optional business/organization branding for A4 PDF exports.
 class BrandReportConfig {
   final String organizationName;
@@ -34,10 +47,29 @@ class BrandReportConfig {
   }
 }
 
-/// Generates branded A4 PDF exports with bundled Unicode + Tamil + `₹` font support.
+/// Generates branded A4/Landscape PDF exports with Unicode + Tamil + `₹` support,
+/// crisp gridlines, numeric right-alignment, optional Totals row, and multi-tab export.
 class PdfReportService {
   pw.Font? _cachedBaseFont;
   pw.Font? _cachedTamilFont;
+
+  static String cleanPdfTitle(String rawName) {
+    var base = p.basename(rawName.trim());
+    base = base.replaceFirst(
+      RegExp(r'\.(xlsx|xlsm|xltx|xltm|xls|ods|csv|tsv|pdf)$', caseSensitive: false),
+      '',
+    );
+    base = base.replaceAll('_', ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+    return base.isEmpty ? 'Spreadsheet Report' : base;
+  }
+
+  static String buildCleanPdfFileName(String rawName) {
+    final clean = cleanPdfTitle(rawName)
+        .replaceAll(RegExp(r'[\\/:*?"<>|]+'), '_')
+        .replaceAll(RegExp(r'\s+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    return '${clean.isEmpty ? 'Spreadsheet_Report' : clean}.pdf';
+  }
 
   Future<pw.Font?> _loadFontAsset(String assetPath) async {
     try {
@@ -82,20 +114,42 @@ class PdfReportService {
     required List<List<String>> rows,
     String? accountEmail,
     BrandReportConfig brand = const BrandReportConfig(),
+    bool? landscape,
+    PdfPageFormat? pageFormat,
+    bool showGridLines = true,
+    bool includeTotalsRow = false,
+    List<PdfSheetTabData>? extraTabs,
   }) async {
     final theme = await _loadUnicodeTheme();
     final doc = pw.Document(theme: theme);
-    final safeHeaders = headers.isEmpty
-        ? const ['Column A', 'Column B', 'Column C']
-        : headers;
+    final allTabs = <PdfSheetTabData>[
+      PdfSheetTabData(
+        sheetName: sheetName,
+        headers: headers,
+        rows: rows,
+      ),
+      ...?extraTabs,
+    ];
+    final maxCols = allTabs.fold<int>(
+      3,
+      (m, t) => t.headers.length > m ? t.headers.length : m,
+    );
+    final useLandscape = landscape ?? (maxCols >= 6);
+    final resolvedFormat = pageFormat ??
+        (useLandscape ? PdfPageFormat.a4.landscape : PdfPageFormat.a4);
     final accent = PdfColor.fromInt(brand.accentArgb);
+    final cleanTitle = cleanPdfTitle(title);
+    final totalRowsAcrossTabs = allTabs.fold<int>(0, (s, t) => s + t.rows.length);
 
     doc.addPage(
       pw.MultiPage(
-        pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.all(28),
+        pageFormat: resolvedFormat,
+        margin: pw.EdgeInsets.symmetric(
+          horizontal: useLandscape ? 22 : 26,
+          vertical: 24,
+        ),
         footer: (context) => pw.Padding(
-          padding: const pw.EdgeInsets.only(top: 10),
+          padding: const pw.EdgeInsets.only(top: 8),
           child: pw.Row(
             mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
             children: [
@@ -118,57 +172,217 @@ class PdfReportService {
                 bottom: pw.BorderSide(color: accent, width: 1.8),
               ),
             ),
-            child: pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
+            child: pw.Row(
+              crossAxisAlignment: pw.CrossAxisAlignment.end,
               children: [
-                if (brand.organizationName.trim().isNotEmpty)
-                  pw.Text(
-                    brand.organizationName.trim().toUpperCase(),
+                pw.Expanded(
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      if (brand.organizationName.trim().isNotEmpty)
+                        pw.Text(
+                          brand.organizationName.trim().toUpperCase(),
+                          style: pw.TextStyle(
+                            fontSize: 9,
+                            fontWeight: pw.FontWeight.bold,
+                            color: accent,
+                          ),
+                        ),
+                      pw.SizedBox(height: 2),
+                      pw.Text(
+                        cleanTitle,
+                        style: pw.TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: pw.FontWeight.bold,
+                          color: accent,
+                        ),
+                      ),
+                      pw.SizedBox(height: 3),
+                      pw.Text(
+                        allTabs.length > 1
+                            ? '${allTabs.length} tabs • $totalRowsAcrossTabs rows'
+                                '${accountEmail != null && accountEmail.isNotEmpty ? ' • $accountEmail' : ''}'
+                            : 'Tab: $sheetName • ${rows.length} rows'
+                                '${accountEmail != null && accountEmail.isNotEmpty ? ' • $accountEmail' : ''}',
+                        style: const pw.TextStyle(
+                          fontSize: 9.5,
+                          color: PdfColors.grey700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                pw.Container(
+                  padding: const pw.EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: pw.BoxDecoration(
+                    color: const PdfColor.fromInt(0xFFF1F5F9),
+                    borderRadius: pw.BorderRadius.circular(4),
+                  ),
+                  child: pw.Text(
+                    useLandscape ? 'A4 LANDSCAPE' : 'A4 PORTRAIT',
                     style: pw.TextStyle(
-                      fontSize: 9.5,
+                      fontSize: 7.5,
                       fontWeight: pw.FontWeight.bold,
                       color: accent,
                     ),
                   ),
-                pw.SizedBox(height: 2),
-                pw.Text(
-                  title,
-                  style: pw.TextStyle(
-                    fontSize: 16,
-                    fontWeight: pw.FontWeight.bold,
-                    color: accent,
-                  ),
-                ),
-                pw.SizedBox(height: 4),
-                pw.Text(
-                  'Tab: $sheetName • ${rows.length} rows'
-                  '${accountEmail != null && accountEmail.isNotEmpty ? ' • $accountEmail' : ''}',
-                  style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700),
                 ),
               ],
             ),
           ),
-          pw.SizedBox(height: 14),
-          pw.TableHelper.fromTextArray(
-            headers: safeHeaders,
-            data: rows,
-            headerStyle: pw.TextStyle(
-              fontWeight: pw.FontWeight.bold,
-              color: PdfColors.white,
-              fontSize: 10,
+          pw.SizedBox(height: 12),
+          for (var i = 0; i < allTabs.length; i++) ...[
+            if (allTabs.length > 1)
+              pw.Padding(
+                padding: pw.EdgeInsets.only(top: i == 0 ? 0 : 14, bottom: 6),
+                child: pw.Text(
+                  '${i + 1}. ${allTabs[i].sheetName} (${allTabs[i].rows.length} rows)',
+                  style: pw.TextStyle(
+                    fontSize: 11,
+                    fontWeight: pw.FontWeight.bold,
+                    color: accent,
+                  ),
+                ),
+              ),
+            _buildTabTable(
+              tab: allTabs[i],
+              accent: accent,
+              showGridLines: showGridLines,
+              includeTotalsRow: includeTotalsRow,
             ),
-            headerDecoration: pw.BoxDecoration(color: accent),
-            cellStyle: const pw.TextStyle(fontSize: 9.5),
-            cellPadding: const pw.EdgeInsets.symmetric(
-              horizontal: 8,
-              vertical: 6,
-            ),
-          ),
+          ],
         ],
       ),
     );
 
     return doc.save();
+  }
+
+  pw.Widget _buildTabTable({
+    required PdfSheetTabData tab,
+    required PdfColor accent,
+    required bool showGridLines,
+    required bool includeTotalsRow,
+  }) {
+    final safeHeaders = tab.headers.isEmpty
+        ? const ['Column A', 'Column B', 'Column C']
+        : tab.headers;
+    final colCount = safeHeaders.length;
+    final normalizedRows = <List<String>>[
+      for (final row in tab.rows)
+        List<String>.generate(
+          colCount,
+          (c) => c < row.length ? row[c] : '',
+        ),
+    ];
+
+    final numericCols = <int, double>{};
+    for (var c = 0; c < colCount; c++) {
+      var numCount = 0;
+      var nonEmpty = 0;
+      var sum = 0.0;
+      for (final r in normalizedRows) {
+        final v = r[c].trim();
+        if (v.isEmpty) continue;
+        nonEmpty++;
+        final parsed = _tryParseMetricNumber(v);
+        if (parsed != null) {
+          numCount++;
+          sum += parsed;
+        }
+      }
+      if (nonEmpty > 0 && numCount * 2 >= nonEmpty) {
+        numericCols[c] = sum;
+      }
+    }
+
+    if (includeTotalsRow && normalizedRows.isNotEmpty && numericCols.isNotEmpty) {
+      final totalRow = List<String>.filled(colCount, '');
+      totalRow[0] = numericCols.containsKey(0)
+          ? _formatMetricTotal(numericCols[0]!)
+          : 'Total';
+      for (final e in numericCols.entries) {
+        if (e.key == 0) continue;
+        totalRow[e.key] = _formatMetricTotal(e.value);
+      }
+      normalizedRows.add(totalRow);
+    }
+
+    final baseFontSize = colCount >= 10
+        ? 7.4
+        : colCount >= 7
+            ? 8.2
+            : colCount >= 5
+                ? 8.8
+                : 9.5;
+    final padH = colCount >= 8 ? 4.5 : 7.0;
+    final padV = colCount >= 8 ? 4.0 : 5.5;
+
+    final alignments = <int, pw.Alignment>{
+      for (var c = 0; c < colCount; c++)
+        c: numericCols.containsKey(c)
+            ? pw.Alignment.centerRight
+            : pw.Alignment.centerLeft,
+    };
+
+    return pw.TableHelper.fromTextArray(
+      headers: safeHeaders,
+      data: normalizedRows,
+      headerAlignment: pw.Alignment.centerLeft,
+      cellAlignments: alignments,
+      border: showGridLines
+          ? pw.TableBorder.all(
+              color: const PdfColor.fromInt(0xFFCBD5E1),
+              width: 0.6,
+            )
+          : const pw.TableBorder(
+              bottom: pw.BorderSide(
+                color: PdfColor.fromInt(0xFFE2E8F0),
+                width: 0.6,
+              ),
+              horizontalInside: pw.BorderSide(
+                color: PdfColor.fromInt(0xFFE2E8F0),
+                width: 0.5,
+              ),
+            ),
+      oddRowDecoration: const pw.BoxDecoration(
+        color: PdfColor.fromInt(0xFFF8FAFC),
+      ),
+      headerStyle: pw.TextStyle(
+        fontWeight: pw.FontWeight.bold,
+        color: PdfColors.white,
+        fontSize: baseFontSize + 0.4,
+      ),
+      headerDecoration: pw.BoxDecoration(color: accent),
+      cellStyle: pw.TextStyle(fontSize: baseFontSize),
+      headerPadding: pw.EdgeInsets.symmetric(horizontal: padH, vertical: padV + 1),
+      cellPadding: pw.EdgeInsets.symmetric(horizontal: padH, vertical: padV),
+    );
+  }
+
+  static double? _tryParseMetricNumber(String raw) {
+    final cleaned = raw
+        .replaceAll('₹', '')
+        .replaceAll('\$', '')
+        .replaceAll(',', '')
+        .trim();
+    if (cleaned.isEmpty) return null;
+    // Do not sum phone numbers / long IDs / dates.
+    if (RegExp(r'^\d{9,}$').hasMatch(cleaned)) return null;
+    if (RegExp(r'^\d{1,4}[/-]\d{1,2}[/-]\d{2,4}$').hasMatch(cleaned)) {
+      return null;
+    }
+    return double.tryParse(cleaned);
+  }
+
+  static String _formatMetricTotal(double val) {
+    if ((val - val.roundToDouble()).abs() < 1e-6) {
+      return val.round().toString();
+    }
+    return val.toStringAsFixed(2);
   }
 
   Future<String> savePdfFile({
@@ -181,7 +395,8 @@ class PdfReportService {
     if (!await exportDir.exists()) {
       await exportDir.create(recursive: true);
     }
-    final outPath = p.join(exportDir.path, fileName);
+    final cleanName = buildCleanPdfFileName(fileName);
+    final outPath = p.join(exportDir.path, cleanName);
     await File(outPath).writeAsBytes(bytes, flush: true);
     return outPath;
   }
@@ -190,6 +405,19 @@ class PdfReportService {
     required Uint8List bytes,
     required String fileName,
   }) async {
-    await Printing.sharePdf(bytes: bytes, filename: fileName);
+    await Printing.sharePdf(
+      bytes: bytes,
+      filename: buildCleanPdfFileName(fileName),
+    );
+  }
+
+  Future<bool> printOrSavePdfDialog({
+    required Uint8List bytes,
+    required String fileName,
+  }) async {
+    return Printing.layoutPdf(
+      name: buildCleanPdfFileName(fileName),
+      onLayout: (_) async => bytes,
+    );
   }
 }

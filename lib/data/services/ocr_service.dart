@@ -290,10 +290,16 @@ class OcrService {
     if (hdr != null) {
       final minDim = math.min(hdr.width, hdr.height);
       final maxDim = math.max(hdr.width, hdr.height);
-      final upright = hdr.orientation <= 1;
+      final rotated90 = hdr.orientation >= 5 && hdr.orientation <= 8;
       // Fast zero-decode pass for camera photos, screenshots, & pre-processed frames.
-      if (upright && (isPreProcessed || minDim >= 680 || maxDim >= 1100)) {
-        return (bytes: imageBytes, width: hdr.width, height: hdr.height);
+      // Android ML Kit InputImage.fromFilePath applies JPEG EXIF orientation natively
+      // in C++, so swapped upright dimensions are all we need even for orientation 5..8!
+      if (isPreProcessed || minDim >= 680 || maxDim >= 1100) {
+        return (
+          bytes: imageBytes,
+          width: rotated90 ? hdr.height : hdr.width,
+          height: rotated90 ? hdr.width : hdr.height,
+        );
       }
     }
     if (Platform.environment['FLUTTER_TEST'] == 'true') {
@@ -445,22 +451,34 @@ class OcrService {
     Iterable<String> knownKeys = const [],
     bool isPreProcessed = false,
     bool includeBarcode = true,
+    String? sourceFilePath,
   }) async {
     final prep = await _prepareUprightOcrImageAsync(
       imageBytes,
       isPreProcessed: isPreProcessed,
     );
 
-    final tempDir = await getTemporaryDirectory();
-    final tempFile = File(
-      p.join(
-        tempDir.path,
-        'ocr_${DateTime.now().microsecondsSinceEpoch}_${_tempSeq++}.jpg',
-      ),
-    );
-    await tempFile.writeAsBytes(prep.bytes);
+    final canUseDirectFile = sourceFilePath != null &&
+        sourceFilePath.trim().isNotEmpty &&
+        identical(prep.bytes, imageBytes) &&
+        await File(sourceFilePath).exists();
+    File? tempFile;
+    final String inputPath;
+    if (canUseDirectFile) {
+      inputPath = sourceFilePath;
+    } else {
+      final tempDir = await getTemporaryDirectory();
+      tempFile = File(
+        p.join(
+          tempDir.path,
+          'ocr_${DateTime.now().microsecondsSinceEpoch}_${_tempSeq++}.jpg',
+        ),
+      );
+      await tempFile.writeAsBytes(prep.bytes);
+      inputPath = tempFile.path;
+    }
 
-    final inputImage = InputImage.fromFilePath(tempFile.path);
+    final inputImage = InputImage.fromFilePath(inputPath);
 
     try {
       final recognizedFuture = _textRecognizer.processImage(inputImage);
@@ -472,13 +490,94 @@ class OcrService {
       final barcodeVal =
           barcodes.isNotEmpty ? barcodes.first.rawValue : null;
 
+      return _buildFullResultFromRecognized(
+        recognized: recognized,
+        imgWidth: prep.width,
+        imgHeight: prep.height,
+        barcodeVal: barcodeVal,
+        valueType: valueType,
+        ocrCorrections: ocrCorrections,
+        knownKeys: knownKeys,
+      );
+    } finally {
+      tempFile?.delete().then<void>((_) {}, onError: (_) {});
+    }
+  }
+
+  /// Extracts BOTH table word elements AND full structured OCR/receipt result
+  /// in a single native ML Kit pass without duplicate image writes or decoding.
+  Future<({List<OcrPositionedElement> tableElements, OcrRecognitionResult fullResult})>
+      recognizeTableAndFullResult({
+    required Uint8List imageBytes,
+    ColumnValueType valueType = ColumnValueType.text,
+    bool isPreProcessed = false,
+    String? sourceFilePath,
+    Map<String, String> ocrCorrections = const {},
+    Iterable<String> knownKeys = const [],
+  }) async {
+    final prep = await _prepareUprightOcrImageAsync(
+      imageBytes,
+      isPreProcessed: isPreProcessed,
+    );
+
+    final canUseDirectFile = sourceFilePath != null &&
+        sourceFilePath.trim().isNotEmpty &&
+        identical(prep.bytes, imageBytes) &&
+        await File(sourceFilePath).exists();
+    File? tempFile;
+    final String inputPath;
+    if (canUseDirectFile) {
+      inputPath = sourceFilePath;
+    } else {
+      final tempDir = await getTemporaryDirectory();
+      tempFile = File(
+        p.join(
+          tempDir.path,
+          'tbl_ocr_${DateTime.now().microsecondsSinceEpoch}_${_tempSeq++}.jpg',
+        ),
+      );
+      await tempFile.writeAsBytes(prep.bytes);
+      inputPath = tempFile.path;
+    }
+
+    final inputImage = InputImage.fromFilePath(inputPath);
+
+    try {
+      final recognized = await _textRecognizer.processImage(inputImage);
+      final fullResult = _buildFullResultFromRecognized(
+        recognized: recognized,
+        imgWidth: prep.width,
+        imgHeight: prep.height,
+        barcodeVal: null,
+        valueType: valueType,
+        ocrCorrections: ocrCorrections,
+        knownKeys: knownKeys,
+      );
+      return (
+        tableElements: fullResult.positionedElements,
+        fullResult: fullResult,
+      );
+    } finally {
+      tempFile?.delete().then<void>((_) {}, onError: (_) {});
+    }
+  }
+
+  OcrRecognitionResult _buildFullResultFromRecognized({
+    required RecognizedText recognized,
+    required int imgWidth,
+    required int imgHeight,
+    required String? barcodeVal,
+    required ColumnValueType valueType,
+    Map<String, String> ocrCorrections = const {},
+    Iterable<String> knownKeys = const [],
+  }) {
       final lineBoxes = <OcrPositionedElement>[];
       final positionedElements = <OcrPositionedElement>[];
       var confSum = 0.0;
       var confCount = 0;
-      if (prep.width > 0 && prep.height > 0) {
-        final imgW = prep.width.toDouble();
-        final imgH = prep.height.toDouble();
+      if (imgWidth > 0 && imgHeight > 0) {
+        final imgW = imgWidth.toDouble();
+        final imgH = imgHeight.toDouble();
         for (final block in recognized.blocks) {
           for (final line in block.lines) {
             final txt = line.text.trim();
@@ -608,15 +707,13 @@ class OcrService {
         mlConfidence: avgMlConf,
         positionedElements: positionedElements,
       );
-    } finally {
-      tempFile.delete().then<void>((_) {}, onError: (_) {});
-    }
   }
 
   /// Extracts word/token elements with normalized 0..1 bounding boxes for Table Mode OCR.
   Future<List<OcrPositionedElement>> recognizeTableElementsFromBytes(
     Uint8List imageBytes, {
     bool isPreProcessed = false,
+    String? sourceFilePath,
   }) async {
     final prep = await _prepareUprightOcrImageAsync(
       imageBytes,
@@ -628,16 +725,27 @@ class OcrService {
     final imgW = prep.width.toDouble();
     final imgH = prep.height.toDouble();
 
-    final tempDir = await getTemporaryDirectory();
-    final tempFile = File(
-      p.join(
-        tempDir.path,
-        'tbl_ocr_${DateTime.now().microsecondsSinceEpoch}_${_tempSeq++}.jpg',
-      ),
-    );
-    await tempFile.writeAsBytes(prep.bytes);
+    final canUseDirectFile = sourceFilePath != null &&
+        sourceFilePath.trim().isNotEmpty &&
+        identical(prep.bytes, imageBytes) &&
+        await File(sourceFilePath).exists();
+    File? tempFile;
+    final String inputPath;
+    if (canUseDirectFile) {
+      inputPath = sourceFilePath;
+    } else {
+      final tempDir = await getTemporaryDirectory();
+      tempFile = File(
+        p.join(
+          tempDir.path,
+          'tbl_ocr_${DateTime.now().microsecondsSinceEpoch}_${_tempSeq++}.jpg',
+        ),
+      );
+      await tempFile.writeAsBytes(prep.bytes);
+      inputPath = tempFile.path;
+    }
 
-    final inputImage = InputImage.fromFilePath(tempFile.path);
+    final inputImage = InputImage.fromFilePath(inputPath);
 
     try {
       final recognized = await _textRecognizer.processImage(inputImage);
@@ -679,7 +787,7 @@ class OcrService {
       }
       return elements;
     } finally {
-      tempFile.delete().then<void>((_) {}, onError: (_) {});
+      tempFile?.delete().then<void>((_) {}, onError: (_) {});
     }
   }
 
@@ -921,7 +1029,7 @@ class OcrService {
     var working = source.trim();
     if (working.isEmpty) return '';
 
-    // Check labeled numeric fields first (Total, Amount, Qty, Price, Value, etc.)
+    // Check labeled numeric fields first (Total, Amount, Qty, Price, Value, Mark, etc.)
     for (final entry in keyValues.entries) {
       final k = entry.key.toLowerCase();
       if (k.contains('total') ||
@@ -930,9 +1038,16 @@ class OcrService {
           k.contains('qty') ||
           k.contains('count') ||
           k.contains('val') ||
+          k.contains('mark') ||
           k.contains('score') ||
           k.contains('rate') ||
           k.contains('balance')) {
+        final fractionMatch = RegExp(
+          r'^\s*(\d+(?:\.\d+)?)\s*/\s*\d+(?:\.\d+)?\b',
+        ).firstMatch(entry.value);
+        if (fractionMatch != null) {
+          return fractionMatch.group(1)!;
+        }
         final cleaned = _validationEngine.extractNumbersOnly(entry.value);
         if (cleaned.isNotEmpty && double.tryParse(cleaned) != null) {
           return cleaned;

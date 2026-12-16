@@ -131,6 +131,10 @@ void main() {
     ];
 
     final pdfSvc = PdfReportService();
+    expect(
+      PdfReportService.buildCleanPdfFileName('Sales_2026.xlsx'),
+      'Sales_2026.pdf',
+    );
     final pdfBytes = await pdfSvc.buildSheetPdf(
       title: session.title,
       sheetName: session.sheetName,
@@ -142,6 +146,28 @@ void main() {
       brand: const BrandReportConfig(organizationName: 'Smart Excel Pro'),
     );
     expect(pdfBytes.length, greaterThan(1000));
+
+    // Wide 7-column multi-tab + totals export (auto-Landscape)
+    final widePdf = await pdfSvc.buildSheetPdf(
+      title: 'Store_Ledger.xlsx',
+      sheetName: 'Sales',
+      headers: const ['ID', 'Item', 'Category', 'Qty', 'Rate', 'Tax', 'Total'],
+      rows: const [
+        ['1', 'Rice', 'Grocery', '2', '300', '30', '630'],
+        ['2', 'Oil', 'Grocery', '1', '180', '18', '198'],
+      ],
+      includeTotalsRow: true,
+      extraTabs: const [
+        PdfSheetTabData(
+          sheetName: 'Summary',
+          headers: ['Metric', 'Value'],
+          rows: [
+            ['Grand Total', '828'],
+          ],
+        ),
+      ],
+    );
+    expect(widePdf.length, greaterThan(1000));
   });
 
   testWidgets('3. TemplateDesignerScreen renders cleanly without overflow',

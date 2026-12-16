@@ -84,6 +84,30 @@ class ExcelTemplatePreset {
       defaultTabName: 'Collections',
       headers: ['ID', 'Name', 'Due Date', 'Total Due', 'Paid', 'Pending', 'Status'],
     ),
+    ExcelTemplatePreset(
+      id: 'booklet_marks',
+      label: 'Booklet Marks (Q1–Q5)',
+      subtitle: 'Reg No, Student Name, Q1..Q5 & Total',
+      defaultFileName: 'Booklet_Marks',
+      defaultTabName: 'Marks',
+      headers: ['Reg No', 'Student Name', 'Q1', 'Q2', 'Q3', 'Total'],
+    ),
+    ExcelTemplatePreset(
+      id: 'delivery_pod',
+      label: 'Delivery POD & Dispatch',
+      subtitle: 'Order ID, receiver, phone, packages & status',
+      defaultFileName: 'Delivery_Dispatch',
+      defaultTabName: 'Deliveries',
+      headers: ['Order ID', 'Receiver Name', 'Phone', 'Packages', 'Status', 'Date'],
+    ),
+    ExcelTemplatePreset(
+      id: 'clinic_intake',
+      label: 'Clinic Patient Intake',
+      subtitle: 'Patient ID, name, age, phone, fee & visit date',
+      defaultFileName: 'Clinic_Patients',
+      defaultTabName: 'Patients',
+      headers: ['Patient ID', 'Patient Name', 'Age', 'Phone', 'Fee', 'Date'],
+    ),
   ];
 }
 
@@ -782,6 +806,151 @@ class ExcelAutomationService {
     return _excelService.inspectWorkbook(filePath, preferredSheet: sheetName);
   }
 
+  /// #6 Appends Excel formula columns for `Result` (`PASS`/`FAIL`), `Grade`, and
+  /// `Rank` (`=RANK(...)`), plus an optional `Class_Summary` worksheet tab.
+  Future<ExcelWorkbookPreview> addMarksheetResultFormulas({
+    required String filePath,
+    required String sheetName,
+    required int marksColIndex,
+    double passMark = 35.0,
+    double maxMark = 100.0,
+    bool addSummaryTab = true,
+  }) async {
+    await _mutateWorkbook(
+      filePath: filePath,
+      sheetName: sheetName,
+      transform: (book, resolvedSheet, sheet, headerIdx) {
+        final rows = _sheetToTextMatrix(sheet);
+        if (rows.length <= headerIdx + 1) return;
+
+        final maxCols = rows.fold<int>(0, (p, r) => r.length > p ? r.length : p);
+        final headers = headerIdx < rows.length ? rows[headerIdx] : const <String>[];
+        final dataRowIndices = <int>[];
+        for (var r = headerIdx + 1; r < rows.length; r++) {
+          if (rows[r].every((c) => c.trim().isEmpty)) continue;
+          final markCell =
+              marksColIndex < rows[r].length ? rows[r][marksColIndex].trim() : '';
+          if (markCell.toUpperCase() == 'TOTAL' ||
+              (rows[r].isNotEmpty &&
+                  rows[r].first.trim().toUpperCase().startsWith('TOTAL'))) {
+            continue;
+          }
+          dataRowIndices.add(r);
+        }
+        if (dataRowIndices.isEmpty) return;
+
+        int findOrAppendCol(String name, int fallbackOffset) {
+          final existing = headers.indexWhere(
+            (h) => h.trim().toLowerCase() == name.toLowerCase(),
+          );
+          if (existing >= 0) return existing;
+          return maxCols + fallbackOffset;
+        }
+
+        var nextOffset = 0;
+        int allocCol(String name) {
+          final existing = headers.indexWhere(
+            (h) => h.trim().toLowerCase() == name.toLowerCase(),
+          );
+          if (existing >= 0) return existing;
+          final idx = maxCols + nextOffset;
+          nextOffset++;
+          return idx;
+        }
+
+        final resultCol = allocCol('Result');
+        final gradeCol = allocCol('Grade');
+        final rankCol = allocCol('Rank');
+        // Keep helper reference deterministic without unused warnings.
+        assert(findOrAppendCol('Result', 0) >= 0);
+
+        sheet.updateCell(
+          CellIndex.indexByColumnRow(columnIndex: resultCol, rowIndex: headerIdx),
+          TextCellValue('Result'),
+        );
+        sheet.updateCell(
+          CellIndex.indexByColumnRow(columnIndex: gradeCol, rowIndex: headerIdx),
+          TextCellValue('Grade'),
+        );
+        sheet.updateCell(
+          CellIndex.indexByColumnRow(columnIndex: rankCol, rowIndex: headerIdx),
+          TextCellValue('Rank'),
+        );
+
+        final markLtr = ExcelService.indexToColumnLetter(marksColIndex);
+        final firstExcelRow = dataRowIndices.first + 1;
+        final lastExcelRow = dataRowIndices.last + 1;
+        final passText = passMark == passMark.roundToDouble()
+            ? passMark.toInt().toString()
+            : passMark.toString();
+        final safeMax = maxMark <= 0 ? 100.0 : maxMark;
+        String pctMark(double pct) {
+          final v = safeMax * pct;
+          return v == v.roundToDouble() ? v.toInt().toString() : v.toStringAsFixed(1);
+        }
+
+        for (final r in dataRowIndices) {
+          final excelRow = r + 1;
+          final refCell = '$markLtr$excelRow';
+          sheet.updateCell(
+            CellIndex.indexByColumnRow(columnIndex: resultCol, rowIndex: r),
+            FormulaCellValue(
+              'IF($refCell="","",IF($refCell>=$passText,"PASS","FAIL"))',
+            ),
+          );
+          sheet.updateCell(
+            CellIndex.indexByColumnRow(columnIndex: gradeCol, rowIndex: r),
+            FormulaCellValue(
+              'IF($refCell="","",IF($refCell>=${pctMark(0.90)},"O",IF($refCell>=${pctMark(0.80)},"A+",IF($refCell>=${pctMark(0.70)},"A",IF($refCell>=${pctMark(0.60)},"B",IF($refCell>=$passText,"P","F"))))))',
+            ),
+          );
+          sheet.updateCell(
+            CellIndex.indexByColumnRow(columnIndex: rankCol, rowIndex: r),
+            FormulaCellValue(
+              'IF($refCell="","",RANK($refCell,\$$markLtr\$$firstExcelRow:\$$markLtr\$$lastExcelRow))',
+            ),
+          );
+        }
+
+        if (addSummaryTab) {
+          final summaryTab = book['Class_Summary'];
+          final resultLtr = ExcelService.indexToColumnLetter(resultCol);
+          final rangeRef = "'$resolvedSheet'!\$$markLtr\$$firstExcelRow:\$$markLtr\$$lastExcelRow";
+          final resRangeRef =
+              "'$resolvedSheet'!\$$resultLtr\$$firstExcelRow:\$$resultLtr\$$lastExcelRow";
+          final summaryRows = <(String, CellValue)>[
+            ('Total Students', FormulaCellValue('COUNT($rangeRef)')),
+            ('Pass Count', FormulaCellValue('COUNTIF($resRangeRef,"PASS")')),
+            ('Fail Count', FormulaCellValue('COUNTIF($resRangeRef,"FAIL")')),
+            ('Pass %', FormulaCellValue('IF(B2=0,0,ROUND((B3/B2)*100,1))')),
+            ('Highest Mark', FormulaCellValue('MAX($rangeRef)')),
+            ('Lowest Mark', FormulaCellValue('MIN($rangeRef)')),
+            ('Class Average', FormulaCellValue('ROUND(AVERAGE($rangeRef),1)')),
+          ];
+          summaryTab.updateCell(
+            CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: 0),
+            TextCellValue('Metric'),
+          );
+          summaryTab.updateCell(
+            CellIndex.indexByColumnRow(columnIndex: 1, rowIndex: 0),
+            TextCellValue('Value'),
+          );
+          for (var i = 0; i < summaryRows.length; i++) {
+            summaryTab.updateCell(
+              CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: i + 1),
+              TextCellValue(summaryRows[i].$1),
+            );
+            summaryTab.updateCell(
+              CellIndex.indexByColumnRow(columnIndex: 1, rowIndex: i + 1),
+              summaryRows[i].$2,
+            );
+          }
+        }
+      },
+    );
+    return _excelService.inspectWorkbook(filePath, preferredSheet: sheetName);
+  }
+
   /// Appends a calculated formula column (e.g. `Total = Qty * Price` or `GST = Amount * 18%`).
   Future<ExcelWorkbookPreview> addCalculatedFormulaColumn({
     required String filePath,
@@ -831,6 +1000,7 @@ class ExcelAutomationService {
     );
     return _excelService.inspectWorkbook(filePath, preferredSheet: sheetName);
   }
+
 
   // ---------------------------------------------------------------------------
   // #2 Magic Clean (Deduplicate, Trim, Normalize Dates/Numbers, Split Column)
@@ -1751,6 +1921,7 @@ class ExcelAutomationService {
     return _excelService.inspectWorkbook(filePath, preferredSheet: sheetName);
   }
 
+
   Future<ExcelWorkbookPreview> duplicateRowAt({
     required String filePath,
     required String sheetName,
@@ -1769,6 +1940,7 @@ class ExcelAutomationService {
     );
     return _excelService.inspectWorkbook(filePath, preferredSheet: sheetName);
   }
+
 
   Future<ExcelWorkbookPreview> addColumnToSheet({
     required String filePath,
@@ -1807,6 +1979,7 @@ class ExcelAutomationService {
     return _excelService.inspectWorkbook(filePath, preferredSheet: sheetName);
   }
 
+
   /// Removes column [columnIndex] (header + all row cells in that column)
   /// from [sheetName] and shifts remaining columns cleanly left.
   Future<ExcelWorkbookPreview> deleteColumnFromSheet({
@@ -1844,6 +2017,7 @@ class ExcelAutomationService {
     );
     return _excelService.inspectWorkbook(filePath, preferredSheet: sheetName);
   }
+
 
   /// Auto-suggests Today's Date (`YYYY-MM-DD`) or Next Serial/ID (`INV-103`, `4`)
   /// when opening Add Row so users don't type repetitive IDs & dates.

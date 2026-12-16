@@ -1024,7 +1024,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
       final multiValues = <String, String>{};
       final multiHeaders = <String, String>{};
       final multiTypes = <String, ColumnValueType>{};
-      if (_detectedFields.length >= 2 && !_matchByKey) {
+      if (_detectedFields.length >= 2) {
         final sortedSelected = _selectedFieldIndices.toList()..sort();
         for (var i = 0; i < sortedSelected.length; i++) {
           final idx = sortedSelected[i];
@@ -1061,7 +1061,7 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
         multiValues[_targetColumn] = _valueCtrl.text.trim();
       }
 
-      final mainVal = multiValues.isNotEmpty && _detectedFields.length >= 2 && !_matchByKey
+      final mainVal = multiValues.isNotEmpty && _detectedFields.length >= 2
           ? multiValues.values.join(' | ')
           : (_valueCtrl.text.trim().isNotEmpty
               ? _valueCtrl.text.trim()
@@ -1090,9 +1090,15 @@ class _ScanToSheetPopupState extends ConsumerState<ScanToSheetPopup> {
         overrideSheetName: _selectedSheetName,
         overrideTargetColumn: _targetColumn,
         overrideValueType: _valueType,
-        multiColumnValues: _matchByKey ? const {} : multiValues,
-        multiColumnHeaders: _matchByKey ? const {} : multiHeaders,
-        multiColumnTypes: _matchByKey ? const {} : multiTypes,
+        multiColumnValues: (_matchByKey && _detectedFields.length < 2)
+            ? const {}
+            : multiValues,
+        multiColumnHeaders: (_matchByKey && _detectedFields.length < 2)
+            ? const {}
+            : multiHeaders,
+        multiColumnTypes: (_matchByKey && _detectedFields.length < 2)
+            ? const {}
+            : multiTypes,
         matchByKey: _matchByKey,
       );
 

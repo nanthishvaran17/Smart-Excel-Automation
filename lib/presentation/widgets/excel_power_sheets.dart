@@ -16,7 +16,9 @@ import '../../data/services/excel_automation_service.dart';
 import '../../data/services/excel_service.dart';
 import '../../domain/entities/governance.dart';
 import '../providers/app_providers.dart';
+import 'compact_font_size_picker.dart';
 import 'excel_preview_sheet.dart';
+import 'pdf_studio_sheet.dart';
 
 String _colLabel(ExcelWorkbookPreview preview, int idx) {
   final ltr = ExcelService.indexToColumnLetter(idx);
@@ -1099,88 +1101,19 @@ Future<ExcelWorkbookPreview?> shareExcelWorkbookSheet(
                   ],
                 ),
                 const SizedBox(height: 12),
-                Text(
-                  'Font Family (${ExcelFormattingOptions.fontPresets.length} Fonts)',
-                  style: Theme.of(ctx).textTheme.titleSmall,
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: ExcelFormattingOptions.fontPresets
-                      .map(
-                        (f) => ChoiceChip(
-                          visualDensity: VisualDensity.compact,
-                          label: Text(
-                            f,
-                            style: AppTheme.excelTextStyleFor(f, fontSize: 12.5),
-                          ),
-                          selected: draft.fontFamily == f,
-                          onSelected: busy
-                              ? null
-                              : (_) => setS(
-                                    () => draft = draft.copyWith(fontFamily: f),
-                                  ),
-                        ),
-                      )
-                      .toList(),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Text Size (${draft.dataFontSize} pt)',
-                        style: Theme.of(ctx).textTheme.titleSmall,
-                      ),
+                CompactFontAndSizePicker(
+                  fontFamily: draft.fontFamily,
+                  fontSize: draft.dataFontSize,
+                  enabled: !busy,
+                  onFontChanged: (f) => setS(
+                    () => draft = draft.copyWith(fontFamily: f),
+                  ),
+                  onFontSizeChanged: (sz) => setS(
+                    () => draft = draft.copyWith(
+                      dataFontSize: sz,
+                      headerFontSize: sz,
                     ),
-                    IconButton.outlined(
-                      visualDensity: VisualDensity.compact,
-                      onPressed: (busy || draft.dataFontSize <= 6)
-                          ? null
-                          : () => setS(
-                                () => draft = draft.copyWith(
-                                  dataFontSize: draft.dataFontSize - 1,
-                                  headerFontSize: draft.dataFontSize - 1,
-                                ),
-                              ),
-                      icon: const Icon(Icons.remove_rounded, size: 17),
-                    ),
-                    const SizedBox(width: 4),
-                    IconButton.outlined(
-                      visualDensity: VisualDensity.compact,
-                      onPressed: (busy || draft.dataFontSize >= 72)
-                          ? null
-                          : () => setS(
-                                () => draft = draft.copyWith(
-                                  dataFontSize: draft.dataFontSize + 1,
-                                  headerFontSize: draft.dataFontSize + 1,
-                                ),
-                              ),
-                      icon: const Icon(Icons.add_rounded, size: 17),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final sz in ExcelFormattingOptions.fontSizePresets)
-                      ChoiceChip(
-                        visualDensity: VisualDensity.compact,
-                        label: Text('$sz'),
-                        selected: draft.dataFontSize == sz,
-                        onSelected: busy
-                            ? null
-                            : (_) => setS(
-                                  () => draft = draft.copyWith(
-                                    dataFontSize: sz,
-                                    headerFontSize: sz,
-                                  ),
-                                ),
-                      ),
-                  ],
+                  ),
                 ),
                 const SizedBox(height: 12),
                 Container(
@@ -1920,20 +1853,15 @@ Future<void> showExportFilteredSheet(
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.picture_as_pdf_outlined),
-            title: const Text('Export Clean A4 PDF'),
+            title: const Text('Preview & Export PDF'),
+            subtitle: const Text('View pages, Auto-Landscape, Totals & Share'),
             onTap: () async {
               Navigator.pop(ctx);
-              final pdfSvc = ref.read(pdfReportServiceProvider);
-              final bytes = await pdfSvc.buildSheetPdf(
-                title: ExcelService.cleanDisplayTitle(preview.fileName),
-                sheetName: preview.activeSheet,
-                headers: preview.headers,
-                rows: rowsToExport,
-                accountEmail: ref.read(workspaceProvider).googleAccount?.email,
-              );
-              await pdfSvc.shareOrPrintPdf(
-                bytes: bytes,
-                fileName: '${ExcelService.cleanDisplayTitle(preview.fileName)}.pdf',
+              await showPdfConverterStudio(
+                context,
+                ref,
+                initialPreview: preview,
+                initialTab: 0,
               );
             },
           ),
@@ -3566,33 +3494,20 @@ Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
                   ),
                 ),
                 const SizedBox(height: 12),
-                Text(
-                  'Font Family (${ExcelFormattingOptions.fontPresets.length} Fonts)',
-                  style: Theme.of(ctx).textTheme.titleSmall,
+                CompactFontAndSizePicker(
+                  fontFamily: draft.fontFamily,
+                  fontSize: draft.dataFontSize,
+                  enabled: !busy,
+                  onFontChanged: (f) => setS(
+                    () => draft = draft.copyWith(fontFamily: f),
+                  ),
+                  onFontSizeChanged: (sz) => setS(
+                    () => draft = draft.copyWith(
+                      dataFontSize: sz,
+                      headerFontSize: sz,
+                    ),
+                  ),
                 ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: ExcelFormattingOptions.fontPresets
-                      .map(
-                        (f) => ChoiceChip(
-                          visualDensity: VisualDensity.compact,
-                          label: Text(
-                            f,
-                            style: AppTheme.excelTextStyleFor(f, fontSize: 12.5),
-                          ),
-                          selected: draft.fontFamily == f,
-                          onSelected: busy
-                              ? null
-                              : (_) => setS(
-                                    () => draft = draft.copyWith(fontFamily: f),
-                                  ),
-                        ),
-                      )
-                      .toList(),
-                ),
-                const SizedBox(height: 10),
                 if (!draft.plainWhite)
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -3604,78 +3519,6 @@ Future<ExcelWorkbookPreview?> showExcelFormattingSheet(
                               () => draft = draft.copyWith(zebraStripes: v),
                             ),
                   ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Text Size (${draft.dataFontSize} pt)',
-                        style: Theme.of(ctx).textTheme.titleSmall,
-                      ),
-                    ),
-                    IconButton.outlined(
-                      visualDensity: VisualDensity.compact,
-                      onPressed: (busy || draft.dataFontSize <= 6)
-                          ? null
-                          : () => setS(
-                                () => draft = draft.copyWith(
-                                  dataFontSize: draft.dataFontSize - 1,
-                                  headerFontSize: draft.dataFontSize - 1,
-                                ),
-                              ),
-                      icon: const Icon(Icons.remove_rounded, size: 17),
-                    ),
-                    const SizedBox(width: 4),
-                    IconButton.outlined(
-                      visualDensity: VisualDensity.compact,
-                      onPressed: (busy || draft.dataFontSize >= 72)
-                          ? null
-                          : () => setS(
-                                () => draft = draft.copyWith(
-                                  dataFontSize: draft.dataFontSize + 1,
-                                  headerFontSize: draft.dataFontSize + 1,
-                                ),
-                              ),
-                      icon: const Icon(Icons.add_rounded, size: 17),
-                    ),
-                  ],
-                ),
-                Slider(
-                  value: draft.dataFontSize.clamp(6, 48).toDouble(),
-                  min: 6,
-                  max: 48,
-                  divisions: 42,
-                  label: '${draft.dataFontSize} pt',
-                  onChanged: busy
-                      ? null
-                      : (v) => setS(() {
-                            final sz = v.round();
-                            draft = draft.copyWith(
-                              dataFontSize: sz,
-                              headerFontSize: sz,
-                            );
-                          }),
-                ),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    for (final sz in ExcelFormattingOptions.fontSizePresets)
-                      ChoiceChip(
-                        visualDensity: VisualDensity.compact,
-                        label: Text('$sz'),
-                        selected: draft.dataFontSize == sz,
-                        onSelected: busy
-                            ? null
-                            : (_) => setS(
-                                  () => draft = draft.copyWith(
-                                    dataFontSize: sz,
-                                    headerFontSize: sz,
-                                  ),
-                                ),
-                      ),
-                  ],
-                ),
                 const SizedBox(height: 14),
                 SizedBox(
                   width: double.infinity,

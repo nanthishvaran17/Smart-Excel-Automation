@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -19,6 +22,7 @@ import 'package:smart_mark_scan/presentation/screens/splash_onboarding_screen.da
 import 'package:smart_mark_scan/presentation/screens/table_editor_screen.dart';
 import 'package:smart_mark_scan/presentation/widgets/biometric_lock_overlay.dart';
 import 'package:smart_mark_scan/presentation/widgets/excel_preview_sheet.dart';
+import 'package:smart_mark_scan/presentation/widgets/pdf_studio_sheet.dart';
 import 'package:smart_mark_scan/presentation/widgets/scan_to_sheet_popup.dart';
 
 void main() {
@@ -1001,6 +1005,61 @@ void main() {
       matching: find.byType(Container),
     );
     expect(rowTwoBox, findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('PdfConverterStudioScreen previews Excel->PDF and PDF->Excel without overflow at 360x640', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    const preview = ExcelWorkbookPreview(
+      filePath: 'C:/tmp/Invoice_2026.xlsx',
+      fileName: 'Invoice_2026.xlsx',
+      activeSheet: 'Items',
+      sheetNames: ['Items', 'Summary'],
+      headers: ['ID', 'Item', 'Qty', 'Price', 'Tax', 'Total'],
+      sampleRows: [
+        ['1', 'Rice', '2', '300', '30', '630'],
+      ],
+      totalDataRows: 1,
+      keyToRowIndex: {'1': 1},
+    );
+
+    const samplePdfStr = '%PDF-1.4\n1 0 obj\n<< /Length 74 >>\nstream\n'
+        'BT /F1 12 Tf 72 720 Td (Item | Amount) Tj 0 -18 Td (Tea | 45) Tj ET'
+        '\nendstream\nendobj\n%%EOF';
+    final samplePdfBytes = Uint8List.fromList(latin1.encode(samplePdfStr));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWith(() => _PresetWorkspaceNotifier(preview)),
+        ],
+        child: SmartMarkScanApp(
+          homeOverride: PdfConverterStudioScreen(
+            initialPreview: preview,
+            initialPdfBytes: samplePdfBytes,
+            initialPdfName: 'Tea_Bill.pdf',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('PDF Viewer & Converter'), findsOneWidget);
+    expect(find.text('Auto (Landscape)'), findsOneWidget);
+    expect(find.text('Totals Row'), findsOneWidget);
+    expect(find.text('Share PDF'), findsOneWidget);
+
+    // Switch to PDF -> Excel tab
+    await tester.tap(find.text('PDF → Excel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Tea_Bill.pdf'), findsOneWidget);
+    expect(find.text('Review & Convert to Excel'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

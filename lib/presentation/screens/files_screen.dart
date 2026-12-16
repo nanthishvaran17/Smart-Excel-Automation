@@ -16,6 +16,7 @@ import '../widgets/excel_power_sheets.dart';
 import '../widgets/excel_preview_sheet.dart';
 import '../widgets/files_trash_sheet.dart';
 import '../widgets/google_drive_picker_sheet.dart';
+import '../widgets/pdf_studio_sheet.dart';
 import '../widgets/sheet_access_dialog.dart';
 
 enum EntryReviewFilter {
@@ -2054,7 +2055,8 @@ class _SheetsAndDriveTab extends ConsumerWidget {
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.picture_as_pdf_outlined),
-                  title: const Text('Export A4 PDF'),
+                  title: const Text('PDF Viewer & Export PDF'),
+                  subtitle: const Text('Preview A4/Landscape, Totals & All Tabs'),
                   onTap: () => Navigator.pop(ctx, 'pdf'),
                 ),
                 ListTile(
@@ -2126,31 +2128,12 @@ class _SheetsAndDriveTab extends ConsumerWidget {
       return;
     }
     if (action == 'pdf') {
-      try {
-        final pdfSvc = ref.read(pdfReportServiceProvider);
-        final brand = ref.read(brandReportConfigProvider);
-        final bytes = await pdfSvc.buildSheetPdf(
-          title: preview.fileName,
-          sheetName: preview.activeSheet,
-          headers: preview.headers,
-          rows: preview.sampleRows,
-          accountEmail: ws.googleAccount?.email,
-          brand: brand,
-        );
-        await pdfSvc.shareOrPrintPdf(
-          bytes: bytes,
-          fileName: '${preview.fileName}.pdf',
-        );
-      } catch (e) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              backgroundColor: AppTheme.danger,
-              content: Text('PDF export failed: $e'),
-            ),
-          );
-        }
-      }
+      await showPdfConverterStudio(
+        context,
+        ref,
+        initialPreview: preview,
+        initialTab: 0,
+      );
     } else if (action == 'csv') {
       try {
         final excelSvc = ref.read(excelServiceProvider);

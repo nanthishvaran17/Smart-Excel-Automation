@@ -367,4 +367,83 @@ class ValidationEngine {
     final mm = month.toString().padLeft(2, '0');
     return '$dd-$mm-$year';
   }
+
+  /// #7 Smart Auto-Clean & Standardization: cleans dates, phones, Title-Case names,
+  /// IDs/Reg Nos, and currency/fraction marks before writing into Excel.
+  static String autoStandardizeFieldValue({
+    required String header,
+    required String rawValue,
+  }) {
+    final trimmed = rawValue.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (trimmed.isEmpty) return '';
+    final h = header.toLowerCase().trim();
+
+    if (h.contains('date') || h.contains('dob')) {
+      final clean = trimmed.replaceAll('/', '-').replaceAll('.', '-');
+      final shortYear = RegExp(r'^(\d{1,2})-(\d{1,2})-(\d{2})$').firstMatch(clean);
+      if (shortYear != null) {
+        final dd = shortYear.group(1)!.padLeft(2, '0');
+        final mm = shortYear.group(2)!.padLeft(2, '0');
+        final yy = int.parse(shortYear.group(3)!);
+        final yyyy = yy >= 70 ? '19$yy' : '20${yy.toString().padLeft(2, '0')}';
+        return '$dd-$mm-$yyyy';
+      }
+      final formatted = ValidationEngine().tryFormatDate(trimmed);
+      if (formatted != null) return formatted;
+      return trimmed;
+    }
+
+    if (h.contains('phone') || h.contains('mobile') || h.contains('tel')) {
+      var digits = trimmed.replaceAll(RegExp(r'[^0-9+]'), '');
+      if (digits.startsWith('+91') && digits.length == 13) {
+        digits = digits.substring(3);
+      } else if (digits.startsWith('91') && digits.length == 12) {
+        digits = digits.substring(2);
+      } else if (digits.startsWith('0') && digits.length == 11) {
+        digits = digits.substring(1);
+      }
+      return digits.isNotEmpty ? digits : trimmed;
+    }
+
+    if (h == 'id' ||
+        h.contains('reg') ||
+        h.contains('roll') ||
+        h.contains('usn') ||
+        h.contains('code') ||
+        h.contains('sku')) {
+      return trimmed.replaceAll(' ', '').toUpperCase();
+    }
+
+    if (h.contains('name') ||
+        h.contains('student') ||
+        h.contains('patient') ||
+        h.contains('customer') ||
+        h.contains('city')) {
+      final words = trimmed.split(' ').where((w) => w.isNotEmpty).toList();
+      return words
+          .map(
+            (w) => w.length == 1
+                ? w.toUpperCase()
+                : '${w[0].toUpperCase()}${w.substring(1).toLowerCase()}',
+          )
+          .join(' ');
+    }
+
+    if (h.contains('mark') ||
+        h.contains('score') ||
+        h.contains('total') ||
+        h.contains('amount') ||
+        h.contains('price') ||
+        h.contains('qty')) {
+      final frac = RegExp(
+        r'^\s*(\d+(?:\.\d+)?)\s*/\s*\d+(?:\.\d+)?\b',
+      ).firstMatch(trimmed);
+      if (frac != null) return frac.group(1)!;
+      final noCurr = trimmed.replaceAll(RegExp(r'[₹$€£,\s]'), '');
+      final cleaned = cleanDigitLookalikes(noCurr);
+      if (double.tryParse(cleaned) != null) return cleaned;
+    }
+
+    return trimmed;
+  }
 }

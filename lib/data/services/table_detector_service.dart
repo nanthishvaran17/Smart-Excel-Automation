@@ -1,11 +1,37 @@
+import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:image/image.dart' as img;
 
 import '../../domain/entities/scanning.dart';
 import 'ocr_service.dart';
+
+class QuestionTotalCheckResult {
+  final Map<String, double> questionMarks;
+  final double computedSum;
+  final double? statedTotal;
+  final bool hasMismatch;
+
+  const QuestionTotalCheckResult({
+    required this.questionMarks,
+    required this.computedSum,
+    this.statedTotal,
+    required this.hasMismatch,
+  });
+
+  String get formattedSum => computedSum == computedSum.roundToDouble()
+      ? computedSum.toInt().toString()
+      : computedSum.toStringAsFixed(1);
+
+  String get formattedStated => statedTotal == null
+      ? ''
+      : (statedTotal! == statedTotal!.roundToDouble()
+          ? statedTotal!.toInt().toString()
+          : statedTotal!.toStringAsFixed(1));
+}
 
 class DetectedTableGrid {
   /// Normalized positions (0.0 .. 1.0) of horizontal row dividers (including top & bottom).
@@ -68,12 +94,45 @@ class TableDetectorService {
     );
   }
 
-  /// Runs line divider detection on a background isolate so callers can
-  /// overlap it with native ML Kit OCR via `Future.wait`.
+  /// Runs line divider detection using Android/Skia C++ native downscale
+  /// (`~480px` in 10-25ms) when running in Flutter UI runtime, falling back to
+  /// isolate pure-Dart decoding in headless test environments.
   Future<(List<double>, List<double>, bool, bool)> detectRawDividers(
     Uint8List imageBytes,
-  ) =>
-      Isolate.run(() => _detectDividersInIsolate(imageBytes));
+  ) async {
+    if (Platform.environment['FLUTTER_TEST'] != 'true') {
+      try {
+        final hdr = OcrService.readImageHeaderFast(imageBytes);
+        final rotated90 = hdr != null && hdr.orientation >= 5 && hdr.orientation <= 8;
+        final w = hdr == null ? 0 : (rotated90 ? hdr.height : hdr.width);
+        final h = hdr == null ? 0 : (rotated90 ? hdr.width : hdr.height);
+        final codec = await ui.instantiateImageCodec(
+          imageBytes,
+          targetWidth: (w > 0 && h > 0 && w >= h) || hdr == null ? 480 : null,
+          targetHeight: (w > 0 && h > 0 && h > w) ? 480 : null,
+        );
+        final frame = await codec.getNextFrame();
+        final uiImg = frame.image;
+        try {
+          final byteData =
+              await uiImg.toByteData(format: ui.ImageByteFormat.rawRgba);
+          if (byteData != null) {
+            final rgba = byteData.buffer.asUint8List();
+            final iw = uiImg.width;
+            final ih = uiImg.height;
+            return _projectDividersFromLuma(iw, ih, (x, y) {
+              final off = (y * iw + x) * 4;
+              return (rgba[off] * 3 + rgba[off + 1] * 6 + rgba[off + 2]) ~/ 10;
+            });
+          }
+        } finally {
+          uiImg.dispose();
+          codec.dispose();
+        }
+      } catch (_) {}
+    }
+    return Isolate.run(() => _detectDividersInIsolate(imageBytes));
+  }
 
   /// Detects table lines AND maps recognized OCR elements into rows & columns.
   /// Works for both bordered tables and borderless printed/handwritten lists.
@@ -283,7 +342,12 @@ class TableDetectorService {
   static (List<double>, List<double>, bool, bool) _detectDividersInIsolate(
     Uint8List imageBytes,
   ) {
-    final decoded = img.decodeImage(imageBytes);
+    img.Image? decoded;
+    try {
+      decoded = img.decodeImage(imageBytes);
+    } catch (_) {
+      decoded = null;
+    }
     if (decoded == null) {
       return (
         const [0.08, 0.50, 0.90],
@@ -295,9 +359,10 @@ class TableDetectorService {
 
     // Sample on a compact 480px virtual grid directly from decoded pixels
     // without allocating extra resized or grayscale image buffers.
+    final src = decoded;
     const gridMaxDim = 480;
-    final srcW = decoded.width;
-    final srcH = decoded.height;
+    final srcW = src.width;
+    final srcH = src.height;
     final w = srcW > gridMaxDim || srcH > gridMaxDim
         ? (srcW >= srcH ? gridMaxDim : math.max(1, (srcW * gridMaxDim) ~/ srcH))
         : srcW;
@@ -308,8 +373,25 @@ class TableDetectorService {
     int lumaAt(int vx, int vy) {
       final sx = ((vx * srcW) ~/ w).clamp(0, srcW - 1);
       final sy = ((vy * srcH) ~/ h).clamp(0, srcH - 1);
-      final px = decoded.getPixel(sx, sy);
+      final px = src.getPixel(sx, sy);
       return (px.r.toInt() * 3 + px.g.toInt() * 6 + px.b.toInt()) ~/ 10;
+    }
+
+    return _projectDividersFromLuma(w, h, lumaAt);
+  }
+
+  static (List<double>, List<double>, bool, bool) _projectDividersFromLuma(
+    int w,
+    int h,
+    int Function(int x, int y) lumaAt,
+  ) {
+    if (w < 4 || h < 4) {
+      return (
+        const [0.08, 0.24, 0.40, 0.56, 0.72, 0.88],
+        const [0.06, 0.34, 0.72, 0.94],
+        false,
+        false,
+      );
     }
 
     var lumaSum = 0;
@@ -1360,9 +1442,13 @@ class TableDetectorService {
 
   /// Matches only the user-requested [targetHeaders] (e.g. `['Reg No', 'Mark']`)
   /// from an OCR result, returning `Excel Column Letter -> Extracted Value`.
+  /// When [columnLettersByHeader] is supplied (for existing Excel sheets), each
+  /// matched header is written into its actual Excel column letter instead of
+  /// overwriting A, B, C sequentially.
   static Map<String, String> extractConfiguredColumnsFromOcr({
     required OcrRecognitionResult ocr,
     required List<String> targetHeaders,
+    Map<String, String> columnLettersByHeader = const {},
   }) {
     final cleanedHeaders = [
       for (final h in targetHeaders)
@@ -1370,20 +1456,70 @@ class TableDetectorService {
     ];
     if (cleanedHeaders.isEmpty) return const {};
 
-    final kv = ocr.extractedKeyValues;
-    final out = <String, String>{};
-    final usedKvKeys = <String>{};
+    bool isKeyHeader(String h) {
+      final l = h.toLowerCase().trim();
+      return l == 'id' ||
+          l.contains('reg') ||
+          l.contains('roll') ||
+          l.contains('usn') ||
+          l.contains('htno') ||
+          l.contains('hall') ||
+          l.contains('seat') ||
+          l.contains('code') ||
+          l.contains('key') ||
+          l.contains('inv') ||
+          l.contains('bill') ||
+          l.contains('ref');
+    }
+
+    bool isNameHeader(String h) {
+      final l = h.toLowerCase().trim();
+      return l.contains('name') ||
+          l.contains('student') ||
+          l.contains('candidate') ||
+          l.contains('person') ||
+          l.contains('item') ||
+          l.contains('title');
+    }
+
+    bool isNumericHeader(String h) {
+      final l = h.toLowerCase().trim();
+      return l.contains('mark') ||
+          l.contains('score') ||
+          l.contains('total') ||
+          l.contains('amount') ||
+          l.contains('value') ||
+          l.contains('qty') ||
+          l.contains('price') ||
+          l.contains('rate') ||
+          l.contains('internal') ||
+          l.contains('external') ||
+          l.contains('cgpa') ||
+          l.contains('gpa') ||
+          l.contains('part') ||
+          RegExp(r'^q\.?\s*\d+$').hasMatch(l);
+    }
+
+    bool isPhoneHeader(String h) {
+      final l = h.toLowerCase().trim();
+      return l.contains('phone') ||
+          l.contains('mobile') ||
+          l.contains('contact') ||
+          l.contains('tel');
+    }
 
     bool matchesField(String target, String candidate) {
-      final t = target.toLowerCase().trim();
-      final c = candidate.toLowerCase().trim();
+      final t = target.toLowerCase().replaceAll(RegExp(r'[.:]+$'), '').trim();
+      final c =
+          candidate.toLowerCase().replaceAll(RegExp(r'[.:]+$'), '').trim();
+      if (t.isEmpty || c.isEmpty) return false;
       if (t == c || c.contains(t) || t.contains(c)) return true;
       const groups = [
-        ['reg', 'reg no', 'register', 'roll', 'id', 'key', 'code'],
-        ['name', 'student', 'item', 'title', 'person'],
-        ['mark', 'marks', 'score', 'total', 'amount', 'value', 'qty', 'price'],
+        ['reg', 'reg no', 'register', 'roll', 'usn', 'htno', 'hall', 'id', 'key', 'code'],
+        ['name', 'student', 'candidate', 'item', 'title', 'person'],
+        ['mark', 'marks', 'score', 'total', 'obtained', 'amount', 'value', 'qty', 'price'],
         ['phone', 'mobile', 'contact', 'number', 'tel'],
-        ['place', 'city', 'address', 'relation', 'dept', 'section'],
+        ['subject', 'course', 'paper', 'dept', 'department', 'section', 'class', 'place', 'city', 'address'],
       ];
       for (final g in groups) {
         final tHit = g.any((k) => t.contains(k));
@@ -1393,47 +1529,201 @@ class TableDetectorService {
       return false;
     }
 
+    String cleanExtractedFieldValue(String target, String raw) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) return '';
+      if (isNumericHeader(target)) {
+        final frac = RegExp(
+          r'^\s*(\d+(?:\.\d+)?)\s*/\s*\d+(?:\.\d+)?\b',
+        ).firstMatch(trimmed);
+        if (frac != null) return frac.group(1)!;
+        final cleaned = OcrService.cleanDigitLookalikes(trimmed);
+        final numMatch = RegExp(r'(-?\d+(?:\.\d+)?)').firstMatch(cleaned);
+        if (numMatch != null) return numMatch.group(1)!;
+        return cleaned;
+      }
+      if (isKeyHeader(target)) {
+        final compact = trimmed.replaceAll(RegExp(r'\s+'), '');
+        if (RegExp(r'^[A-Za-z0-9\-_/]{3,24}$').hasMatch(compact) &&
+            RegExp(r'\d').hasMatch(compact)) {
+          return compact.toUpperCase();
+        }
+        return trimmed;
+      }
+      return OcrService.cleanDigitLookalikes(trimmed);
+    }
+
+    // Merge formal KV pairs + space-separated booklet lines + adjacent label/value lines.
+    final kv = <String, String>{...ocr.extractedKeyValues};
+    final lines = ocr.extractedLines
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+
+    for (final line in lines) {
+      for (final target in cleanedHeaders) {
+        final escaped = RegExp.escape(
+          target.replaceAll(RegExp(r'[.:]+$'), '').trim(),
+        );
+        final directMatch = RegExp(
+          '^$escaped(?:\\s*(?:no|number|#)?)?\\s*[:=\\-]?\\s+(.+)\$',
+          caseSensitive: false,
+        ).firstMatch(line);
+        if (directMatch != null) {
+          final val = directMatch.group(1)!.trim();
+          if (val.isNotEmpty) {
+            kv.putIfAbsent(target, () => val);
+          }
+        }
+      }
+      // Common booklet shorthand without colon: "Reg No 21CS101", "Marks 84", "Total 84/100"
+      final shorthand = RegExp(
+        r'^(reg(?:ister)?(?:\s*(?:no\.?|number|#))?|roll(?:\s*(?:no\.?|number|#))?|student\s*name|name|total\s*marks?|marks?\s*obtained|marks?|score|total|subject|course|paper|section|dept|q\.?\s*\d+)\s+(.+)$',
+        caseSensitive: false,
+      ).firstMatch(line);
+      if (shorthand != null) {
+        final k = shorthand.group(1)!.trim();
+        final v = shorthand.group(2)!.trim();
+        const labelOnlyWords = {
+          'no',
+          'no.',
+          'number',
+          'name',
+          'mark',
+          'marks',
+          'score',
+          'total',
+          'obtained',
+        };
+        if (v.isNotEmpty &&
+            !v.startsWith(':') &&
+            !labelOnlyWords.contains(v.toLowerCase())) {
+          kv.putIfAbsent(k, () => v);
+        }
+      }
+    }
+
+    // Adjacent lines: "Register Number" followed on next line by "21CS101"
+    for (var i = 0; i + 1 < lines.length; i++) {
+      final cur = lines[i].replaceAll(RegExp(r'[:=\-]+$'), '').trim();
+      final next = lines[i + 1].trim();
+      if (cur.isEmpty || next.isEmpty) continue;
+      final curMatchesAnyTarget =
+          cleanedHeaders.any((t) => matchesField(t, cur));
+      final nextLooksLikeLabel =
+          cleanedHeaders.any((t) => matchesField(t, next)) ||
+              next.endsWith(':');
+      if (curMatchesAnyTarget && !nextLooksLikeLabel && cur.length <= 28) {
+        kv.putIfAbsent(cur, () => next);
+      }
+    }
+
+    // Spatial neighbor lookup from positionedElements when label & value sit in separate boxes.
+    if (ocr.positionedElements.isNotEmpty) {
+      for (final target in cleanedHeaders) {
+        if (kv.entries.any((e) => matchesField(target, e.key))) continue;
+        final labelEl = ocr.positionedElements.cast<OcrPositionedElement?>().firstWhere(
+              (el) => el != null && matchesField(target, el.text),
+              orElse: () => null,
+            );
+        if (labelEl == null) continue;
+        final labelCy = (labelEl.top + labelEl.bottom) / 2;
+        final rightNeighbors = ocr.positionedElements
+            .where((el) {
+              if (identical(el, labelEl)) return false;
+              final cy = (el.top + el.bottom) / 2;
+              return (cy - labelCy).abs() <= 0.035 &&
+                  el.left >= labelEl.right - 0.01;
+            })
+            .toList()
+          ..sort((a, b) => a.left.compareTo(b.left));
+        if (rightNeighbors.isNotEmpty) {
+          final sameRowVal = rightNeighbors
+              .where((el) => el.left - rightNeighbors.first.left <= 0.25)
+              .map((el) => el.text.trim())
+              .where((t) => t.isNotEmpty && t != ':' && t != '-')
+              .join(' ');
+          if (sameRowVal.isNotEmpty) {
+            kv.putIfAbsent(target, () => sameRowVal);
+          }
+        }
+      }
+    }
+
+    final out = <String, String>{};
+    final usedKvKeys = <String>{};
+    final usedValues = <String>{};
+
     for (var i = 0; i < cleanedHeaders.length; i++) {
       final target = cleanedHeaders[i];
       String? matchedVal;
       for (final entry in kv.entries) {
         if (usedKvKeys.contains(entry.key)) continue;
         if (matchesField(target, entry.key) && entry.value.trim().isNotEmpty) {
-          matchedVal = OcrService.cleanDigitLookalikes(entry.value.trim());
-          usedKvKeys.add(entry.key);
-          break;
+          final cleaned = cleanExtractedFieldValue(target, entry.value);
+          if (cleaned.isNotEmpty) {
+            matchedVal = cleaned;
+            usedKvKeys.add(entry.key);
+            break;
+          }
         }
       }
 
       if (matchedVal == null || matchedVal.isEmpty) {
-        final lower = target.toLowerCase();
-        if (lower.contains('reg') ||
-            lower.contains('roll') ||
-            lower.contains('id')) {
-          matchedVal = (ocr.detectedKey?.trim().isNotEmpty == true)
+        if (isKeyHeader(target)) {
+          final candidate = (ocr.detectedKey?.trim().isNotEmpty == true)
               ? ocr.detectedKey!.trim()
-              : null;
-        } else if (lower.contains('name') || lower.contains('student')) {
-          matchedVal = (ocr.detectedLabel?.trim().isNotEmpty == true)
+              : ((ocr.detectedBarcode?.trim().isNotEmpty == true)
+                  ? ocr.detectedBarcode!.trim()
+                  : null);
+          if (candidate != null && !usedValues.contains(candidate.toUpperCase())) {
+            matchedVal = cleanExtractedFieldValue(target, candidate);
+          }
+        } else if (isNameHeader(target)) {
+          final candidate = (ocr.detectedLabel?.trim().isNotEmpty == true)
               ? ocr.detectedLabel!.trim()
               : null;
-        } else if (lower.contains('mark') ||
-            lower.contains('score') ||
-            lower.contains('total') ||
-            lower.contains('amount') ||
-            lower.contains('value')) {
-          final v = OcrService.cleanDigitLookalikes(ocr.filteredValue.trim());
-          matchedVal = v.isNotEmpty ? v : null;
-        } else if (lower.contains('phone') || lower.contains('mobile')) {
+          if (candidate != null && !usedValues.contains(candidate.toUpperCase())) {
+            matchedVal = cleanExtractedFieldValue(target, candidate);
+          }
+        } else if (isPhoneHeader(target)) {
           final phones = OcrService.extractCleanNumbers(ocr.rawText)
               .where((n) => n.replaceAll('.', '').length >= 8)
               .toList();
           if (phones.isNotEmpty) matchedVal = phones.first;
+        } else if (isNumericHeader(target)) {
+          final rawFiltered = cleanExtractedFieldValue(target, ocr.filteredValue);
+          if (rawFiltered.isNotEmpty &&
+              double.tryParse(rawFiltered) != null &&
+              !usedValues.contains(rawFiltered.toUpperCase())) {
+            matchedVal = rawFiltered;
+          } else {
+            final nums = OcrService.extractCleanNumbers(ocr.rawText)
+                .where((n) => !usedValues.contains(n.toUpperCase()))
+                .toList();
+            if (nums.isNotEmpty) {
+              matchedVal = nums.last;
+            }
+          }
         }
       }
 
       if (matchedVal != null && matchedVal.isNotEmpty) {
-        final colLetter = _colIndexToLetter(i);
+        usedValues.add(matchedVal.toUpperCase());
+        final mappedLetter = columnLettersByHeader[target] ??
+            columnLettersByHeader.entries
+                .cast<MapEntry<String, String>?>()
+                .firstWhere(
+                  (e) =>
+                      e != null &&
+                      e.key.trim().toLowerCase() == target.toLowerCase(),
+                  orElse: () => null,
+                )
+                ?.value;
+        final colLetter =
+            (mappedLetter != null && mappedLetter.trim().isNotEmpty)
+                ? mappedLetter.trim().toUpperCase()
+                : _colIndexToLetter(i);
         out[colLetter] = matchedVal;
       }
     }
@@ -1609,7 +1899,120 @@ class TableDetectorService {
     );
   }
 
+  /// #1 Verifies question-wise marks (`Q1: 12`, `Q2: 14`, `Part A: 18`...) against
+  /// any stated `Total` / `Total Marks` / `Grand Total` in [ocr].
+  static QuestionTotalCheckResult verifyQuestionTotals(
+    OcrRecognitionResult ocr,
+  ) {
+    final qMarks = <String, double>{};
+    double? statedTotal;
+
+    final qKeyPattern = RegExp(
+      r'^(?:q\.?\s*\d{1,2}|part\s*[a-d]|sec(?:tion)?\s*[a-d]|ia\s*\d|internal|external|\d{1,2}\s*[)\.])$',
+      caseSensitive: false,
+    );
+    final totalKeyPattern = RegExp(
+      r'^(?:grand\s*total|total\s*marks?|marks?\s*obtained|net\s*total|total)$',
+      caseSensitive: false,
+    );
+
+    double? parseMarkValue(String raw) {
+      final frac = RegExp(
+        r'^\s*(\d+(?:\.\d+)?)\s*/\s*\d+(?:\.\d+)?\b',
+      ).firstMatch(raw);
+      if (frac != null) return double.tryParse(frac.group(1)!);
+      final cleaned = OcrService.cleanDigitLookalikes(raw);
+      final m = RegExp(r'^\s*(\d+(?:\.\d+)?)\b').firstMatch(cleaned);
+      if (m == null) return null;
+      final val = double.tryParse(m.group(1)!);
+      if (val == null || val > 500) return null;
+      return val;
+    }
+
+    for (final entry in ocr.extractedKeyValues.entries) {
+      final k = entry.key.trim();
+      final val = parseMarkValue(entry.value);
+      if (val == null) continue;
+      if (totalKeyPattern.hasMatch(k)) {
+        statedTotal = val;
+      } else if (qKeyPattern.hasMatch(k)) {
+        qMarks[k.toUpperCase()] = val;
+      }
+    }
+
+    for (final line in ocr.extractedLines) {
+      final qMatch = RegExp(
+        r'^(q\.?\s*\d{1,2}|part\s*[a-d])\s*[:=\-]?\s+(\d+(?:\.\d+)?)(?:\s*/\s*\d+)?\b',
+        caseSensitive: false,
+      ).firstMatch(line.trim());
+      if (qMatch != null) {
+        final key = qMatch.group(1)!.toUpperCase().replaceAll(' ', '');
+        final val = double.tryParse(qMatch.group(2)!);
+        if (val != null && val <= 500) {
+          qMarks.putIfAbsent(key, () => val);
+        }
+        continue;
+      }
+      final tMatch = RegExp(
+        r'^(?:grand\s*total|total\s*marks?|total)\s*[:=\-]?\s+(\d+(?:\.\d+)?)(?:\s*/\s*\d+)?\b',
+        caseSensitive: false,
+      ).firstMatch(line.trim());
+      if (tMatch != null && statedTotal == null) {
+        statedTotal = double.tryParse(tMatch.group(1)!);
+      }
+    }
+
+    final sum = qMarks.values.fold<double>(0.0, (a, b) => a + b);
+    final hasMismatch = qMarks.length >= 2 &&
+        statedTotal != null &&
+        (sum - statedTotal).abs() > 0.01;
+    return QuestionTotalCheckResult(
+      questionMarks: qMarks,
+      computedSum: sum,
+      statedTotal: statedTotal,
+      hasMismatch: hasMismatch,
+    );
+  }
+
+  /// #8 Detects gaps in sequential serial numbers (e.g. `1, 2, 4` -> missing `[3]`)
+  /// in multi-page stitched registers.
+  static List<int> findSerialGaps(DetectedTableGrid grid) {
+    if (grid.cells.length < 3 || grid.colCount == 0) return const [];
+    final h0 = grid.detectedHeaders.isNotEmpty
+        ? grid.detectedHeaders.first.toLowerCase().trim()
+        : '';
+    final looksLikeSerialCol = h0.contains('s.no') ||
+        h0.contains('sl') ||
+        h0 == 'sno' ||
+        h0 == '#' ||
+        h0 == 'no';
+    final nums = <int>[];
+    for (final row in grid.cells) {
+      if (row.isEmpty) continue;
+      final n = int.tryParse(row.first.trim());
+      if (n != null && n > 0 && n <= 5000) {
+        nums.add(n);
+      }
+    }
+    if (!looksLikeSerialCol && nums.length < (grid.cells.length * 0.7).ceil()) {
+      return const [];
+    }
+    if (nums.length < 2) return const [];
+    final sorted = nums.toSet().toList()..sort();
+    final gaps = <int>[];
+    for (var i = 0; i + 1 < sorted.length; i++) {
+      final diff = sorted[i + 1] - sorted[i];
+      if (diff > 1 && diff <= 20) {
+        for (var k = sorted[i] + 1; k < sorted[i + 1]; k++) {
+          gaps.add(k);
+        }
+      }
+    }
+    return gaps;
+  }
+
   /// Merges multiple scanned page grids cleanly into one unified table for batch export.
+  /// Automatically strips repeated header rows from pages 2..N and deduplicates identical rows.
   static DetectedTableGrid mergeMultiPageGrids(List<DetectedTableGrid> pages) {
     if (pages.isEmpty) return defaultSampleGrid();
     if (pages.length == 1) return pages.first;
@@ -1630,19 +2033,50 @@ class TableDetectorService {
           ? baseHeaders[i].trim()
           : 'Column ${_colIndexToLetter(i)}',
     );
+    final normalizedHeaderSig =
+        mergedHeaders.map((h) => h.toLowerCase().trim()).toList();
+
+    bool isRepeatedHeaderRow(List<String> row) {
+      var hits = 0;
+      var nonEmpty = 0;
+      for (var c = 0; c < row.length && c < normalizedHeaderSig.length; c++) {
+        final cell = row[c].toLowerCase().trim();
+        if (cell.isEmpty) continue;
+        nonEmpty++;
+        final hdr = normalizedHeaderSig[c];
+        if (hdr.isNotEmpty && (cell == hdr || hdr.contains(cell) || cell.contains(hdr))) {
+          hits++;
+        }
+      }
+      return nonEmpty >= 2 && hits >= (nonEmpty * 0.65).ceil();
+    }
 
     final mergedCells = <List<String>>[];
     final mergedConfs = <List<double>>[];
-    for (final page in pages) {
+    final seenRowSignatures = <String>{};
+
+    for (var pIdx = 0; pIdx < pages.length; pIdx++) {
+      final page = pages[pIdx];
       for (var r = 0; r < page.cells.length; r++) {
         final src = page.cells[r];
         if (src.every((c) => c.trim().isEmpty)) continue;
+        if (pIdx > 0 && r == 0 && isRepeatedHeaderRow(src)) {
+          continue;
+        }
+        final padded = List<String>.generate(
+          maxCols,
+          (c) => c < src.length ? src[c] : '',
+        );
+        final sig = padded.map((c) => c.trim().toLowerCase()).join('|');
+        if (pIdx > 0 && seenRowSignatures.contains(sig)) {
+          continue;
+        }
+        seenRowSignatures.add(sig);
+
         final conf = r < page.cellConfidences.length
             ? page.cellConfidences[r]
             : const <double>[];
-        mergedCells.add(
-          List<String>.generate(maxCols, (c) => c < src.length ? src[c] : ''),
-        );
+        mergedCells.add(padded);
         mergedConfs.add(
           List<double>.generate(maxCols, (c) => c < conf.length ? conf[c] : 0.90),
         );

@@ -16,6 +16,7 @@ import '../../data/services/google_auth_service.dart';
 import '../../domain/entities/governance.dart';
 import '../../domain/entities/scanning.dart';
 import '../providers/app_providers.dart';
+import 'compact_font_size_picker.dart';
 import 'excel_charts_sheet.dart';
 import 'excel_power_sheets.dart';
 import 'files_trash_sheet.dart';
@@ -2715,7 +2716,6 @@ class _ExcelWorkbookEditorSheetState
       if (st?.fontFamily != null) selectedFont = st!.fontFamily!;
     }
     var busy = false;
-    final customSizeCtrl = TextEditingController(text: '$textSize');
 
     final applied = await showMobileBottomSheet<ExcelWorkbookPreview?>(
       context: context,
@@ -2808,101 +2808,15 @@ class _ExcelWorkbookEditorSheetState
                     ),
                   ),
                   const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Text Size ($textSize pt)',
-                          style: Theme.of(sCtx).textTheme.titleSmall,
-                        ),
-                      ),
-                      IconButton.outlined(
-                        visualDensity: VisualDensity.compact,
-                        onPressed: (busy || textSize <= 6)
-                            ? null
-                            : () => setS(() {
-                                  textSize--;
-                                  customSizeCtrl.text = '$textSize';
-                                  if (linkHeaderAndBody) headerSize = textSize;
-                                }),
-                        icon: const Icon(Icons.remove_rounded, size: 18),
-                      ),
-                      const SizedBox(width: 6),
-                      SizedBox(
-                        width: 58,
-                        child: TextField(
-                          controller: customSizeCtrl,
-                          enabled: !busy,
-                          textAlign: TextAlign.center,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            isDense: true,
-                            contentPadding: EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 8,
-                            ),
-                          ),
-                          onChanged: (v) {
-                            final parsed = int.tryParse(v.trim());
-                            if (parsed != null && parsed >= 6 && parsed <= 72) {
-                              setS(() {
-                                textSize = parsed;
-                                if (linkHeaderAndBody) headerSize = parsed;
-                              });
-                            }
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      IconButton.outlined(
-                        visualDensity: VisualDensity.compact,
-                        onPressed: (busy || textSize >= 72)
-                            ? null
-                            : () => setS(() {
-                                  textSize++;
-                                  customSizeCtrl.text = '$textSize';
-                                  if (linkHeaderAndBody) headerSize = textSize;
-                                }),
-                        icon: const Icon(Icons.add_rounded, size: 18),
-                      ),
-                    ],
-                  ),
-                  Slider(
-                    value: textSize.clamp(6, 48).toDouble(),
-                    min: 6,
-                    max: 48,
-                    divisions: 42,
-                    label: '$textSize pt',
-                    onChanged: busy
-                        ? null
-                        : (v) => setS(() {
-                              textSize = v.round();
-                              customSizeCtrl.text = '$textSize';
-                              if (linkHeaderAndBody) headerSize = textSize;
-                            }),
-                  ),
-                  SizedBox(
-                    height: 36,
-                    child: ListView(
-                      scrollDirection: Axis.horizontal,
-                      children: [
-                        for (final sz in ExcelFormattingOptions.fontSizePresets) ...[
-                          ChoiceChip(
-                            visualDensity: VisualDensity.compact,
-                            label: Text('$sz'),
-                            selected: textSize == sz,
-                            onSelected: busy
-                                ? null
-                                : (_) => setS(() {
-                                      textSize = sz;
-                                      customSizeCtrl.text = '$sz';
-                                      if (linkHeaderAndBody) headerSize = sz;
-                                    }),
-                          ),
-                          const SizedBox(width: 6),
-                        ],
-                      ],
-                    ),
+                  CompactFontAndSizePicker(
+                    fontFamily: selectedFont,
+                    fontSize: textSize,
+                    enabled: !busy,
+                    onFontChanged: (f) => setS(() => selectedFont = f),
+                    onFontSizeChanged: (sz) => setS(() {
+                      textSize = sz;
+                      if (linkHeaderAndBody) headerSize = sz;
+                    }),
                   ),
                   if (!applyOnlySelected) ...[
                     SwitchListTile(
@@ -2934,31 +2848,7 @@ class _ExcelWorkbookEditorSheetState
                       ),
                     ],
                   ],
-                  const SizedBox(height: 10),
-                  Text(
-                    'All Fonts (${ExcelFormattingOptions.fontPresets.length})',
-                    style: Theme.of(sCtx).textTheme.titleSmall,
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final f in ExcelFormattingOptions.fontPresets)
-                        ChoiceChip(
-                          visualDensity: VisualDensity.compact,
-                          label: Text(
-                            f,
-                            style: AppTheme.excelTextStyleFor(f, fontSize: 12.5),
-                          ),
-                          selected: selectedFont == f,
-                          onSelected: busy
-                              ? null
-                              : (_) => setS(() => selectedFont = f),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
                   SizedBox(
                     width: double.infinity,
                     child: FilledButton.icon(
@@ -3037,7 +2927,6 @@ class _ExcelWorkbookEditorSheetState
         },
       ),
     );
-    customSizeCtrl.dispose();
     if (applied != null && mounted) {
       setState(() => _preview = applied);
     }
@@ -5946,7 +5835,6 @@ class _EditCellSheet extends StatefulWidget {
 class _EditCellSheetState extends State<_EditCellSheet> {
   late final TextEditingController _ctrl;
   late final TextEditingController _replaceSelCtrl;
-  late final TextEditingController _customSizeCtrl;
   late String _fontFamily;
   late int _fontSize;
   late bool _bold;
@@ -5963,7 +5851,6 @@ class _EditCellSheetState extends State<_EditCellSheet> {
     _replaceSelCtrl = TextEditingController();
     _fontFamily = widget.initialFontFamily;
     _fontSize = widget.initialFontSize.clamp(6, 72);
-    _customSizeCtrl = TextEditingController(text: '$_fontSize');
     _bold = widget.initialBold;
     _italic = widget.initialItalic;
     _underline = widget.initialUnderline;
@@ -5980,7 +5867,6 @@ class _EditCellSheetState extends State<_EditCellSheet> {
     _ctrl.removeListener(_onTextOrSelectionChanged);
     _ctrl.dispose();
     _replaceSelCtrl.dispose();
-    _customSizeCtrl.dispose();
     super.dispose();
   }
 
@@ -6315,106 +6201,11 @@ class _EditCellSheetState extends State<_EditCellSheet> {
               ),
             ],
             const SizedBox(height: 12),
-            // Text Size control
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Text Size ($_fontSize pt)',
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
-                ),
-                IconButton.outlined(
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _fontSize <= 6
-                      ? null
-                      : () => setState(() {
-                            _fontSize--;
-                            _customSizeCtrl.text = '$_fontSize';
-                          }),
-                  icon: const Icon(Icons.remove_rounded, size: 17),
-                ),
-                const SizedBox(width: 4),
-                SizedBox(
-                  width: 52,
-                  child: TextField(
-                    controller: _customSizeCtrl,
-                    textAlign: TextAlign.center,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      isDense: true,
-                      contentPadding: EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 6,
-                      ),
-                    ),
-                    onChanged: (v) {
-                      final n = int.tryParse(v.trim());
-                      if (n != null && n >= 6 && n <= 72) {
-                        setState(() => _fontSize = n);
-                      }
-                    },
-                  ),
-                ),
-                const SizedBox(width: 4),
-                IconButton.outlined(
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _fontSize >= 72
-                      ? null
-                      : () => setState(() {
-                            _fontSize++;
-                            _customSizeCtrl.text = '$_fontSize';
-                          }),
-                  icon: const Icon(Icons.add_rounded, size: 17),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            SizedBox(
-              height: 36,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                children: [
-                  for (final sz in ExcelFormattingOptions.fontSizePresets) ...[
-                    ChoiceChip(
-                      visualDensity: VisualDensity.compact,
-                      label: Text('$sz'),
-                      selected: _fontSize == sz,
-                      onSelected: (_) => setState(() {
-                        _fontSize = sz;
-                        _customSizeCtrl.text = '$sz';
-                      }),
-                    ),
-                    const SizedBox(width: 6),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              'Font (${ExcelFormattingOptions.fontPresets.length} Fonts)',
-              style: Theme.of(context).textTheme.titleSmall,
-            ),
-            const SizedBox(height: 6),
-            SizedBox(
-              height: 38,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                children: [
-                  for (final f in ExcelFormattingOptions.fontPresets) ...[
-                    ChoiceChip(
-                      visualDensity: VisualDensity.compact,
-                      label: Text(
-                        f,
-                        style: AppTheme.excelTextStyleFor(f, fontSize: 12.5),
-                      ),
-                      selected: _fontFamily == f,
-                      onSelected: (_) => setState(() => _fontFamily = f),
-                    ),
-                    const SizedBox(width: 6),
-                  ],
-                ],
-              ),
+            CompactFontAndSizePicker(
+              fontFamily: _fontFamily,
+              fontSize: _fontSize,
+              onFontChanged: (f) => setState(() => _fontFamily = f),
+              onFontSizeChanged: (sz) => setState(() => _fontSize = sz),
             ),
             const SizedBox(height: 10),
             Row(
@@ -6575,7 +6366,6 @@ class _CellRangeStyleSheet extends StatefulWidget {
 class _CellRangeStyleSheetState extends State<_CellRangeStyleSheet> {
   late final TextEditingController _findCtrl;
   late final TextEditingController _replaceCtrl;
-  late final TextEditingController _customSizeCtrl;
   late String _fontFamily;
   late int _fontSize;
   late bool _bold;
@@ -6591,7 +6381,6 @@ class _CellRangeStyleSheetState extends State<_CellRangeStyleSheet> {
     _replaceCtrl = TextEditingController();
     _fontFamily = widget.initialFontFamily;
     _fontSize = widget.initialFontSize.clamp(6, 72);
-    _customSizeCtrl = TextEditingController(text: '$_fontSize');
     _bold = widget.initialBold;
     _italic = widget.initialItalic;
     _underline = widget.initialUnderline;
@@ -6602,7 +6391,6 @@ class _CellRangeStyleSheetState extends State<_CellRangeStyleSheet> {
   void dispose() {
     _findCtrl.dispose();
     _replaceCtrl.dispose();
-    _customSizeCtrl.dispose();
     super.dispose();
   }
 
@@ -6677,111 +6465,11 @@ class _CellRangeStyleSheetState extends State<_CellRangeStyleSheet> {
               ),
             ),
             const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Text Size ($_fontSize pt)',
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
-                ),
-                IconButton.outlined(
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _fontSize <= 6
-                      ? null
-                      : () => setState(() {
-                            _fontSize--;
-                            _customSizeCtrl.text = '$_fontSize';
-                          }),
-                  icon: const Icon(Icons.remove_rounded, size: 17),
-                ),
-                const SizedBox(width: 4),
-                SizedBox(
-                  width: 52,
-                  child: TextField(
-                    controller: _customSizeCtrl,
-                    textAlign: TextAlign.center,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      isDense: true,
-                      contentPadding: EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 6,
-                      ),
-                    ),
-                    onChanged: (v) {
-                      final n = int.tryParse(v.trim());
-                      if (n != null && n >= 6 && n <= 72) {
-                        setState(() => _fontSize = n);
-                      }
-                    },
-                  ),
-                ),
-                const SizedBox(width: 4),
-                IconButton.outlined(
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _fontSize >= 72
-                      ? null
-                      : () => setState(() {
-                            _fontSize++;
-                            _customSizeCtrl.text = '$_fontSize';
-                          }),
-                  icon: const Icon(Icons.add_rounded, size: 17),
-                ),
-              ],
-            ),
-            Slider(
-              value: _fontSize.clamp(6, 48).toDouble(),
-              min: 6,
-              max: 48,
-              divisions: 42,
-              label: '$_fontSize pt',
-              onChanged: (v) => setState(() {
-                _fontSize = v.round();
-                _customSizeCtrl.text = '$_fontSize';
-              }),
-            ),
-            SizedBox(
-              height: 36,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                children: [
-                  for (final sz in ExcelFormattingOptions.fontSizePresets) ...[
-                    ChoiceChip(
-                      visualDensity: VisualDensity.compact,
-                      label: Text('$sz'),
-                      selected: _fontSize == sz,
-                      onSelected: (_) => setState(() {
-                        _fontSize = sz;
-                        _customSizeCtrl.text = '$sz';
-                      }),
-                    ),
-                    const SizedBox(width: 6),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              'All Fonts (${ExcelFormattingOptions.fontPresets.length})',
-              style: Theme.of(context).textTheme.titleSmall,
-            ),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final f in ExcelFormattingOptions.fontPresets)
-                  ChoiceChip(
-                    visualDensity: VisualDensity.compact,
-                    label: Text(
-                      f,
-                      style: AppTheme.excelTextStyleFor(f, fontSize: 12.5),
-                    ),
-                    selected: _fontFamily == f,
-                    onSelected: (_) => setState(() => _fontFamily = f),
-                  ),
-              ],
+            CompactFontAndSizePicker(
+              fontFamily: _fontFamily,
+              fontSize: _fontSize,
+              onFontChanged: (f) => setState(() => _fontFamily = f),
+              onFontSizeChanged: (sz) => setState(() => _fontSize = sz),
             ),
             const SizedBox(height: 10),
             Row(

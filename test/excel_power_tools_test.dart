@@ -1603,6 +1603,70 @@ Rice ₹320
       expect(AppTheme.excelTextStyleFor('Times New Roman').fontFamily, 'serif');
       expect(AppTheme.excelTextStyleFor('NotoSansTamil').fontFamily, 'NotoSansTamil');
     });
+
+    testWidgets('CompactFontAndSizePicker opens filterable font & size sheets cleanly at 360x640',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      const preview = ExcelWorkbookPreview(
+        filePath: 'CompactTest.xlsx',
+        fileName: 'CompactTest.xlsx',
+        sheetNames: ['Sheet1'],
+        activeSheet: 'Sheet1',
+        headers: ['ID', 'Item', 'Amount'],
+        sampleRows: [
+          ['1', 'Notebook', '120'],
+        ],
+        keyToRowIndex: {'1': 1},
+        totalDataRows: 1,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: SmartMarkScanApp(
+            homeOverride: Scaffold(
+              body: Consumer(
+                builder: (context, ref, _) => Center(
+                  child: FilledButton(
+                    onPressed: () => shareExcelWorkbookSheet(
+                      context,
+                      ref,
+                      preview: preview,
+                    ),
+                    child: const Text('Open Compact Share'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Open Compact Share'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Share Excel (.xlsx)'), findsOneWidget);
+      expect(find.text('All (24)'), findsOneWidget);
+      expect(find.text('11 pt'), findsOneWidget);
+      // Verify bottom CTA and Share Access are compact enough to be present cleanly.
+      expect(find.text('Share .xlsx Now'), findsOneWidget);
+
+      await tester.tap(find.text('All (24)'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Filter & Choose Font (24)'), findsOneWidget);
+      await tester.tap(find.text('Mono'));
+      await tester.pumpAndSettle();
+      expect(find.text('Consolas'), findsOneWidget);
+      expect(find.text('Courier New'), findsOneWidget);
+
+      await tester.tap(find.text('Consolas'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
   }
 }
 

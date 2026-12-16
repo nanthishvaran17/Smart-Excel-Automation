@@ -115,11 +115,17 @@ class AppTheme {
         ThemeData.estimateBrightnessForColor(accentCol) == Brightness.dark
             ? Colors.white
             : const Color(0xFF0F172A);
+    final lightPrimaryContainer = Color.lerp(Colors.white, primaryCol, 0.14)!;
+    final lightSecondaryContainer = Color.lerp(Colors.white, accentCol, 0.16)!;
     final scheme = ColorScheme.light(
       primary: primaryCol,
       onPrimary: onPrimaryCol,
+      primaryContainer: lightPrimaryContainer,
+      onPrimaryContainer: contrastInkOn(lightPrimaryContainer),
       secondary: accentCol,
       onSecondary: onAccentCol,
+      secondaryContainer: lightSecondaryContainer,
+      onSecondaryContainer: contrastInkOn(lightSecondaryContainer),
       error: danger,
       onError: Colors.white,
       surface: const Color(0xFFFFFFFF),
@@ -380,18 +386,30 @@ class AppTheme {
           borderRadius: BorderRadius.circular(14),
         ),
       ),
-      chipTheme: ChipThemeData(
-        backgroundColor: brightness == Brightness.dark
-            ? scheme.surfaceContainer
-            : null,
-        selectedColor: scheme.primaryContainer,
-        side: BorderSide(
-          color: scheme.outlineVariant.withValues(alpha: 0.65),
-        ),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-        ),
-      ),
+      chipTheme: () {
+        final selectedFg = contrastInkOn(scheme.primaryContainer);
+        return ChipThemeData(
+          backgroundColor: brightness == Brightness.dark
+              ? scheme.surfaceContainer
+              : null,
+          selectedColor: scheme.primaryContainer,
+          checkmarkColor: selectedFg,
+          labelStyle: TextStyle(
+            color: scheme.onSurface,
+            fontWeight: FontWeight.w500,
+          ),
+          secondaryLabelStyle: TextStyle(
+            color: selectedFg,
+            fontWeight: FontWeight.w700,
+          ),
+          side: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.65),
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        );
+      }(),
       dialogTheme: DialogThemeData(
         backgroundColor: scheme.surface,
         surfaceTintColor: Colors.transparent,

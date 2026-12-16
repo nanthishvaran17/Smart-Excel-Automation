@@ -419,6 +419,7 @@ class DocumentImportService {
       onProgress?.call('Scanning image ($originalFileName)...');
       return _extractFromImageBytes(
         data,
+        sourcePath: sourcePath,
         fileName: originalFileName,
         suggestedTitle: suggestedTitle,
         formatLabel: ext.replaceFirst('.', '').toUpperCase(),
@@ -883,7 +884,14 @@ class DocumentImportService {
 
     if (pureLines.length >= 2) {
       final textGrid = buildGridFromLines(pureLines);
-      if (textGrid.cells.isNotEmpty) {
+      final looksSubstantial = pureLines.length >= 3 &&
+          textGrid.cells.length >= 2 &&
+          (textGrid.colCount >= 2 || pureLines.length >= 6);
+      if (textGrid.cells.isNotEmpty &&
+          (looksSubstantial ||
+              isFlutterTest ||
+              ocrService == null ||
+              tableDetector == null)) {
         if (!isFlutterTest) {
           try {
             await for (final rasterPage in Printing.raster(
@@ -1109,6 +1117,7 @@ class DocumentImportService {
 
   Future<DocumentImportExtraction> _extractFromImageBytes(
     Uint8List rawBytes, {
+    String? sourcePath,
     required String fileName,
     required String suggestedTitle,
     required String formatLabel,
@@ -1119,13 +1128,36 @@ class DocumentImportService {
     required bool numbersOnly,
     String? hintContext,
   }) async {
-    // Fast local ML Kit OCR first (takes <500ms); escalate to Cloud AI only if
-    // local extraction is sparse, garbled, or empty.
-    if (ocrService != null && tableDetector != null) {
-      final elems = await ocrService.recognizeTableElementsFromBytes(rawBytes);
+    // Fast single-pass parallel path: native ML Kit OCR + C++ 480px Skia
+    // divider detection overlap concurrently (~200-500ms), never running a
+    // redundant second ML Kit pass when tables or text are already extracted.
+    if (ocrService != null) {
+      final colType =
+          numbersOnly ? ColumnValueType.number : ColumnValueType.text;
+      final (ocrBundle, dividers) = await (
+        ocrService.recognizeTableAndFullResult(
+          imageBytes: rawBytes,
+          valueType: colType,
+          sourceFilePath: sourcePath,
+        ),
+        tableDetector != null
+            ? tableDetector.detectRawDividers(rawBytes)
+            : Future<(List<double>, List<double>, bool, bool)>.value((
+                const [0.08, 0.50, 0.90],
+                const [0.06, 0.34, 0.72, 0.94],
+                false,
+                false,
+              )),
+      ).wait;
+
+      final elems = ocrBundle.tableElements;
+      final fullOcr = ocrBundle.fullResult;
       if (elems.isNotEmpty) {
-        var grid = await tableDetector.detectTableGridWithOcr(
-          rawBytes,
+        var grid = TableDetectorService.buildGridFromOcrElements(
+          rowDividers: dividers.$1,
+          colDividers: dividers.$2,
+          hasDetectedRowLines: dividers.$3,
+          hasDetectedColLines: dividers.$4,
           ocrElements: elems,
         );
         if (TableDetectorService.isCoherentTableGrid(grid) &&
@@ -1139,12 +1171,101 @@ class DocumentImportService {
             formatLabel: formatLabel,
             isDirectWorkbook: false,
             tableGrid: finalGrid,
+            ocrResult: fullOcr,
             previewImageBytes: rawBytes,
             summaryLabel:
                 '$formatLabel • ${finalGrid.cells.length} rows × ${finalGrid.colCount} cols',
           );
         }
       }
+
+      // Reuse already-recognized text/receipt/KV data without calling ML Kit again.
+      if (fullOcr.rawText.trim().isNotEmpty ||
+          fullOcr.extractedLines.isNotEmpty) {
+        final fallbackGrid = numbersOnly
+            ? TableDetectorService.buildNumbersGridFromText(fullOcr.rawText)
+            : TableDetectorService.buildStructuredGridFromOcrResult(fullOcr);
+        if (fallbackGrid.cells.isNotEmpty &&
+            !TableDetectorService.isLikelyGarbledOrSparseOcr(fallbackGrid)) {
+          final predicted =
+              TableDetectorService.predictSemanticHeadersAndRelations(
+            fallbackGrid,
+          );
+          return DocumentImportExtraction(
+            sourceFileName: fileName,
+            suggestedSheetTitle: suggestedTitle,
+            formatLabel: formatLabel,
+            isDirectWorkbook: false,
+            tableGrid: predicted,
+            ocrResult: fullOcr,
+            previewImageBytes: rawBytes,
+            summaryLabel:
+                '$formatLabel • ${predicted.cells.length} rows × ${predicted.colCount} cols',
+          );
+        }
+      }
+
+      if (useAiVision &&
+          aiVisionService != null &&
+          await aiVisionService.hasConfiguredApiKey()) {
+        try {
+          final aiGrid = await aiVisionService.extractStructuredTableWithAi(
+            imageBytes: rawBytes,
+            hintContext: hintContext,
+          );
+          if (aiGrid.cells.any((r) => r.any((c) => c.trim().isNotEmpty))) {
+            final finalGrid = numbersOnly
+                ? TableDetectorService.toNumbersOnlyGrid(aiGrid)
+                : aiGrid;
+            return DocumentImportExtraction(
+              sourceFileName: fileName,
+              suggestedSheetTitle: suggestedTitle,
+              formatLabel: formatLabel,
+              isDirectWorkbook: false,
+              tableGrid: finalGrid,
+              previewImageBytes: rawBytes,
+              summaryLabel:
+                  '$formatLabel (AI) • ${finalGrid.cells.length} rows × ${finalGrid.colCount} cols',
+            );
+          }
+        } catch (_) {}
+      }
+
+      if (fullOcr.rawText.trim().isEmpty && fullOcr.extractedLines.isEmpty) {
+        throw const FormatException(
+          'No readable text or numbers detected in this image.',
+        );
+      }
+
+      final fallbackGrid = numbersOnly
+          ? TableDetectorService.buildNumbersGridFromText(fullOcr.rawText)
+          : TableDetectorService.buildStructuredGridFromOcrResult(fullOcr);
+      if (fallbackGrid.cells.isNotEmpty) {
+        final predicted =
+            TableDetectorService.predictSemanticHeadersAndRelations(
+          fallbackGrid,
+        );
+        return DocumentImportExtraction(
+          sourceFileName: fileName,
+          suggestedSheetTitle: suggestedTitle,
+          formatLabel: formatLabel,
+          isDirectWorkbook: false,
+          tableGrid: predicted,
+          ocrResult: fullOcr,
+          previewImageBytes: rawBytes,
+          summaryLabel:
+              '$formatLabel • ${predicted.cells.length} rows × ${predicted.colCount} cols',
+        );
+      }
+      return DocumentImportExtraction(
+        sourceFileName: fileName,
+        suggestedSheetTitle: suggestedTitle,
+        formatLabel: formatLabel,
+        isDirectWorkbook: false,
+        ocrResult: fullOcr,
+        previewImageBytes: rawBytes,
+        summaryLabel: '$formatLabel • Text / Fields scanned',
+      );
     }
 
     if (useAiVision && aiVisionService != null) {
@@ -1170,46 +1291,6 @@ class DocumentImportService {
           }
         } catch (_) {}
       }
-    }
-
-    if (ocrService != null) {
-      final ocr = await ocrService.recognizeFromBytes(
-        imageBytes: rawBytes,
-        valueType: numbersOnly ? ColumnValueType.number : ColumnValueType.text,
-        includeBarcode: true,
-      );
-      if (ocr.rawText.trim().isEmpty && ocr.extractedLines.isEmpty) {
-        throw const FormatException(
-          'No readable text or numbers detected in this image.',
-        );
-      }
-      final fallbackGrid = numbersOnly
-          ? TableDetectorService.buildNumbersGridFromText(ocr.rawText)
-          : TableDetectorService.buildStructuredGridFromOcrResult(ocr);
-      if (fallbackGrid.cells.isNotEmpty) {
-        final predicted =
-            TableDetectorService.predictSemanticHeadersAndRelations(fallbackGrid);
-        return DocumentImportExtraction(
-          sourceFileName: fileName,
-          suggestedSheetTitle: suggestedTitle,
-          formatLabel: formatLabel,
-          isDirectWorkbook: false,
-          tableGrid: predicted,
-          ocrResult: ocr,
-          previewImageBytes: rawBytes,
-          summaryLabel:
-              '$formatLabel • ${predicted.cells.length} rows × ${predicted.colCount} cols',
-        );
-      }
-      return DocumentImportExtraction(
-        sourceFileName: fileName,
-        suggestedSheetTitle: suggestedTitle,
-        formatLabel: formatLabel,
-        isDirectWorkbook: false,
-        ocrResult: ocr,
-        previewImageBytes: rawBytes,
-        summaryLabel: '$formatLabel • Text / Fields scanned',
-      );
     }
 
     throw const FormatException('OCR service unavailable for image import.');
@@ -1510,69 +1591,171 @@ class DocumentImportService {
   }
 
   static void _parsePdfContentStream(String content, List<String> outLines) {
-    final btEt = RegExp(r'BT([\s\S]*?)ET');
-    final opRegex = RegExp(
+    final tokenRegex = RegExp(
+      r'\b(q|Q|BT|ET|T\*)\b|'
+      r'(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(cm|Tm)\b|'
+      r'(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(Td|TD)\b|'
+      r'(-?\d+(?:\.\d+)?)\s+TL\b|'
       r'\(((?:\\.|[^\\()])*)\)\s*(?:Tj|' "'" r'|")|'
-      r'\[((?:[^\[\]]|\((?:\\.|[^\\()])*\))*)\]\s*TJ|'
-      r'(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+Tm\b|'
-      r'(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(?:Td|TD)\b|'
-      r'\b(T\*)\b',
+      r'\[((?:[^\[\]]|\((?:\\.|[^\\()])*\))*)\]\s*TJ',
     );
 
-    for (final block in btEt.allMatches(content)) {
-      final body = block.group(1) ?? '';
-      final currentLine = StringBuffer();
-      double? lastTmY;
-      double? lastTmX;
+    final cmStack = <(double dx, double dy)>[(0.0, 0.0)];
+    var inText = false;
+    var textX = 0.0;
+    var textY = 0.0;
+    var lineStartX = 0.0;
+    var leading = 14.0;
+    var hasPosition = false;
+    final fragments = <({double x, double y, String text, int order})>[];
+    final fallbackLines = <String>[];
+    final unpositioned = StringBuffer();
+    var orderSeq = 0;
 
-      void flushLine() {
-        final text = currentLine.toString().trim();
-        currentLine.clear();
-        if (text.isNotEmpty) outLines.add(text);
+    void flushUnpositioned() {
+      final t = unpositioned.toString().trim();
+      unpositioned.clear();
+      if (t.isNotEmpty) fallbackLines.add(t);
+    }
+
+    for (final m in tokenRegex.allMatches(content)) {
+      final kw = m.group(1);
+      if (kw == 'q') {
+        cmStack.add(cmStack.last);
+        continue;
+      } else if (kw == 'Q') {
+        if (cmStack.length > 1) cmStack.removeLast();
+        continue;
+      } else if (kw == 'BT') {
+        inText = true;
+        textX = 0.0;
+        textY = 0.0;
+        lineStartX = 0.0;
+        hasPosition = false;
+        continue;
+      } else if (kw == 'ET') {
+        inText = false;
+        flushUnpositioned();
+        continue;
+      } else if (kw == 'T*' && inText) {
+        textX = lineStartX;
+        textY -= leading;
+        hasPosition = true;
+        continue;
       }
 
-      for (final op in opRegex.allMatches(body)) {
-        if (op.group(1) != null) {
-          currentLine.write(_unescapePdfString(op.group(1)!));
-        } else if (op.group(2) != null) {
-          final arr = op.group(2)!;
-          final partRegex = RegExp(r'\(((?:\\.|[^\\()])*)\)|(-?\d+(?:\.\d+)?)');
-          for (final part in partRegex.allMatches(arr)) {
-            if (part.group(1) != null) {
-              currentLine.write(_unescapePdfString(part.group(1)!));
-            } else if (part.group(2) != null) {
-              final kern = double.tryParse(part.group(2)!) ?? 0;
-              if (kern <= -180 && currentLine.isNotEmpty) {
-                currentLine.write(' ');
-              }
-            }
+      final matrixOp = m.group(8);
+      if (matrixOp == 'cm') {
+        final tx = double.tryParse(m.group(6) ?? '0') ?? 0.0;
+        final ty = double.tryParse(m.group(7) ?? '0') ?? 0.0;
+        final cur = cmStack.last;
+        cmStack[cmStack.length - 1] = (cur.$1 + tx, cur.$2 + ty);
+        continue;
+      } else if (matrixOp == 'Tm' && inText) {
+        textX = double.tryParse(m.group(6) ?? '0') ?? 0.0;
+        textY = double.tryParse(m.group(7) ?? '0') ?? 0.0;
+        lineStartX = textX;
+        hasPosition = true;
+        continue;
+      }
+
+      final tdOp = m.group(11);
+      if ((tdOp == 'Td' || tdOp == 'TD') && inText) {
+        final dx = double.tryParse(m.group(9) ?? '0') ?? 0.0;
+        final dy = double.tryParse(m.group(10) ?? '0') ?? 0.0;
+        textX = (hasPosition ? lineStartX : 0.0) + dx;
+        textY = (hasPosition ? textY : 0.0) + dy;
+        lineStartX = textX;
+        if (tdOp == 'TD' && dy != 0) leading = dy.abs();
+        hasPosition = true;
+        continue;
+      }
+
+      if (m.group(12) != null) {
+        final tl = double.tryParse(m.group(12)!);
+        if (tl != null && tl.abs() > 0.5) leading = tl.abs();
+        continue;
+      }
+
+      if (!inText) continue;
+
+      String chunk = '';
+      if (m.group(13) != null) {
+        chunk = _unescapePdfString(m.group(13)!);
+      } else if (m.group(14) != null) {
+        final buf = StringBuffer();
+        final partRegex = RegExp(r'\(((?:\\.|[^\\()])*)\)|(-?\d+(?:\.\d+)?)');
+        for (final part in partRegex.allMatches(m.group(14)!)) {
+          if (part.group(1) != null) {
+            buf.write(_unescapePdfString(part.group(1)!));
+          } else if (part.group(2) != null) {
+            final kern = double.tryParse(part.group(2)!) ?? 0;
+            if (kern <= -180 && buf.isNotEmpty) buf.write(' ');
           }
-        } else if (op.group(8) != null) {
-          final tmX = double.tryParse(op.group(7) ?? '0') ?? 0;
-          final tmY = double.tryParse(op.group(8)!) ?? 0;
-          if (lastTmY != null && (tmY - lastTmY).abs() > 2.0) {
-            flushLine();
-          } else if (lastTmX != null &&
-              (tmX - lastTmX).abs() > 14.0 &&
-              currentLine.isNotEmpty) {
-            currentLine.write('\t');
+        }
+        chunk = buf.toString();
+      }
+      if (chunk.trim().isEmpty) continue;
+
+      if (hasPosition || cmStack.last.$1 != 0.0 || cmStack.last.$2 != 0.0) {
+        final absX = textX + cmStack.last.$1;
+        final absY = textY + cmStack.last.$2;
+        fragments.add((
+          x: absX,
+          y: absY,
+          text: chunk.trim(),
+          order: orderSeq++,
+        ));
+        textX += chunk.length * 4.2;
+      } else {
+        unpositioned.write(chunk);
+      }
+    }
+    flushUnpositioned();
+
+    if (fragments.isNotEmpty) {
+      // Sort descending by Y (top of PDF page -> bottom), preserving stream order on ties.
+      fragments.sort((a, b) {
+        final dy = b.y.compareTo(a.y);
+        return dy != 0 ? dy : a.order.compareTo(b.order);
+      });
+      final rows = <List<({double x, double y, String text, int order})>>[];
+      final rowYs = <double>[];
+      for (final f in fragments) {
+        var placed = false;
+        for (var i = rows.length - 1; i >= 0; i--) {
+          if ((f.y - rowYs[i]).abs() <= 3.2) {
+            rows[i].add(f);
+            placed = true;
+            break;
           }
-          lastTmX = tmX;
-          lastTmY = tmY;
-        } else if (op.group(10) != null) {
-          final dy = double.tryParse(op.group(10)!) ?? 0;
-          final dx = double.tryParse(op.group(9) ?? '0') ?? 0;
-          if (dy.abs() > 2.0) {
-            flushLine();
-          } else if (dx.abs() > 8.0 && currentLine.isNotEmpty) {
-            currentLine.write('\t');
-          }
-        } else if (op.group(11) != null) {
-          flushLine();
+          if (rowYs[i] - f.y > 6.5) break;
+        }
+        if (!placed) {
+          rows.add([f]);
+          rowYs.add(f.y);
         }
       }
-      flushLine();
+      for (final row in rows) {
+        row.sort((a, b) {
+          final dx = a.x.compareTo(b.x);
+          return dx != 0 ? dx : a.order.compareTo(b.order);
+        });
+        final sb = StringBuffer();
+        double? prevX;
+        for (final cell in row) {
+          if (prevX != null) {
+            final jump = cell.x - prevX;
+            sb.write(jump > 10.0 ? '\t' : ' ');
+          }
+          sb.write(cell.text);
+          prevX = cell.x + cell.text.length * 4.2;
+        }
+        final line = sb.toString().trim();
+        if (line.isNotEmpty) outLines.add(line);
+      }
     }
+    outLines.addAll(fallbackLines);
   }
 
   static String _unescapePdfString(String s) {

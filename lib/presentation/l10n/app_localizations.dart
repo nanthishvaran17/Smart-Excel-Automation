@@ -221,6 +221,13 @@ class AppLocalizations {
     'trash_empty': 'Trash is empty.',
     'restore': 'Restore',
     'delete_forever': 'Delete Forever',
+    'fields_pill': 'Fields',
+    'set_fields_banner': 'Set required fields for auto booklet scan →',
+    'auto_booklet_title': 'Required Fields (Auto Scan)',
+    'auto_booklet_desc': 'Pick the fields you need once (e.g. Reg No, Mark). Camera will auto-scan each booklet one by one straight into Excel.',
+    'auto_camera_on': 'Auto Camera ON (Hands-Free)',
+    'auto_camera_on_sub': 'Automatically captures & saves each booklet held in front of camera',
+    'start_auto_scan': 'Start Auto-Scan',
   };
 
   static const Map<String, String> _ta = {
@@ -368,6 +375,13 @@ class AppLocalizations {
     'scan_frame_hint': 'அட்டவணை அல்லது பில்லை சட்டகத்திற்குள் தெளிவாக வைக்கவும்',
     'scanner_options': 'ஸ்கேனர் விருப்பங்கள்',
     'open_in_sheet': 'ஷீட்டில் திற',
+    'fields_pill': 'புலங்கள்',
+    'set_fields_banner': 'தேவையான புலங்களை அமைத்து தானாக ஸ்கேன் செய் →',
+    'auto_booklet_title': 'தேவையான புலங்கள் (தானியங்கி ஸ்கேன்)',
+    'auto_booklet_desc': 'ஒருமுறை தேவையான புலங்களைத் தேர்வு செய்க (எ.கா. Reg No, Mark). அடுத்தடுத்த புத்தகங்களைக் கேமரா தானாக எக்ஸெல்லில் சேமிக்கும்.',
+    'auto_camera_on': 'தானியங்கி கேமரா ON',
+    'auto_camera_on_sub': 'கேமரா முன் வைக்கும் ஒவ்வொரு புத்தகத்தையும் தானாக சேமிக்கும்',
+    'start_auto_scan': 'தானியங்கி ஸ்கேன் தொடங்கு',
     'close': 'மூடு',
     'cancel': 'ரத்து செய்',
     'save': 'சேமி',

@@ -1284,7 +1284,8 @@ class ExcelService {
     );
   }
 
-  /// Appends a single row of column-letter -> value pairs to the sheet.
+  /// Appends a single row of column-letter -> value pairs to the sheet, or
+  /// updates the matched row when [matchByKey] is true and [rowKey] exists.
   /// If the sheet is empty or only contains untouched default starter headers
   /// with no data rows, replaces those headers with [columnHeaders] or [createHeadersIfEmpty].
   Future<int> appendColumnValuesRow({
@@ -1294,6 +1295,9 @@ class ExcelService {
     Map<String, ColumnValueType> columnTypes = const {},
     Map<String, String> columnHeaders = const {},
     List<String>? createHeadersIfEmpty,
+    String? rowKey,
+    String keyColumnLetter = 'A',
+    bool matchByKey = false,
   }) async {
     final file = File(filePath);
     if (!await file.exists()) {
@@ -1323,11 +1327,45 @@ class ExcelService {
     }
 
     final prep = _prepareHeadersForWrite(sheet, desiredHeaders);
-    final targetRow =
-        prep.replacedStarter ? (prep.headerRowIdx + 1) : sheet.maxRows;
+    int? matchedRow;
+    if (matchByKey && rowKey != null && rowKey.trim().isNotEmpty) {
+      final keyColIdx = columnLetterToIndex(keyColumnLetter);
+      matchedRow = _findRowForKey(
+        sheet,
+        keyColIdx,
+        rowKey,
+        startRow: prep.headerRowIdx + 1,
+      );
+    }
+    final targetRow = matchedRow ??
+        (prep.replacedStarter ? (prep.headerRowIdx + 1) : sheet.maxRows);
+
+    final batchUndo = <ExcelUndoEntry>[];
     for (final entry in columnValues.entries) {
       final colIdx = columnLetterToIndex(entry.key);
       final type = columnTypes[entry.key] ?? ColumnValueType.text;
+      final prevVal = matchedRow != null
+          ? _cellToString(
+              sheet
+                  .cell(
+                    CellIndex.indexByColumnRow(
+                      columnIndex: colIdx,
+                      rowIndex: targetRow,
+                    ),
+                  )
+                  .value,
+            )
+          : '';
+      batchUndo.add(
+        ExcelUndoEntry(
+          filePath: filePath,
+          sheetName: resolvedSheet,
+          rowIndex: targetRow,
+          colIndex: colIdx,
+          previousValue: prevVal,
+          newValue: entry.value,
+        ),
+      );
       sheet.updateCell(
         CellIndex.indexByColumnRow(columnIndex: colIdx, rowIndex: targetRow),
         _toCellValue(entry.value, type),
@@ -1342,29 +1380,17 @@ class ExcelService {
     if (outBytes != null) {
       await file.writeAsBytes(outBytes, flush: true);
     }
-    if (columnValues.isNotEmpty) {
-      final batch = columnValues.entries
-          .map(
-            (e) => ExcelUndoEntry(
-              filePath: filePath,
-              sheetName: resolvedSheet,
-              rowIndex: targetRow,
-              colIndex: columnLetterToIndex(e.key),
-              previousValue: '',
-              newValue: e.value,
-            ),
-          )
-          .toList();
-      final firstEntry = batch.first;
+    if (batchUndo.isNotEmpty) {
+      final firstEntry = batchUndo.first;
       _undoStack.add(
         ExcelUndoEntry(
           filePath: filePath,
           sheetName: resolvedSheet,
           rowIndex: targetRow,
           colIndex: firstEntry.colIndex,
-          previousValue: '',
+          previousValue: firstEntry.previousValue,
           newValue: firstEntry.newValue,
-          batchCells: batch.length > 1 ? batch : const [],
+          batchCells: batchUndo.length > 1 ? batchUndo : const [],
         ),
       );
       _redoStack.clear();
@@ -2235,6 +2261,29 @@ class ExcelService {
           .map((row) => row.map((c) => _cellToString(c?.value)).toList())
           .toList();
       headerRowIdx = allRows.isEmpty ? 0 : _detectHeaderRowIndex(allRows);
+    } else if (desiredHeadersByCol.isNotEmpty && allRows.isNotEmpty) {
+      // Seed only currently-empty header cells (e.g. adding a new scanned column to an existing sheet).
+      var addedHeader = false;
+      final headerRow = allRows[headerRowIdx];
+      for (final entry in desiredHeadersByCol.entries) {
+        final existing =
+            entry.key < headerRow.length ? headerRow[entry.key].trim() : '';
+        if (existing.isEmpty) {
+          sheet.updateCell(
+            CellIndex.indexByColumnRow(
+              columnIndex: entry.key,
+              rowIndex: headerRowIdx,
+            ),
+            TextCellValue(entry.value),
+          );
+          addedHeader = true;
+        }
+      }
+      if (addedHeader) {
+        allRows = sheet.rows
+            .map((row) => row.map((c) => _cellToString(c?.value)).toList())
+            .toList();
+      }
     }
 
     return (
@@ -2244,7 +2293,7 @@ class ExcelService {
     );
   }
 
-  bool _matchesStarterHeaders(List<String> row) {
+  static bool isStarterHeaderRow(List<String> row) {
     final nonEmpty = row.map((c) => c.trim()).where((c) => c.isNotEmpty).toList();
     if (nonEmpty.length == defaultStarterHeaders.length) {
       var match = true;
@@ -2269,6 +2318,8 @@ class ExcelService {
     }
     return false;
   }
+
+  bool _matchesStarterHeaders(List<String> row) => isStarterHeaderRow(row);
 
   /// Re-applies [formatting] (font, header color, or plain white) to [filePath],
   /// writes the flushed bytes back to disk, and saves a clean copy inside a

@@ -1920,6 +1920,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     String? barcodeValue,
     String? overrideSheetName,
     String? overrideTargetColumn,
+    String? overrideKeyColumn,
     ColumnValueType? overrideValueType,
     Map<String, String> multiColumnValues = const {},
     Map<String, String> multiColumnHeaders = const {},
@@ -1962,9 +1963,11 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     }
 
     int? writtenRow;
-    final keyCol = (state.excelPreview?.filePath == session.excelFilePath)
-        ? (state.excelPreview?.keyColumnLetter ?? session.keyColumnLetter)
-        : session.keyColumnLetter;
+    final keyCol = (overrideKeyColumn?.trim().isNotEmpty == true)
+        ? overrideKeyColumn!.trim().toUpperCase()
+        : ((state.excelPreview?.filePath == session.excelFilePath)
+            ? (state.excelPreview?.keyColumnLetter ?? session.keyColumnLetter)
+            : session.keyColumnLetter);
     final labelCol = (state.excelPreview?.filePath == session.excelFilePath)
         ? state.excelPreview?.labelColumnLetter
         : 'B';
@@ -1980,6 +1983,9 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
             ...multiColumnTypes,
           },
           columnHeaders: multiColumnHeaders,
+          rowKey: rowKey,
+          keyColumnLetter: keyCol,
+          matchByKey: matchByKey && rowKey.trim().isNotEmpty,
         );
       } else {
         writtenRow = await excelSvc.writeCellByKeyOrAppend(
@@ -2108,40 +2114,82 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
       try {
         final cfgForTab = googleCfg.copyWith(sheetName: sheetName);
         if (multiColumnValues.isNotEmpty) {
-          final maxCol = multiColumnValues.keys
-              .map(ExcelService.columnLetterToIndex)
-              .fold<int>(0, (a, b) => a > b ? a : b);
-          final rowList = List<String>.filled(maxCol + 1, '');
-          for (final entry in multiColumnValues.entries) {
-            rowList[ExcelService.columnLetterToIndex(entry.key)] = entry.value;
-          }
-          await ref.read(googleSheetsServiceProvider).appendRowsToGoogleSheet(
-                config: cfgForTab,
-                rows: [rowList],
-                overrideAccessToken: freshToken,
-                onRefreshToken: (expired) async {
-                  final refreshed = await authSvc.getValidAccessToken(
-                    forceRefreshAfter401: true,
-                    expiredToken: expired,
-                  );
-                  if (refreshed != null && refreshed.isNotEmpty) {
-                    freshToken = refreshed;
-                    final curAcc = state.googleAccount;
-                    if (curAcc != null) {
-                      final updatedAcc = curAcc.copyWith(accessToken: refreshed);
-                      final updatedCfg = googleCfg.copyWith(accessToken: refreshed);
-                      await ref
-                          .read(googleSheetsServiceProvider)
-                          .saveConfig(updatedCfg);
-                      state = state.copyWith(
-                        googleAccount: updatedAcc,
-                        googleExcelConfig: updatedCfg,
+          final isMatchedExisting =
+              writtenRow != null && rowKey.trim().isNotEmpty;
+          if (isMatchedExisting) {
+            for (final entry in multiColumnValues.entries) {
+              await ref.read(googleSheetsServiceProvider).pushCellUpdateToGoogleSheet(
+                    config: cfgForTab,
+                    rowKey: rowKey,
+                    rowLabel: rowLabel,
+                    targetColumnLetter: entry.key,
+                    value: entry.value,
+                    excelRowIndex: writtenRow,
+                    keyColumnLetter: keyCol,
+                    overrideAccessToken: freshToken,
+                    onRefreshToken: (expired) async {
+                      final refreshed = await authSvc.getValidAccessToken(
+                        forceRefreshAfter401: true,
+                        expiredToken: expired,
                       );
+                      if (refreshed != null && refreshed.isNotEmpty) {
+                        freshToken = refreshed;
+                        final curAcc = state.googleAccount;
+                        if (curAcc != null) {
+                          final updatedAcc =
+                              curAcc.copyWith(accessToken: refreshed);
+                          final updatedCfg =
+                              googleCfg.copyWith(accessToken: refreshed);
+                          await ref
+                              .read(googleSheetsServiceProvider)
+                              .saveConfig(updatedCfg);
+                          state = state.copyWith(
+                            googleAccount: updatedAcc,
+                            googleExcelConfig: updatedCfg,
+                          );
+                        }
+                      }
+                      return refreshed;
+                    },
+                  );
+            }
+          } else {
+            final maxCol = multiColumnValues.keys
+                .map(ExcelService.columnLetterToIndex)
+                .fold<int>(0, (a, b) => a > b ? a : b);
+            final rowList = List<String>.filled(maxCol + 1, '');
+            for (final entry in multiColumnValues.entries) {
+              rowList[ExcelService.columnLetterToIndex(entry.key)] = entry.value;
+            }
+            await ref.read(googleSheetsServiceProvider).appendRowsToGoogleSheet(
+                  config: cfgForTab,
+                  rows: [rowList],
+                  overrideAccessToken: freshToken,
+                  onRefreshToken: (expired) async {
+                    final refreshed = await authSvc.getValidAccessToken(
+                      forceRefreshAfter401: true,
+                      expiredToken: expired,
+                    );
+                    if (refreshed != null && refreshed.isNotEmpty) {
+                      freshToken = refreshed;
+                      final curAcc = state.googleAccount;
+                      if (curAcc != null) {
+                        final updatedAcc = curAcc.copyWith(accessToken: refreshed);
+                        final updatedCfg =
+                            googleCfg.copyWith(accessToken: refreshed);
+                        await ref
+                            .read(googleSheetsServiceProvider)
+                            .saveConfig(updatedCfg);
+                        state = state.copyWith(
+                          googleAccount: updatedAcc,
+                          googleExcelConfig: updatedCfg,
+                        );
+                      }
                     }
-                  }
-                  return refreshed;
-                },
-              );
+                    return refreshed;
+                  },
+                );
+          }
         } else {
           await ref.read(googleSheetsServiceProvider).pushCellUpdateToGoogleSheet(
                 config: cfgForTab,
@@ -3260,6 +3308,96 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     return updated;
   }
 
+  /// #6 Appends Marksheet `Result` (`PASS`/`FAIL`), `Grade`, `Rank`, and
+  /// optional `Class_Summary` Excel formulas for a selected numeric marks column.
+  Future<ExcelWorkbookPreview> applyMarksheetResultFormulas({
+    required int marksColIndex,
+    double passMark = 35.0,
+    double maxMark = 100.0,
+    bool addSummaryTab = true,
+  }) async {
+    final active = _requireEditablePreview();
+    final updated = await ref
+        .read(excelAutomationServiceProvider)
+        .addMarksheetResultFormulas(
+          filePath: active.filePath,
+          sheetName: active.activeSheet,
+          marksColIndex: marksColIndex,
+          passMark: passMark,
+          maxMark: maxMark,
+          addSummaryTab: addSummaryTab,
+        );
+    state = state.copyWith(excelPreview: updated);
+    return updated;
+  }
+
+  /// #3 Team Live Sync: pushes pending local scans and pulls latest shared
+  /// Google Sheet rows so multiple staff scanning on different phones stay synced.
+  Future<({int pushed, ExcelWorkbookPreview? preview, String message})>
+      syncTeamWorkbookWithGoogle() async {
+    final googleCfg = state.googleExcelConfig;
+    if (googleCfg == null) {
+      return (
+        pushed: 0,
+        preview: state.excelPreview,
+        message: 'Connect a Google Sheet first to sync with your team.',
+      );
+    }
+    final syncOutcome = await processPendingSyncQueue();
+    final authSvc = ref.read(googleAuthServiceProvider);
+    final freshToken = state.googleAccount?.accessToken ??
+        await authSvc.getValidAccessToken();
+    if (!googleCfg.isDriveXlsxFile &&
+        freshToken != null &&
+        freshToken.isNotEmpty) {
+      try {
+        final updatedCfg = googleCfg.copyWith(accessToken: freshToken);
+        final remoteRows = await ref
+            .read(googleSheetsServiceProvider)
+            .fetchTabRows(updatedCfg.sheetName);
+        if (remoteRows.length > 1) {
+          final headers = remoteRows.first;
+          final active = state.excelPreview;
+          if (active != null) {
+            final keyIdx = ExcelService.columnLetterToIndex(active.keyColumnLetter);
+            final excelSvc = ref.read(excelServiceProvider);
+            for (final row in remoteRows.skip(1)) {
+              if (row.every((c) => c.trim().isEmpty)) continue;
+              final key = keyIdx < row.length ? row[keyIdx].trim() : '';
+              final colMap = <String, String>{};
+              for (var c = 0; c < row.length; c++) {
+                if (row[c].trim().isNotEmpty) {
+                  colMap[ExcelService.indexToColumnLetter(c)] = row[c].trim();
+                }
+              }
+              if (colMap.isEmpty) continue;
+              await excelSvc.appendColumnValuesRow(
+                filePath: active.filePath,
+                sheetName: active.activeSheet,
+                columnValues: colMap,
+                columnHeaders: {
+                  for (var c = 0; c < headers.length; c++)
+                    if (headers[c].trim().isNotEmpty)
+                      ExcelService.indexToColumnLetter(c): headers[c].trim(),
+                },
+                rowKey: key,
+                keyColumnLetter: active.keyColumnLetter,
+                matchByKey: key.isNotEmpty,
+              );
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    await loadAll(skipGoogleSilentAuth: true);
+    return (
+      pushed: syncOutcome.pushed,
+      preview: state.excelPreview,
+      message:
+          'Team Sync complete (${syncOutcome.pushed} pushed • ${state.excelPreview?.totalDataRows ?? 0} total rows)',
+    );
+  }
+
   Future<ExcelWorkbookPreview> addCalculatedFormulaColumn({
     required String newColumnHeader,
     required CalculatedColumnFormula operation,
@@ -3282,6 +3420,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     state = state.copyWith(excelPreview: updated);
     return updated;
   }
+
 
   Future<MagicCleanResult> runMagicClean({
     bool removeDuplicates = true,
@@ -3349,6 +3488,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     state = state.copyWith(excelPreview: updated);
     return updated;
   }
+
 
   Future<({List<String> createdTabs, ExcelWorkbookPreview preview})>
       splitActiveSheetByColumn(int groupColumnIndex) async {
@@ -3425,6 +3565,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     return updated;
   }
 
+
   Future<ExcelWorkbookPreview> duplicateSheetRow(int sheetRowIndex) async {
     final active = _requireEditablePreview();
     final updated = await ref
@@ -3437,6 +3578,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     state = state.copyWith(excelPreview: updated);
     return updated;
   }
+
 
   Future<ExcelWorkbookPreview> addColumnToActiveSheet(
     String headerName, {
@@ -3455,6 +3597,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     return updated;
   }
 
+
   Future<ExcelWorkbookPreview> deleteColumnFromActiveSheet(
     int columnIndex,
   ) async {
@@ -3469,6 +3612,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     state = state.copyWith(excelPreview: updated);
     return updated;
   }
+
 
   Future<({int addedCount, ExcelWorkbookPreview preview})>
       appendBatchRowsToActiveSheet(List<List<String>> rows) async {
@@ -3534,6 +3678,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     return updated;
   }
 
+
   Future<ExcelWorkbookPreview?> redoActiveWorkbookEdit() async {
     final entry = await ref.read(excelServiceProvider).redoLastWrite();
     if (entry == null) return null;
@@ -3544,6 +3689,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     state = state.copyWith(excelPreview: updated);
     return updated;
   }
+
 
   /// Updates Excel font family, header color / Normal White style, persists
   /// the preference, and optionally re-styles the active `.xlsx` workbook.
@@ -3568,6 +3714,7 @@ class WorkspaceNotifier extends Notifier<ScanWorkspaceState> {
     state = state.copyWith(excelPreview: updated);
     return updated;
   }
+
 }
 
 final workspaceProvider =

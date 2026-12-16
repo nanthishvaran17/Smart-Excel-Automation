@@ -12,6 +12,7 @@ import '../providers/app_providers.dart';
 import '../widgets/excel_power_sheets.dart';
 import '../widgets/excel_preview_sheet.dart';
 import '../widgets/google_drive_picker_sheet.dart';
+import '../widgets/pdf_studio_sheet.dart';
 
 class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
@@ -495,6 +496,59 @@ class HomeScreen extends ConsumerWidget {
                   ),
                 ),
               ],
+            ),
+            const SizedBox(height: AppTheme.s12),
+
+            // 3b. Interactive PDF Viewer & Two-Way Excel ↔ PDF Converter
+            SmartCard(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              onTap: () => showPdfConverterStudio(
+                context,
+                ref,
+                initialPreview: preview,
+                initialTab: preview != null ? 0 : 1,
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(9),
+                    decoration: BoxDecoration(
+                      color: AppTheme.primary.withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(
+                      Icons.picture_as_pdf_rounded,
+                      color: AppTheme.primary,
+                      size: 20,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'PDF Viewer & Excel ↔ PDF Converter',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleSmall
+                              ?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                        Text(
+                          'Preview A4/Landscape PDF, export all tabs, or convert any PDF to Excel',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  const Icon(Icons.chevron_right_rounded, size: 20),
+                ],
+              ),
             ),
             const SizedBox(height: AppTheme.s20),
 
